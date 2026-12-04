@@ -1,13 +1,15 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { MessageCircle, Bug, Github, X, CheckCircle2, Copy, HelpCircle } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { MapPin, MessageCircle, Bug, Github, X, CheckCircle2, Copy, HelpCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
 interface FeedbackMenuProps {
   isPanelOpen?: boolean;
   hasBanner?: boolean;
+  showSubmissionLink?: boolean;
 }
 
-export default function FeedbackMenu({ isPanelOpen = false, hasBanner = false }: FeedbackMenuProps) {
+export default function FeedbackMenu({ isPanelOpen = false, hasBanner = false, showSubmissionLink = true }: FeedbackMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -69,6 +71,20 @@ export default function FeedbackMenu({ isPanelOpen = false, hasBanner = false }:
             className="absolute bottom-14 md:bottom-16 right-0 mb-2 w-64 md:w-72 bg-[#151619] border border-white/10 rounded-2xl shadow-2xl overflow-hidden"
           >
             <div className="p-2 space-y-1">
+              {showSubmissionLink && [
+                { to: "/submit", label: "地图报名", detail: "提交尚未收录的资料" },
+                { to: "/corrections", label: "地图勘误", detail: "修改已有地图资料" },
+              ].map(item => (
+                <Link key={item.to} to={item.to} className="flex items-center gap-3 rounded-xl p-3 text-left transition-colors hover:bg-white/5">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#ff4e00]/10 text-[#ff4e00]">
+                    <MapPin size={20} />
+                  </span>
+                  <span>
+                    <span className="block text-sm font-medium text-white">{item.label}</span>
+                    <span className="mt-0.5 block text-xs text-gray-400">{item.detail}</span>
+                  </span>
+                </Link>
+              ))}
               <button
                 onClick={handleCopyWechat}
                 className="w-full flex items-center justify-between p-3 hover:bg-white/5 rounded-xl transition-colors text-left group"
@@ -78,7 +94,7 @@ export default function FeedbackMenu({ isPanelOpen = false, hasBanner = false }:
                     <MessageCircle size={20} />
                   </div>
                   <div>
-                    <div className="text-sm font-medium text-white">乐队登记 / 勘误</div>
+                    <div className="text-sm font-medium text-white">联系猫啤</div>
                     <div className="text-xs text-gray-400 mt-0.5">微信: catbeer_music</div>
                   </div>
                 </div>
@@ -124,7 +140,10 @@ export default function FeedbackMenu({ isPanelOpen = false, hasBanner = false }:
       </AnimatePresence>
 
       <button
-        onClick={() => setIsOpen(!isOpen)}
+        type="button"
+        aria-label={showSubmissionLink ? "地图反馈与提交" : "地图反馈"}
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen(open => !open)}
         className={`w-10 h-10 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all
           ${isOpen 
             ? 'bg-[#ff4e00] text-white shadow-[0_0_15px_rgba(255,78,0,0.3)]' 

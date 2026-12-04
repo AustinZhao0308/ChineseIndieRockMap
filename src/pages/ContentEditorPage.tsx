@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-r
 import { ArrowLeft, Check, ChevronDown, ExternalLink, Eye, ImagePlus, LibraryBig, LoaderCircle, Save, Send, Settings2, Upload, X } from "lucide-react";
 import ImageAssetPicker from "../components/ImageAssetPicker";
 import RichTextEditor, { RichTextEditorHandle } from "../components/RichTextEditor";
-import { ContentType, EventOption, Post, PostDraft, contentTypeMeta, dateTimeInputValue, emptyDraft, serializeDraft, tokenHeaders } from "../lib/content";
+import { ContentType, EventOption, Post, PostDraft, composerContentTypes, contentTypeMeta, dateTimeInputValue, emptyDraft, serializeDraft, tokenHeaders } from "../lib/content";
 import { compressImageForUpload } from "../lib/imageCompression";
 
 const validType = (value: string | null): value is ContentType => value === "event" || value === "article" || value === "note";
@@ -13,9 +13,10 @@ export default function ContentEditorPage() {
   const { id } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const requestedType: ContentType = validType(searchParams.get("type")) ? searchParams.get("type") as ContentType : "note";
+  const requestedType: ContentType = validType(searchParams.get("type")) ? searchParams.get("type") as ContentType : "article";
+  const initialType: ContentType = requestedType === "event" ? "article" : requestedType;
   const copyID = searchParams.get("copy");
-  const [draft, setDraft] = useState<PostDraft>(() => emptyDraft(requestedType));
+  const [draft, setDraft] = useState<PostDraft>(() => emptyDraft(initialType));
   const [tagsInput, setTagsInput] = useState("");
   const [events, setEvents] = useState<EventOption[]>([]);
   const [loading, setLoading] = useState(Boolean(id || copyID));
@@ -84,7 +85,6 @@ export default function ContentEditorPage() {
   const validate = (nextDraft: PostDraft) => {
     if (!nextDraft.title.trim()) return "请先填写标题。";
     if (!nextDraft.summary.trim()) return "请为信息流填写一段摘要。";
-    if (nextDraft.contentType === "event" && !nextDraft.featuredEventId) return "演出内容需要关联一条已有演出档案。";
     return "";
   };
 
@@ -172,13 +172,15 @@ export default function ContentEditorPage() {
       <div className="mx-auto grid max-w-[1440px] gap-8 px-5 pt-8 sm:px-8 md:grid-cols-[minmax(0,1fr)_300px] md:px-10 lg:gap-14">
         <section className="min-w-0 md:max-w-[800px]">
           <div className="border-b border-white/[0.08] pb-7">
-            <p className="text-xs font-mono uppercase tracking-[0.14em] text-[#ffb18a]">内容类型</p>
-            <div className="mt-3 grid grid-cols-1 gap-px border border-white/[0.09] bg-white/[0.09] sm:grid-cols-3">
-              {(Object.entries(contentTypeMeta) as [ContentType, typeof contentTypeMeta[ContentType]][]).map(([type, meta]) => {
+            <p className="text-xs font-mono uppercase tracking-[0.14em] text-[#ffb18a]">发布形式</p>
+            <div className="mt-3 grid grid-cols-1 gap-px border border-white/[0.09] bg-white/[0.09] sm:grid-cols-2">
+              {composerContentTypes.map(type => {
+                const meta = contentTypeMeta[type];
                 const active = draft.contentType === type;
-                return <button type="button" key={type} onClick={() => updateDraft({ contentType: type, sourceName: draft.sourceName || (type === "note" ? "Catbeer 编辑部" : "") })} className={`px-4 py-3 text-left transition-colors ${active ? "bg-[#2a160e] text-white" : "bg-[#100907] text-white/44 hover:bg-white/[0.04] hover:text-white/76"}`}><span className="block text-sm font-medium">{meta.label}</span><span className="mt-1 block text-[11px] leading-4 opacity-65">{meta.description}</span></button>;
+                return <button type="button" key={type} onClick={() => updateDraft({ contentType: type, sourceName: draft.sourceName || "Catbeer" })} className={`px-4 py-3 text-left transition-colors ${active ? "bg-[#2a160e] text-white" : "bg-[#100907] text-white/44 hover:bg-white/[0.04] hover:text-white/76"}`}><span className="block text-sm font-medium">{meta.label}</span><span className="mt-1 block text-[11px] leading-4 opacity-65">{meta.description}</span></button>;
               })}
             </div>
+            {draft.contentType === "event" && <p className="mt-3 border border-[#ff8a57]/20 bg-[#ff8a57]/[0.06] px-3 py-2 text-xs leading-5 text-[#ffd0bd]">这是旧版演出类型。可以继续保存，也可以切换为文章或图文，并在右侧保留关联演出。</p>}
           </div>
 
           <div className="mt-8">
@@ -204,12 +206,12 @@ export default function ContentEditorPage() {
             <section className="space-y-4 border-t border-white/[0.08] pt-5">
               <label className="block"><span className="editor-label">城市</span><input value={draft.city || ""} onChange={event => updateDraft({ city: event.target.value })} placeholder="上海 / 武汉" className="editor-input" /></label>
               <label className="block"><span className="editor-label">标签</span><input value={tagsInput} onChange={event => setTagsInput(event.target.value)} placeholder="演出, 后朋克, 推荐" className="editor-input" /></label>
-              <label className="block"><span className="editor-label">来源</span><input value={draft.sourceName || ""} onChange={event => updateDraft({ sourceName: event.target.value })} placeholder={draft.contentType === "note" ? "Catbeer 编辑部" : "媒体或创作者名称"} className="editor-input" /></label>
+              <label className="block"><span className="editor-label">来源</span><input value={draft.sourceName || ""} onChange={event => updateDraft({ sourceName: event.target.value })} placeholder="Catbeer / 媒体或创作者" className="editor-input" /></label>
               <label className="block"><span className="editor-label">原文链接（可选）</span><input value={draft.externalURL || ""} onChange={event => updateDraft({ externalURL: event.target.value })} placeholder="https://" className="editor-input" /></label>
             </section>
 
             <section className="border-t border-white/[0.08] pt-5">
-              <label className="block"><span className="editor-label">关联演出{draft.contentType === "event" && <b className="ml-1 font-normal text-[#ff8a57]">必填</b>}</span><div className="relative"><select value={draft.featuredEventId || ""} onChange={event => updateDraft({ featuredEventId: event.target.value ? Number(event.target.value) : null })} className="editor-input appearance-none pr-9"><option value="">不关联演出</option>{events.map(event => <option key={event.id} value={event.id}>{event.title}</option>)}</select><ChevronDown size={14} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-white/35" /></div></label>
+              <label className="block"><span className="editor-label">关联演出（可选）</span><div className="relative"><select value={draft.featuredEventId || ""} onChange={event => updateDraft({ featuredEventId: event.target.value ? Number(event.target.value) : null })} className="editor-input appearance-none pr-9"><option value="">不关联演出</option>{events.map(event => <option key={event.id} value={event.id}>{event.title}</option>)}</select><ChevronDown size={14} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-white/35" /></div><span className="mt-2 block text-[11px] leading-5 text-white/35">用于把这篇内容挂到已有演出档案；不会影响“文章 / 图文”的发布形式。</span></label>
             </section>
 
             <section className="border-t border-white/[0.08] pt-5">

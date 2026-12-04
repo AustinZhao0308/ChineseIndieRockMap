@@ -7,15 +7,18 @@ import fs from 'fs';
 import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import { createServer as createViteServer } from 'vite';
-import { createPublicKey } from 'crypto';
+import { createPublicKey, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import sanitizeHtml from 'sanitize-html';
+import { fieldsFor, isSubmissionKind, mapEntrySnapshot, validateSubmission, type Region, type SubmissionKind } from './src/lib/mapSubmissions';
+
+import { catalogMetadata, registerReleaseCatalog, saveBandHub } from './server/releaseCatalog';
 
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const DEFAULT_ADMIN_PASSWORD_HASH = '$2b$10$xVBmUPJph0jgqqkqnLIt8e.4EhwN4NYUj1wqEazquAsPWtEazLvDO';
 const DEFAULT_JWT_SECRET = 'super_secret_jwt_key_for_indie_rock_map';
@@ -84,8 +87,8 @@ app.use((_, res, next) => {
 app.use(express.json());
 
 // Ensure uploads directory exists
-const uploadsDir = path.join(process.cwd(), 'uploads');
-const albumPlayerProjectsDir = path.join(process.cwd(), 'album-player-projects');
+const uploadsDir = path.resolve(process.env.UPLOADS_DIR || 'uploads');
+const albumPlayerProjectsDir = process.env.PLAYER_SITES_DIR || path.join(process.cwd(), 'album-player-projects');
 const execFileAsync = promisify(execFile);
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
@@ -207,6 +210,21 @@ db.exec(`
     image_url TEXT,
     contact_info TEXT,
     ticket_url TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS map_submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK(kind IN ('band', 'venue', 'room', 'spot')),
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    reviewed_at TEXT,
+    review_note TEXT,
+    published_id INTEGER,
+    target_id INTEGER,
+    original_payload TEXT,
+    image BLOB,
+    image_type TEXT
   );
 
   CREATE TABLE IF NOT EXISTS featured_events (
@@ -381,6 +399,11 @@ db.exec(`
 `);
 
 // Add columns to existing tables if they don't exist (migration)
+const submissionColumns = db.pragma('table_info(map_submissions)') as { name: string }[];
+if (!submissionColumns.some(column => column.name === 'review_note')) {
+  db.exec('ALTER TABLE map_submissions ADD COLUMN review_note TEXT');
+}
+
 try { db.exec('ALTER TABLE bands ADD COLUMN contact_info TEXT;'); } catch (e) {}
 try { db.exec('ALTER TABLE bands ADD COLUMN netease_url TEXT;'); } catch (e) {}
 try { db.exec('ALTER TABLE bands ADD COLUMN xiaohongshu_url TEXT;'); } catch (e) {}
@@ -500,7 +523,11 @@ const authenticateToken = (req: express.Request, res: express.Response, next: ex
       console.error('JWT Verify Error:', err.message);
       return res.status(403).json({ error: err.message });
     }
-    (req as any).user = user;
+    const currentUser = getCurrentPublicUser(user);
+    if (currentUser.role !== 'admin' && (!('status' in currentUser) || currentUser.status !== 'active')) {
+      return res.status(403).json({ error: 'Account is unavailable.' });
+    }
+    (req as any).user = currentUser;
     next();
   });
 };
@@ -806,9 +833,16 @@ const parseJsonArray = (value: any) => {
   }
 };
 
-const normalizeUploadUrl = (imageUrl: any) => {
-  if (!imageUrl || typeof imageUrl !== 'string' || !imageUrl.startsWith('/uploads/')) return '';
-  return `/uploads/${decodeURIComponent(imageUrl.replace(/^\/uploads\//, '').split('?')[0]).split(path.sep).join('/')}`;
+const normalizeUploadUrl = (imageUrl: unknown) => {
+  if (typeof imageUrl !== 'string' || !imageUrl.startsWith('/uploads/')) return '';
+  try {
+    const relativePath = decodeURIComponent(imageUrl.slice('/uploads/'.length).split('?')[0]);
+    if (!relativePath || relativePath.includes('\\') ||
+      relativePath.split('/').some(segment => !segment || segment === '.' || segment === '..')) return '';
+    return `/uploads/${relativePath}`;
+  } catch {
+    return '';
+  }
 };
 
 const collectUploadFiles = (dir: string, rootDir = dir): any[] => {
@@ -913,6 +947,13 @@ const collectImageReferences = () => {
       field: 'cover_image_url'
     });
   });
+
+  const releases = db.prepare('SELECT id, title, cover_url FROM releases').all() as { id: number; title: string; cover_url: string }[];
+  for (const release of releases) {
+    addImageReference(refs, release.cover_url, {
+      type: 'Release Cover', id: release.id, title: release.title, field: 'cover_url'
+    });
+  }
 
   const posts = db.prepare('SELECT id, title, cover_image_url, body FROM posts').all() as any[];
   posts.forEach(post => {
@@ -1087,7 +1128,7 @@ app.post('/api/login', adminLoginRateLimit, async (req, res) => {
 });
 
 app.get('/api/me', authenticateToken, (req, res) => {
-  res.json({ user: getCurrentPublicUser((req as any).user) });
+  res.json({ user: (req as any).user });
 });
 
 const normalizePostTags = (value: any) => {
@@ -1547,7 +1588,7 @@ app.delete('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) =
   })();
   const remainingReferences = collectImageReferences();
   imageUrls.forEach(imageUrl => {
-    if (!remainingReferences.has(imageUrl)) deleteLocalImage(imageUrl);
+    deleteLocalImage(imageUrl, remainingReferences);
   });
   res.json({ success: true });
 });
@@ -1742,18 +1783,14 @@ app.post('/api/admin/password', authenticateToken, async (req, res) => {
 });
 
 // Helper to delete local image
-const deleteLocalImage = (imageUrl: string) => {
-  if (imageUrl && imageUrl.startsWith('/uploads/')) {
-    const relativePath = decodeURIComponent(imageUrl.replace(/^\/uploads\//, '').split('?')[0]);
-    const filepath = path.join(uploadsDir, relativePath);
-    // Basic security check to prevent directory traversal
-    if (filepath.startsWith(uploadsDir) && fs.existsSync(filepath)) {
-      try {
-        fs.unlinkSync(filepath);
-      } catch (err) {
-        console.error('Failed to delete image file:', err);
-      }
-    }
+const deleteLocalImage = (imageUrl: string, references?: ReturnType<typeof collectImageReferences>) => {
+  const normalized = normalizeUploadUrl(imageUrl);
+  if (!normalized || (references ?? collectImageReferences()).has(normalized)) return;
+  const filepath = path.join(uploadsDir, normalized.slice('/uploads/'.length));
+  try {
+    fs.rmSync(filepath, { force: true });
+  } catch (err) {
+    console.error('Failed to delete image file:', err);
   }
 };
 
@@ -1880,8 +1917,8 @@ app.delete('/api/admin/assets', authenticateToken, requireAdmin, (req, res) => {
 });
 
 app.delete('/api/upload', authenticateToken, (req, res) => {
-  const { url } = req.body;
-  if (!url || !url.startsWith('/uploads/')) {
+  const { url } = req.body ?? {};
+  if (!normalizeUploadUrl(url)) {
     return res.status(400).json({ error: 'Invalid image URL' });
   }
   try {
@@ -1893,6 +1930,174 @@ app.delete('/api/upload', authenticateToken, (req, res) => {
 });
 
 // Bands API
+const mapRegions: Region[] = JSON.parse(fs.readFileSync(new URL('./public/provincecity.json', import.meta.url), 'utf8'))['地区'];
+const submissionLimit = rateLimit(15, 10 * 60 * 1000);
+const publicationTargets = {
+  band: { table: 'bands', key: 'band_id' },
+  venue: { table: 'venues', key: 'venue_id' },
+  room: { table: 'rehearsal_rooms', key: 'room_id' },
+  spot: { table: 'spots', key: 'spot_id' },
+} as const;
+
+const submissionUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 300 * 1024, files: 1, fields: 1, fieldSize: 64 * 1024 } }).single('image');
+
+function submissionImageType(buffer: Buffer) {
+  if (buffer.length < 12) return null;
+  if (buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
+  if (buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255) return 'image/jpeg';
+  if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+
+function getSubmissionTarget(kind: SubmissionKind, id: number) {
+  const { table } = publicationTargets[kind];
+  return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+}
+
+app.post('/api/map-submissions', submissionLimit, (req, res, next) => {
+  submissionUpload(req, res, error => {
+    if (error) return res.status(400).json({ error: '图片须压缩到 300KB 以内，报名资料不能超过大小限制。' });
+    next();
+  });
+}, (req, res) => {
+  let submission;
+  try {
+    submission = req.is('multipart/form-data') ? JSON.parse(req.body.submission) : req.body;
+  } catch {
+    return res.status(400).json({ error: '报名资料格式不正确。' });
+  }
+  const { kind, values, targetId, original } = submission ?? {};
+  if (!isSubmissionKind(kind)) return res.status(400).json({ error: '请选择报名类别。' });
+  if (targetId != null && (!Number.isSafeInteger(targetId) || targetId < 1)) return res.status(400).json({ error: '请选择要修改的条目。' });
+  const target = targetId == null ? null : getSubmissionTarget(kind, targetId);
+  if (targetId != null && !target) return res.status(404).json({ error: '找不到要修改的条目。' });
+  if (target) {
+    const current = mapEntrySnapshot(kind, target);
+    if (!original || typeof original !== 'object' || Object.entries(current).some(([key, value]) => original[key] !== value)) {
+      return res.status(409).json({ error: '原条目在填写期间已更新。请刷新后重新选择该条目，再提交更正。' });
+    }
+  }
+  const imageType = req.file && submissionImageType(req.file.buffer);
+  if (req.file && !imageType) return res.status(400).json({ error: '请上传 JPG、PNG 或 WebP 图片。' });
+  let payload;
+  try {
+    payload = validateSubmission(kind, values, mapRegions, target);
+  } catch (error) {
+    return res.status(400).json({ error: (error as Error).message });
+  }
+  const result = db.prepare('INSERT INTO map_submissions (kind, payload, target_id, original_payload, image, image_type) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(kind, JSON.stringify(payload), targetId ?? null, target ? JSON.stringify(target) : null, req.file?.buffer ?? null, imageType ?? null);
+  res.status(201).json({ id: Number(result.lastInsertRowid) });
+});
+
+app.get('/api/map-submissions/:id/image', (req, res) => {
+  sendSubmissionImage(req, res, true);
+});
+
+app.get('/api/admin/map-submissions/:id/image', authenticateToken, requireAdmin, (req, res) => {
+  sendSubmissionImage(req, res, false);
+});
+
+function sendSubmissionImage(req: express.Request, res: express.Response, publicOnly: boolean) {
+  const row = db.prepare('SELECT image, image_type, status, kind, published_id FROM map_submissions WHERE id = ?').get(req.params.id) as
+    { image: Buffer | null; image_type: string; status: string; kind: SubmissionKind; published_id: number | null } | undefined;
+  if (!row?.image) return res.sendStatus(404);
+  if (publicOnly) {
+    const expectedUrl = `/api/map-submissions/${Number(req.params.id)}/image`;
+    const entry = row.published_id != null && row.status === 'approved'
+      ? getSubmissionTarget(row.kind, row.published_id)
+      : null;
+    if (entry?.image_url !== expectedUrl) return res.sendStatus(404);
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  res.type(row.image_type).send(row.image);
+}
+
+app.get('/api/admin/map-submissions', authenticateToken, requireAdmin, (req, res) => {
+  const status = req.query.status ?? 'pending';
+  if (status !== 'pending' && status !== 'approved' && status !== 'rejected') return res.status(400).json({ error: '审核状态无效。' });
+  const before = Number(req.query.before ?? Number.MAX_SAFE_INTEGER);
+  if (!Number.isSafeInteger(before) || before < 1) return res.status(400).json({ error: '分页参数无效。' });
+  const rows = db.prepare('SELECT id, kind, payload, status, created_at, reviewed_at, review_note, published_id, target_id, original_payload, image IS NOT NULL AS has_image FROM map_submissions WHERE status = ? AND id < ? ORDER BY id DESC LIMIT 51')
+    .all(status, before) as { id: number; payload: string; original_payload: string | null }[];
+  const items = rows.slice(0, 50);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ items: items.map(row => ({ ...row, payload: JSON.parse(row.payload), original_payload: row.original_payload ? JSON.parse(row.original_payload) : null })), next: rows.length > 50 ? items[49].id : null });
+});
+
+type ReviewRow = { kind: SubmissionKind; status: string; target_id: number | null; original_payload: string | null; has_image: number };
+
+const approveSubmission = db.transaction((id: number, row: ReviewRow, values: ReturnType<typeof validateSubmission>, includeImage: boolean) => {
+  const latest = db.prepare('SELECT status FROM map_submissions WHERE id = ?').get(id) as { status: string } | undefined;
+  if (latest?.status !== 'pending') return 'reviewed';
+
+  const useUploadedImage = includeImage && Boolean(row.has_image);
+  const { table, key } = publicationTargets[row.kind];
+  const target = row.target_id ? getSubmissionTarget(row.kind, row.target_id) : null;
+  if (row.target_id && (!target || JSON.stringify(target) !== row.original_payload)) return 'stale';
+
+  const fields = ['province_id', 'province_zh', 'city_id', 'city_zh', ...fieldsFor(row.kind).map(field => field.key)]
+    .filter(field => {
+      if (!target) return true;
+      if (field === 'image_url') return useUploadedImage || Boolean(values.image_url && values.image_url !== target.image_url);
+      if (['province_id', 'province_zh', 'city_id', 'city_zh'].includes(field)
+        && values.province_id === String(target.province_id ?? '') && values.city_id === String(target.city_id ?? '')) return false;
+      return values[field] !== String(target[field] ?? '');
+    });
+  const insertValues = fields.map(field => {
+    if (field === 'image_url' && useUploadedImage) return `/api/map-submissions/${id}/image`;
+    if (field === 'capacity') return values.capacity ? Number(values.capacity) : null;
+    return values[field];
+  });
+  let publishedId: number | bigint;
+  if (row.target_id) {
+    if (fields.length) db.prepare(`UPDATE ${table} SET ${fields.map(field => `${field} = ?`).join(', ')} WHERE id = ?`)
+      .run(...insertValues, row.target_id);
+    publishedId = row.target_id;
+  } else {
+    const result = db.prepare(`INSERT INTO ${table} (${key}, ${fields.join(', ')}) VALUES (${['?', ...fields.map(() => '?')].join(', ')})`)
+      .run(randomUUID(), ...insertValues);
+    publishedId = result.lastInsertRowid;
+  }
+  const update = db.prepare("UPDATE map_submissions SET status = 'approved', payload = ?, reviewed_at = CURRENT_TIMESTAMP, published_id = ? WHERE id = ? AND status = 'pending'")
+    .run(JSON.stringify(values), publishedId, id);
+  if (update.changes !== 1) throw new Error('Submission already reviewed');
+  return 'approved';
+});
+
+app.post('/api/admin/map-submissions/:id/review', authenticateToken, requireAdmin, authenticatedMutationRateLimit, (req, res) => {
+  const id = Number(req.params.id);
+  const { decision, values, reason, includeImage } = req.body ?? {};
+  if (!Number.isSafeInteger(id) || id < 1 || (decision !== 'approve' && decision !== 'reject')) {
+    return res.status(400).json({ error: '审核操作无效。' });
+  }
+  const row = db.prepare('SELECT kind, status, target_id, original_payload, image IS NOT NULL AS has_image FROM map_submissions WHERE id = ?').get(id) as ReviewRow | undefined;
+  if (!row) return res.status(404).json({ error: '找不到这条报名。' });
+  if (row.status !== 'pending') return res.status(409).json({ error: '这条报名已经审核。' });
+  if (decision === 'reject') {
+    if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 500) {
+      return res.status(400).json({ error: '请填写驳回原因，最多 500 个字符。' });
+    }
+    const result = db.prepare("UPDATE map_submissions SET status = 'rejected', review_note = ?, reviewed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'")
+      .run(reason.trim(), id);
+    if (result.changes !== 1) return res.status(409).json({ error: '这条报名已经审核。' });
+    return res.json({ success: true });
+  }
+  let payload;
+  try {
+    payload = validateSubmission(row.kind, values, mapRegions, row.original_payload ? JSON.parse(row.original_payload) : null);
+  } catch (error) {
+    return res.status(400).json({ error: (error as Error).message });
+  }
+  const result = approveSubmission.immediate(id, row, payload, includeImage !== false);
+  if (result === 'reviewed') return res.status(409).json({ error: '这条报名已经审核。' });
+  if (result === 'stale') {
+    return res.status(409).json({ error: '原条目已修改或删除。请检查地图现有资料，再处理这条申请。' });
+  }
+  res.json({ success: true });
+});
+
 app.get('/api/bands', optionalAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken | null;
   const bands = (db.prepare(`
@@ -1905,7 +2110,7 @@ app.get('/api/bands', optionalAppUser, (req, res) => {
     LEFT JOIN band_cheers ON band_cheers.band_id = bands.id
     GROUP BY bands.id
     ORDER BY bands.id ASC
-  `).all(appUser?.userId || -1) as any[]).map(band => {
+  `).all(appUser?.userId || -1) as any[]).map(({ public_slug: _publicSlug, ...band }) => {
     const label = getLabelAccount(band.label_account_id);
     return {
       ...band,
@@ -1938,33 +2143,44 @@ app.delete('/api/bands/:id/cheers', requireAppUser, (req, res) => {
   res.json({ cheered: false, cheerCount });
 });
 
+const writeBand = db.transaction((req: express.Request, id: number | null) => {
+  const body = req.body;
+  if (id != null) ensureLabelResourceAccess(req, 'bands', String(id));
+  const labelAccountId = normalizeScopedLabelAccountId(req, body.label_account_id);
+  const values = [
+    body.province_id, body.province_zh, body.city_id, body.city_zh, body.band_id, body.name, body.name_zh,
+    body.genre, body.intro, body.image_url, body.contact_info, body.netease_url, body.xiaohongshu_url, labelAccountId,
+  ];
+  if (id == null) {
+    const result = db.prepare(`INSERT INTO bands (province_id, province_zh, city_id, city_zh, band_id, name, name_zh, genre, intro, image_url, contact_info, netease_url, xiaohongshu_url, label_account_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...values);
+    id = Number(result.lastInsertRowid);
+  } else {
+    db.prepare(`UPDATE bands SET province_id=?, province_zh=?, city_id=?, city_zh=?, band_id=?, name=?, name_zh=?, genre=?, intro=?, image_url=?, contact_info=?, netease_url=?, xiaohongshu_url=?, label_account_id=? WHERE id=?`)
+      .run(...values, id);
+  }
+  if (body.band_hub !== undefined) saveBandHub(db, id, body.band_hub);
+  return id;
+});
+
 app.post('/api/bands', authenticateToken, (req, res) => {
-  const { province_id, province_zh, city_id, city_zh, band_id, name, name_zh, genre, intro, image_url, contact_info, netease_url, xiaohongshu_url, label_account_id } = req.body;
+  if (req.body.band_hub !== undefined && !isAdminRequest(req)) return res.status(403).json({ error: '没有权限编辑乐队主页链接。' });
   try {
-    const normalizedLabelAccountId = normalizeScopedLabelAccountId(req, label_account_id);
-    const info = db.prepare(`
-      INSERT INTO bands (province_id, province_zh, city_id, city_zh, band_id, name, name_zh, genre, intro, image_url, contact_info, netease_url, xiaohongshu_url, label_account_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(province_id, province_zh, city_id, city_zh, band_id, name, name_zh, genre, intro, image_url, contact_info, netease_url, xiaohongshu_url, normalizedLabelAccountId);
-    res.json({ id: info.lastInsertRowid });
+    res.json({ id: writeBand.immediate(req, null) });
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    res.status(400).json({ error: error.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(error.message).includes('public_slug') ? '这个乐队主页地址已被使用。' : error.message });
   }
 });
 
 app.put('/api/bands/:id', authenticateToken, (req, res) => {
-  const { province_id, province_zh, city_id, city_zh, band_id, name, name_zh, genre, intro, image_url, contact_info, netease_url, xiaohongshu_url, label_account_id } = req.body;
+  if (req.body.band_hub !== undefined && !isAdminRequest(req)) return res.status(403).json({ error: '没有权限编辑乐队主页链接。' });
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: '无效的乐队编号。' });
   try {
-    ensureLabelResourceAccess(req, 'bands', req.params.id);
-    const normalizedLabelAccountId = normalizeScopedLabelAccountId(req, label_account_id);
-    db.prepare(`
-      UPDATE bands SET 
-        province_id = ?, province_zh = ?, city_id = ?, city_zh = ?, band_id = ?, name = ?, name_zh = ?, genre = ?, intro = ?, image_url = ?, contact_info = ?, netease_url = ?, xiaohongshu_url = ?, label_account_id = ?
-      WHERE id = ?
-    `).run(province_id, province_zh, city_id, city_zh, band_id, name, name_zh, genre, intro, image_url, contact_info, netease_url, xiaohongshu_url, normalizedLabelAccountId, req.params.id);
+    writeBand.immediate(req, id);
     res.json({ success: true });
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    res.status(400).json({ error: error.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(error.message).includes('public_slug') ? '这个乐队主页地址已被使用。' : error.message });
   }
 });
 
@@ -1972,12 +2188,15 @@ app.delete('/api/bands/:id', authenticateToken, (req, res) => {
   try {
     ensureLabelResourceAccess(req, 'bands', req.params.id);
     const band = db.prepare('SELECT image_url FROM bands WHERE id = ?').get(req.params.id) as any;
+    db.prepare('DELETE FROM bands WHERE id = ?').run(req.params.id);
     if (band && band.image_url) {
       deleteLocalImage(band.image_url);
     }
-    db.prepare('DELETE FROM bands WHERE id = ?').run(req.params.id);
     res.json({ success: true });
   } catch (error: any) {
+    if (String(error.code).startsWith('SQLITE_CONSTRAINT') && db.prepare('SELECT 1 FROM releases WHERE band_id = ?').get(req.params.id)) {
+      return res.status(409).json({ error: '该乐队仍有关联发行作品，请先调整作品归属。' });
+    }
     res.status(400).json({ error: error.message });
   }
 });
@@ -2018,10 +2237,10 @@ app.put('/api/venues/:id', authenticateToken, requireAdmin, (req, res) => {
 app.delete('/api/venues/:id', authenticateToken, requireAdmin, (req, res) => {
   try {
     const venue = db.prepare('SELECT image_url FROM venues WHERE id = ?').get(req.params.id) as any;
+    db.prepare('DELETE FROM venues WHERE id = ?').run(req.params.id);
     if (venue && venue.image_url) {
       deleteLocalImage(venue.image_url);
     }
-    db.prepare('DELETE FROM venues WHERE id = ?').run(req.params.id);
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -2098,20 +2317,21 @@ app.delete('/api/featured_events/:id', authenticateToken, (req, res) => {
   try {
     ensureLabelResourceAccess(req, 'featured_events', req.params.id);
     const event = db.prepare('SELECT image_url, qr_codes, stops FROM featured_events WHERE id = ?').get(req.params.id) as any;
+    db.prepare('DELETE FROM featured_events WHERE id = ?').run(req.params.id);
+    const remainingReferences = collectImageReferences();
     if (event && event.image_url) {
-      deleteLocalImage(event.image_url);
+      deleteLocalImage(event.image_url, remainingReferences);
     }
     parseJsonArray(event?.qr_codes).forEach((qrCode: any) => {
-      if (qrCode?.image_url) deleteLocalImage(qrCode.image_url);
+      if (qrCode?.image_url) deleteLocalImage(qrCode.image_url, remainingReferences);
     });
     parseJsonArray(event?.stops).forEach((stop: any) => {
       if (Array.isArray(stop?.recap_photos)) {
         stop.recap_photos.forEach((photo: any) => {
-          if (photo?.image_url) deleteLocalImage(photo.image_url);
+          if (photo?.image_url) deleteLocalImage(photo.image_url, remainingReferences);
         });
       }
     });
-    db.prepare('DELETE FROM featured_events WHERE id = ?').run(req.params.id);
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -2370,10 +2590,10 @@ app.put('/api/rehearsal_rooms/:id', authenticateToken, requireAdmin, (req, res) 
 app.delete('/api/rehearsal_rooms/:id', authenticateToken, requireAdmin, (req, res) => {
   try {
     const room = db.prepare('SELECT image_url FROM rehearsal_rooms WHERE id = ?').get(req.params.id) as any;
+    db.prepare('DELETE FROM rehearsal_rooms WHERE id = ?').run(req.params.id);
     if (room && room.image_url) {
       deleteLocalImage(room.image_url);
     }
-    db.prepare('DELETE FROM rehearsal_rooms WHERE id = ?').run(req.params.id);
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -2416,15 +2636,17 @@ app.put('/api/spots/:id', authenticateToken, requireAdmin, (req, res) => {
 app.delete('/api/spots/:id', authenticateToken, requireAdmin, (req, res) => {
   try {
     const spot = db.prepare('SELECT image_url FROM spots WHERE id = ?').get(req.params.id) as any;
+    db.prepare('DELETE FROM spots WHERE id = ?').run(req.params.id);
     if (spot && spot.image_url) {
       deleteLocalImage(spot.image_url);
     }
-    db.prepare('DELETE FROM spots WHERE id = ?').run(req.params.id);
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
   }
 });
+
+const getCatalogMetadata = registerReleaseCatalog(app, db, authenticateToken, requireAdmin);
 
 async function startServer() {
   // Vite middleware for development
@@ -2433,16 +2655,29 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: "spa",
     });
+    app.use(async (req, res, next) => {
+      const meta = req.method === "GET" && getCatalogMetadata(req.path);
+      if (!meta) return next();
+      try {
+        const template = fs.readFileSync(path.resolve('index.html'), 'utf8');
+        const html = await vite.transformIndexHtml(req.originalUrl, template);
+        res.type('html').send(catalogMetadata(html, meta, `http://localhost:${PORT}`));
+      } catch (error) { next(error); }
+    });
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      const index = path.join(distPath, 'index.html');
+      const meta = getCatalogMetadata(req.path);
+      if (!meta) return res.sendFile(index);
+      res.type('html').send(catalogMetadata(fs.readFileSync(index, 'utf8'), meta,
+        process.env.PUBLIC_SITE_ORIGIN || 'https://indierockmap.top'));
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  app.listen(PORT, process.env.HOST || "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 }

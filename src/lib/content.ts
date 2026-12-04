@@ -25,12 +25,14 @@ export type PostDraft = Omit<Post, "id">;
 export type EventOption = { id: number; title: string; slug?: string };
 
 export const contentTypeMeta: Record<ContentType, { label: string; description: string }> = {
-  event: { label: "演出", description: "关联已有演出档案，补充现场信息。" },
-  article: { label: "网页文章", description: "记录来自其他媒体与创作者的内容。" },
-  note: { label: "猫啤推荐", description: "猫啤自己的聆听、现场与场景推荐。" }
+  event: { label: "旧版演出", description: "历史内容类型；新内容请用文章或图文，并在右侧可选关联演出。" },
+  article: { label: "文章", description: "适合报道、采访、导览和较完整的文字内容。" },
+  note: { label: "图文", description: "适合类似公众号图文的封面、图片和段落混排。" }
 };
 
-export const emptyDraft = (contentType: ContentType = "note"): PostDraft => ({
+export const composerContentTypes: ContentType[] = ["article", "note"];
+
+export const emptyDraft = (contentType: ContentType = "article"): PostDraft => ({
   slug: "",
   contentType,
   status: "draft",
@@ -38,7 +40,7 @@ export const emptyDraft = (contentType: ContentType = "note"): PostDraft => ({
   summary: "",
   body: "",
   coverImageURL: "",
-  sourceName: contentType === "note" ? "Catbeer 编辑部" : "",
+  sourceName: "Catbeer",
   externalURL: "",
   city: "",
   tags: [],

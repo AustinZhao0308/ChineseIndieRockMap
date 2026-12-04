@@ -50,6 +50,8 @@ const SpotModal: React.FC<SpotModalProps> = ({ spot, onClose }) => {
     } else if (info.startsWith('email:')) {
       return { type: '邮箱', value: info.substring(6), icon: <Mail size={20} /> };
     }
+    if (info.startsWith('phone:')) return { type: '电话', value: info.substring(6), icon: <MessageCircle size={20} /> };
+    if (info.startsWith('other:')) return { type: '其他', value: info.substring(6), icon: <MessageCircle size={20} /> };
     const isEmail = info.includes('@');
     return { type: isEmail ? '邮箱' : '微信', value: info, icon: isEmail ? <Mail size={20} /> : <MessageCircle size={20} /> };
   };

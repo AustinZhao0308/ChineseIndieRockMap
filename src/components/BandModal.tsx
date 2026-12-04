@@ -3,6 +3,8 @@ import { X, Disc, Headphones, Music, BookHeart, Mail, MessageCircle, Copy, Check
 import { motion, AnimatePresence } from "motion/react";
 import { Band } from "../data";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
+import { useLocation } from "react-router-dom";
+import { BandWorks } from "../pages/MusicPages";
 
 interface BandModalProps {
   band: Band | null;
@@ -12,6 +14,8 @@ interface BandModalProps {
 }
 
 const BandModal: React.FC<BandModalProps> = ({ band, onClose, onBandUpdated, onRequireSignIn }) => {
+  const { search } = useLocation();
+  const isEmbedded = new URLSearchParams(search).get("embed") === "ios";
   const [showContact, setShowContact] = useState(false);
   const [copied, setCopied] = useState(false);
   const [cheerCount, setCheerCount] = useState(0);
@@ -92,6 +96,8 @@ const BandModal: React.FC<BandModalProps> = ({ band, onClose, onBandUpdated, onR
     } else if (info.startsWith('email:')) {
       return { type: '邮箱', value: info.substring(6), icon: <Mail size={20} /> };
     }
+    if (info.startsWith('phone:')) return { type: '电话', value: info.substring(6), icon: <MessageCircle size={20} /> };
+    if (info.startsWith('other:')) return { type: '其他', value: info.substring(6), icon: <MessageCircle size={20} /> };
     const isEmail = info.includes('@');
     return { type: isEmail ? '邮箱' : '微信', value: info, icon: isEmail ? <Mail size={20} /> : <MessageCircle size={20} /> };
   };
@@ -184,6 +190,7 @@ const BandModal: React.FC<BandModalProps> = ({ band, onClose, onBandUpdated, onR
                   </p>
                 </div>
                 
+                {!isEmbedded && band.dbId != null && <BandWorks key={band.dbId} bandId={band.dbId} />}
                 {band.contactInfo && (() => {
                   const contact = getContactDetails(band.contactInfo);
                   return (

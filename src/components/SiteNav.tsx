@@ -62,17 +62,15 @@ export default function SiteNav() {
   const { pathname } = useLocation();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [user, setUser] = useState<NavUser | null>(() => getStoredUser());
-  const navItems = user?.session === "map"
-    ? [
-      ...baseNavItems,
-      { to: "/admin", label: "数据管理", match: (path: string) => path === "/admin" },
-      ...(user.role === "admin"
-        ? [{ to: "/admin/posts", label: "内容流", match: (path: string) => path.startsWith("/admin/posts") }]
-        : [])
-    ]
-    : user
-      ? baseNavItems
-      : [...baseNavItems, { to: "/login", label: "登录", match: (path: string) => path.startsWith("/login") || path.startsWith("/user-login") }];
+  const isAdmin = user?.session === "map" && user.role === "admin";
+  const isLabel = user?.session === "map" && user.role === "label";
+  const navItems = isAdmin
+    ? [...baseNavItems, { to: "/admin", label: "管理后台", match: (path: string) => path === "/admin" || path.startsWith("/admin/") }]
+    : isLabel
+      ? [...baseNavItems, { to: "/label-workspace", label: "厂牌工作台", match: (path: string) => path === "/label-workspace" }]
+      : user
+        ? baseNavItems
+        : [...baseNavItems, { to: "/login", label: "登录", match: (path: string) => path.startsWith("/login") || path.startsWith("/user-login") }];
 
   useEffect(() => {
     setIsMenuOpen(false);
@@ -153,13 +151,13 @@ export default function SiteNav() {
               <img
                 src="/brand/catbeer-records-orange.png"
                 alt="By Catbeer Records"
-                className="h-2.5 w-auto shrink-0 translate-y-[2px] object-contain md:h-3.5"
+                className="h-2.5 w-auto shrink-0 translate-y-[2px] object-contain lg:hidden 2xl:block 2xl:h-3.5"
               />
             </span>
           </span>
         </Link>
 
-        <div className="hidden items-center gap-7 md:flex">
+        <div className="hidden shrink-0 items-center gap-3 lg:flex xl:gap-5">
           {navItems.map(item => {
             const active = item.match(pathname);
             return (
@@ -167,7 +165,7 @@ export default function SiteNav() {
                 key={item.to}
                 to={item.to}
                 aria-current={active ? "page" : undefined}
-                className={`relative py-2 text-[12px] font-medium transition-colors md:font-mono md:text-[13px] md:font-semibold md:uppercase ${
+                className={`relative whitespace-nowrap py-2 text-[12px] font-medium transition-colors md:font-mono md:text-[13px] md:font-semibold md:uppercase ${
                   active ? "text-white" : "text-white/42 hover:text-white/82"
                 }`}
               >
@@ -177,12 +175,12 @@ export default function SiteNav() {
             );
           })}
           {user && (
-            <div className="ml-1 flex items-center gap-3 border-l border-white/[0.08] pl-5">
-              <Link to={user.session === "map" ? "/admin" : "/"} className="flex items-center gap-2 text-white/76 transition-colors hover:text-white">
+            <div className="ml-1 flex shrink-0 items-center gap-2 border-l border-white/[0.08] pl-3">
+              <Link to={isAdmin ? "/admin" : isLabel ? "/label-workspace" : "/"} className="flex items-center gap-2 text-white/76 transition-colors hover:text-white">
                 {avatar("h-7 w-7")}
                 <span className="max-w-28 truncate text-sm font-medium">{displayName}</span>
               </Link>
-              <button type="button" onClick={handleLogout} className="text-xs text-white/38 transition-colors hover:text-white/72">
+              <button type="button" onClick={handleLogout} className="whitespace-nowrap text-xs text-white/38 transition-colors hover:text-white/72">
                 退出
               </button>
             </div>
@@ -191,7 +189,7 @@ export default function SiteNav() {
 
         <button
           type="button"
-          className="mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/[0.09] bg-black/28 text-white/78 shadow-[0_0_24px_rgba(255,78,0,0.1)] transition-colors hover:bg-white/[0.08] hover:text-white md:hidden"
+          className="mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/[0.09] bg-black/28 text-white/78 shadow-[0_0_24px_rgba(255,78,0,0.1)] transition-colors hover:bg-white/[0.08] hover:text-white lg:hidden"
           onClick={() => setIsMenuOpen(open => !open)}
           aria-label={isMenuOpen ? "关闭导航菜单" : "打开导航菜单"}
           aria-expanded={isMenuOpen}
@@ -201,8 +199,9 @@ export default function SiteNav() {
       </div>
 
       <div
-        className={`pointer-events-auto absolute inset-x-0 top-[calc(3.2rem+env(safe-area-inset-top))] overflow-hidden border-b border-white/[0.06] bg-[#0a0502]/88 px-5 backdrop-blur-2xl transition-[max-height,opacity] duration-300 md:hidden ${
-          isMenuOpen ? "max-h-72 opacity-100" : "max-h-0 opacity-0"
+        inert={!isMenuOpen}
+        className={`pointer-events-auto absolute inset-x-0 top-[calc(3.2rem+env(safe-area-inset-top))] border-b border-white/[0.06] bg-[#0a0502]/88 px-5 backdrop-blur-2xl transition-[max-height,opacity] duration-300 md:top-[3.65rem] lg:hidden ${
+          isMenuOpen ? "max-h-[calc(100dvh-4rem)] overflow-y-auto opacity-100" : "max-h-0 overflow-hidden opacity-0"
         }`}
       >
         <div className="space-y-1 py-4">

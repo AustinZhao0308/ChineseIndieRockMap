@@ -369,7 +369,7 @@ export default function EventPage() {
           返回
         </button>
         {canEdit && (
-          <Link to={`/admin?tab=events&edit=${encodeURIComponent(event.slug || String(event.id))}`} className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-4 py-2 text-sm text-white/85 backdrop-blur-xl hover:bg-white/15 transition-colors">
+          <Link to={`${storedUser?.role === "label" ? "/label-workspace" : "/admin"}?tab=events&edit=${encodeURIComponent(event.slug || String(event.id))}`} className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-4 py-2 text-sm text-white/85 backdrop-blur-xl hover:bg-white/15 transition-colors">
             <PenLine size={16} />
             编辑
           </Link>

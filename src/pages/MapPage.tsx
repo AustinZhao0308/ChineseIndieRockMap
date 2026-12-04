@@ -267,7 +267,8 @@ export default function MapPage() {
       )}
 
       {/* Feedback Menu */}
-      <FeedbackMenu 
+      <FeedbackMenu
+        showSubmissionLink={!isEmbedded}
         isPanelOpen={!!selectedProvinceId}
         hasBanner={!isEmbedded && !!featuredEvent && isAdBannerVisible}
       />
