@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Music2, Play } from "lucide-react";
-import { catalogRequest, linkPlatforms, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
+import { catalogRequest, detectCatalogPlatform, linkPlatforms, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
 import "./ReleaseShare.css";
 
 const page = "min-h-screen bg-[#0d0c0c] px-5 pb-20 pt-24 text-white sm:px-8 md:pt-28";
@@ -85,13 +85,17 @@ function StatusPage({ error }: { error?: string }) {
   </div></main>;
 }
 
-// Simple Icons brand marks and the official QQ Music site icon are served locally.
+// Simple Icons brand marks and official site icons are served locally.
 const platformMarks: Partial<Record<Platform, string>> = {
   netease: "netease.svg",
   spotify: "spotify.svg",
   apple: "apple.svg",
   bandcamp: "bandcamp.svg",
   qq: "qq.png",
+  kuwo: "kuwo.png",
+  amazon: "amazon-music.png",
+  deezer: "deezer.svg",
+  audiomack: "audiomack.svg",
   xiaohongshu: "xiaohongshu.svg",
   bilibili: "bilibili.svg",
   weibo: "weibo.svg",
@@ -99,11 +103,22 @@ const platformMarks: Partial<Record<Platform, string>> = {
   youtube: "youtube.svg",
 };
 
+function releaseLinkPlatform(link: CatalogLink): Platform {
+  if (link.platform !== "website" && link.platform !== "other") return link.platform;
+  try {
+    const detected = detectCatalogPlatform(link.url);
+    return platformMarks[detected] ? detected : link.platform;
+  } catch {
+    return link.platform;
+  }
+}
+
 function ReleaseLinkRow({ link }: { link: CatalogLink }) {
-  const isPlayer = link.platform === "player";
-  const platformMark = platformMarks[link.platform];
+  const platform = releaseLinkPlatform(link);
+  const isPlayer = platform === "player";
+  const platformMark = platformMarks[platform];
   const mark = isPlayer ? "/brand/indie-rock-map-mark-orange.png" : platformMark && `/brand/platforms/${platformMark}`;
-  const platformName = isPlayer ? "独立摇滚地图播放器" : linkPlatforms[link.platform];
+  const platformName = isPlayer ? "独立摇滚地图播放器" : linkPlatforms[platform];
   const label = isPlayer ? "" : link.label.trim();
   const Icon = link.platform === "website" ? Globe2 : Link2;
   const hasCustomLabel = label && label.toLowerCase() !== platformName.toLowerCase();

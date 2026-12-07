@@ -5,6 +5,7 @@ import { detectCatalogPlatform, linkPlatforms, normalizeCatalogLink, type Catalo
 const control = "h-10 w-full min-w-0 rounded-lg border border-white/12 bg-black/35 px-3 text-sm text-white outline-none placeholder:text-white/35 focus:border-orange-400/70";
 const iconButton = "grid h-9 w-9 shrink-0 place-items-center rounded-md text-white/55 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-orange-400 disabled:opacity-30";
 const commonPlatforms: Platform[] = ["netease", "xiaohongshu", "spotify", "apple", "bandcamp"];
+const releasePlatforms: Platform[] = ["qq", "kuwo", "amazon", "deezer", "audiomack", "player"];
 
 function labelFor(platform: Platform) {
   return platform === "other" ? "自定义链接" : linkPlatforms[platform];
@@ -122,7 +123,7 @@ export default function MusicLinksEditor({ links, onChange, isBand }: { links: C
     {quickError && <p role="alert" className="text-xs leading-5 text-orange-300">{quickError}</p>}
     {notice && <p role="status" className="flex items-center gap-1.5 text-xs text-emerald-300"><Check size={14} aria-hidden />{notice}</p>}
     <div className="flex flex-wrap gap-1.5">
-      {[...commonPlatforms, ...(!isBand ? ["player" as const] : []), "other" as const].map(platform => (
+      {[...commonPlatforms, ...(isBand ? [] : releasePlatforms), "other" as const].map(platform => (
         <button key={platform} type="button" disabled={limitReached && !links.some(link => link.platform === platform)}
           onClick={() => addPlatform(platform)}
           className="inline-flex min-h-8 items-center gap-1 rounded-md border border-white/10 bg-white/[0.035] px-2.5 text-xs text-white/75 transition-colors hover:border-orange-400/35 hover:text-orange-100 disabled:opacity-40">

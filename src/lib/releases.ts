@@ -3,7 +3,8 @@ import { normalizeShareLink } from "./mapSubmissions";
 export const releaseKinds = { album: "专辑", ep: "EP", single: "单曲" } as const;
 export const linkPlatforms = {
   netease: "网易云音乐", spotify: "Spotify", apple: "Apple Music", bandcamp: "Bandcamp",
-  qq: "QQ 音乐", xiaohongshu: "小红书", bilibili: "哔哩哔哩", weibo: "微博",
+  qq: "QQ 音乐", kuwo: "酷我音乐", amazon: "Amazon Music", deezer: "Deezer", audiomack: "Audiomack",
+  xiaohongshu: "小红书", bilibili: "哔哩哔哩", weibo: "微博",
   instagram: "Instagram", youtube: "YouTube", website: "官网", player: "互动播放器", other: "其他",
 } as const;
 export type Platform = keyof typeof linkPlatforms;
@@ -32,6 +33,11 @@ const platformHosts: Partial<Record<Platform, string[]>> = {
   apple: ["music.apple.com", "itunes.apple.com"],
   bandcamp: ["bandcamp.com"],
   qq: ["y.qq.com", "c.y.qq.com"],
+  kuwo: ["kuwo.cn"],
+  amazon: ["music.amazon.com", "music.amazon.co.uk", "music.amazon.de", "music.amazon.fr", "music.amazon.it", "music.amazon.es",
+    "music.amazon.co.jp", "music.amazon.com.au", "music.amazon.ca", "music.amazon.in", "music.amazon.com.br", "music.amazon.com.mx"],
+  deezer: ["deezer.com", "dzr.page.link"],
+  audiomack: ["audiomack.com"],
   bilibili: ["bilibili.com", "b23.tv"],
   weibo: ["weibo.com", "weibo.cn"],
   instagram: ["instagram.com"],
