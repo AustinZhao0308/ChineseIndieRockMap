@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
-import { ArrowLeft, ArrowUpRight, Check, Disc3, Link2, Music2, Play } from "lucide-react";
-import { catalogRequest, linkPlatforms, releaseKinds, type BandPageData, type CatalogLink, type Release, type ReleasePageData } from "../lib/releases";
+import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Music2, Play } from "lucide-react";
+import { catalogRequest, linkPlatforms, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
+import "./ReleaseShare.css";
 
 const page = "min-h-screen bg-[#0d0c0c] px-5 pb-20 pt-24 text-white sm:px-8 md:pt-28";
 const content = "mx-auto max-w-5xl";
@@ -84,6 +85,75 @@ function StatusPage({ error }: { error?: string }) {
   </div></main>;
 }
 
+// Simple Icons brand marks and the official QQ Music site icon are served locally.
+const platformMarks: Partial<Record<Platform, string>> = {
+  netease: "netease.svg",
+  spotify: "spotify.svg",
+  apple: "apple.svg",
+  bandcamp: "bandcamp.svg",
+  qq: "qq.png",
+  xiaohongshu: "xiaohongshu.svg",
+  bilibili: "bilibili.svg",
+  weibo: "weibo.svg",
+  instagram: "instagram.svg",
+  youtube: "youtube.svg",
+};
+
+function ReleaseLinkRow({ link }: { link: CatalogLink }) {
+  const isPlayer = link.platform === "player";
+  const platformMark = platformMarks[link.platform];
+  const mark = isPlayer ? "/brand/indie-rock-map-mark-orange.png" : platformMark && `/brand/platforms/${platformMark}`;
+  const platformName = isPlayer ? "独立摇滚地图播放器" : linkPlatforms[link.platform];
+  const label = isPlayer ? "" : link.label.trim();
+  const Icon = link.platform === "website" ? Globe2 : Link2;
+  const hasCustomLabel = label && label.toLowerCase() !== platformName.toLowerCase();
+  return (
+    <li>
+      <a className="release-link" href={link.url} target="_blank" rel="noopener noreferrer">
+        {mark
+          ? <img className="release-platform-icon" src={mark} alt="" width="22" height="22" />
+          : <Icon className="release-platform-icon" size={22} strokeWidth={1.6} aria-hidden />}
+        <span className="release-link-text">
+          {label || platformName}
+          {mark && hasCustomLabel && <small>{platformName}</small>}
+        </span>
+        <ArrowUpRight className="release-link-arrow" size={17} strokeWidth={1.7} aria-hidden />
+      </a>
+    </li>
+  );
+}
+
+function ReleaseDescription({ description }: { description: string }) {
+  const headingId = useId();
+  const bodyId = useId();
+  const body = useRef<HTMLParagraphElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+
+  useEffect(() => {
+    const element = body.current;
+    if (!element || expanded) return;
+    const measure = () => setHasMore(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [description, expanded]);
+
+  return <section className="release-details" aria-labelledby={headingId}>
+    <h2 id={headingId}>作品简介</h2>
+    <p
+      ref={body}
+      id={bodyId}
+      data-collapsed={!expanded}
+      data-overflow={hasMore}
+    >{description}</p>
+    {(hasMore || expanded) && <button type="button" aria-controls={bodyId} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? "收起简介" : "展开全文"}<ChevronDown size={15} aria-hidden />
+    </button>}
+  </section>;
+}
+
 export function ReleaseLandingPage({ preview = false }: { preview?: boolean }) {
   const { slug } = useParams();
   const { search } = useLocation();
@@ -91,33 +161,49 @@ export function ReleaseLandingPage({ preview = false }: { preview?: boolean }) {
   const endpoint = preview ? "/api/admin/music-catalog/releases/" : "/api/releases/";
   const state = useCatalogPage<ReleasePageData>(slug ? endpoint + encodeURIComponent(slug) : null, preview ? localStorage.getItem("adminToken") || "" : "");
   usePageTitle(state?.value && `${state.value.release.title} · ${state.value.band.name_zh}`);
-  if (!state?.value) return <StatusPage error={state?.error} />;
+  if (!state?.value) return (
+    <main className="release-share release-status">
+      <p role={state?.error ? "alert" : "status"}>{state?.error || "正在加载…"}</p>
+      {state?.error && <Link to={preview ? "/admin?tab=releases" : `/${query}`}>{preview ? "返回发行作品" : "独立摇滚地图"}</Link>}
+    </main>
+  );
   const { release, band, links } = state.value;
-  const platformLinks = links.filter(link => link.platform !== "player");
-  const playerLinks = links.filter(link => link.platform === "player");
-  return <main className={page}><div className={content}>
-    <div className="mb-7 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-5">
-      <Link to={`/bands/${band.slug}${query}`} className="inline-flex items-center gap-2 text-sm text-orange-200"><ArrowLeft size={16} />{band.name_zh}</Link>
-      {preview ? <Link to="/admin?tab=releases" className="text-sm text-orange-200 underline">预览 · 返回后台</Link> : <ShareButton key={release.slug} canonicalPath={`/releases/${release.slug}`} />}
+  return <main className="release-share">
+    {release.cover_url && <div className="release-ambience" aria-hidden>
+      <img src={release.cover_url} alt="" onError={event => { event.currentTarget.hidden = true; }} />
+    </div>}
+    <div className="release-frame">
+      {preview && <Link to="/admin?tab=releases" className="release-preview-link">
+        <ArrowLeft size={15} aria-hidden />预览 · 返回后台
+      </Link>}
+      <article className="release-layout">
+        <Cover key={release.cover_url} src={release.cover_url} name={`${release.title}封面`} className="release-cover" />
+        <div className="release-body">
+          <header className="release-heading">
+            <h1>{release.title}</h1>
+            <p className="release-artist">{band.name_zh || band.name}</p>
+            <p className="release-meta">
+              {releaseKinds[release.kind]}
+              {release.release_date && <> · <time dateTime={release.release_date}>{release.release_date.replaceAll("-", ".")}</time></>}
+            </p>
+          </header>
+          <section className="release-platforms" aria-labelledby="release-platforms-title">
+            <h2 id="release-platforms-title">收听与购买</h2>
+            {links.length > 0
+              ? <ul className="release-link-list">{links.map((link, index) => <ReleaseLinkRow key={`${link.platform}:${index}`} link={link} />)}</ul>
+              : <p className="release-empty">平台链接待更新。</p>}
+          </section>
+          {release.description?.trim() && <ReleaseDescription key={release.id} description={release.description.trim()} />}
+        </div>
+      </article>
+      <footer className="release-footer">
+        <Link to={`/${query}`}>
+          <span>Indierockmap</span><span className="release-footer-by">by</span>
+          <img src="/brand/catbeer-records-white-strip.png" width="508" height="110" alt="CatbeerRecords" />
+        </Link>
+      </footer>
     </div>
-    <div className="grid items-start gap-7 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] md:gap-12">
-      <Cover key={release.cover_url} src={release.cover_url} name={`${release.title}封面`} className="mx-auto aspect-square w-full max-w-[min(25rem,45svh)] rounded-2xl md:max-w-md" />
-      <div className="min-w-0 md:pt-2">
-        <p className="mb-3 text-sm font-medium text-orange-200">{[releaseKinds[release.kind], release.release_date].filter(Boolean).join(" · ")}</p>
-        <h1 className="break-words text-4xl font-semibold tracking-tight sm:text-5xl">{release.title}</h1>
-        <Link to={`/bands/${band.slug}${query}`} className="mt-3 inline-block text-lg text-white/65 hover:text-white">{band.name_zh}</Link>
-        {release.description && <p className="mt-5 whitespace-pre-wrap break-words leading-7 text-white/70">{release.description}</p>}
-        {(platformLinks.length > 0 || playerLinks.length === 0) && <section className="mt-7" aria-label="收听与购买">
-          <h2 className="mb-3 text-sm font-medium text-white/60">收听与购买</h2>
-          {platformLinks.length > 0 ? <PlatformLinks links={platformLinks} /> : <p className="text-white/55">平台链接待更新。</p>}
-        </section>}
-        {!!playerLinks.length && <section className="mt-7" aria-label="互动体验">
-          <h2 className="mb-3 text-sm font-medium text-white/60">互动体验</h2>
-          <PlatformLinks links={playerLinks} />
-        </section>}
-      </div>
-    </div>
-  </div></main>;
+  </main>;
 }
 
 export function BandLandingPage() {

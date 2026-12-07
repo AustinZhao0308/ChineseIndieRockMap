@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { BrowserRouter, Navigate, Routes, Route, Outlet, useLocation } from "react-router-dom";
+import { BrowserRouter, Navigate, Routes, Route, Outlet, matchPath, useLocation } from "react-router-dom";
 import MapPage from "./pages/MapPage";
 import AdminPage from "./pages/AdminPage";
 import EventPage from "./pages/EventPage";
@@ -25,10 +25,12 @@ export default function App() {
 function AppRoutes() {
   const location = useLocation();
   const isEmbedded = new URLSearchParams(location.search).get("embed") === "ios";
+  const isReleaseShare = matchPath("/releases/:slug", location.pathname)
+    || matchPath("/admin/music/preview/:slug", location.pathname);
 
   return (
     <>
-      {!isEmbedded && <SiteNav />}
+      {!isEmbedded && !isReleaseShare && <SiteNav />}
       <Routes>
         <Route path="/" element={<MapPage />} />
         <Route path="/events" element={<EventsArchivePage />} />
