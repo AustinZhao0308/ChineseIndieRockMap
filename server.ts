@@ -1633,6 +1633,46 @@ app.get('/api/events/archive', (req, res) => {
   }
 });
 
+const adminAppUsersPageSize = 50;
+const listAdminAppUsers = db.prepare(`
+  SELECT
+    users.id,
+    users.display_name AS nickname,
+    strftime('%Y-%m-%dT%H:%M:%SZ', users.created_at) AS registeredAt,
+    EXISTS(SELECT 1 FROM password_credentials WHERE user_id = users.id) AS hasPassword,
+    EXISTS(SELECT 1 FROM auth_identities WHERE user_id = users.id AND provider = 'apple') AS hasApple
+  FROM users
+  WHERE users.status = 'active' AND instr(lower(users.display_name), lower(@query)) > 0
+  ORDER BY users.created_at DESC, users.id DESC
+  LIMIT @limit OFFSET @offset
+`);
+
+app.get('/api/admin/app-users', authenticateToken, requireAdmin, (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+  const page = typeof req.query.page === 'string' ? Number(req.query.page) : 0;
+  const offset = page * adminAppUsersPageSize;
+  if (!Number.isSafeInteger(page) || page < 0 || !Number.isSafeInteger(offset)) {
+    return res.status(400).json({ error: 'Invalid page.' });
+  }
+
+  const rows = listAdminAppUsers.all({ query, limit: adminAppUsersPageSize + 1, offset }) as {
+    id: number;
+    nickname: string;
+    registeredAt: string | null;
+    hasPassword: number;
+    hasApple: number;
+  }[];
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    users: rows.slice(0, adminAppUsersPageSize).map(user => ({
+      ...user,
+      hasPassword: Boolean(user.hasPassword),
+      hasApple: Boolean(user.hasApple),
+    })),
+    hasMore: rows.length > adminAppUsersPageSize,
+  });
+});
+
 app.get('/api/accounts', authenticateToken, requireAdmin, (req, res) => {
   const accounts = db
     .prepare(`

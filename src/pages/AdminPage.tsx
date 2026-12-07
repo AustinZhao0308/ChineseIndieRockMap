@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
-import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, ClipboardCheck, Newspaper } from 'lucide-react';
+import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, ClipboardCheck, Newspaper, ContactRound } from 'lucide-react';
 import BulkImportModal from '../components/BulkImportModal';
 import ImageAssetPicker from '../components/ImageAssetPicker';
 import AlbumPlayersAdminPanel from '../components/AlbumPlayersAdminPanel';
@@ -10,6 +10,7 @@ import { contactMethods, parseMapContact } from '../lib/mapSubmissions';
 import ContentAdminPanel from './ContentAdminPage';
 import MusicCatalogAdmin from './MusicCatalogAdmin';
 import { MapSubmissionReviewPanel } from './MapSubmissionPage';
+import AdminAppUsers from './AdminAppUsers';
 
 type EventTicketForm = {
   label: string;
@@ -247,7 +248,7 @@ const cleanQrCodesForSave = (qrCodes: EventQrCodeForm[]) => {
     .filter(qrCode => qrCode.title || qrCode.image_url);
 };
 
-const adminTabs = ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots', 'releases', 'players', 'posts', 'review', 'accounts', 'assets', 'settings'] as const;
+const adminTabs = ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots', 'releases', 'players', 'posts', 'review', 'accounts', 'app-users', 'assets', 'settings'] as const;
 type AdminTab = typeof adminTabs[number];
 type CurrentUser = {
   role: 'admin' | 'label' | 'artist';
@@ -277,6 +278,7 @@ const adminNavGroups = [
   ] },
   { label: 'administration', items: [
     { tab: 'accounts', label: 'manageAccounts', icon: Users },
+    { tab: 'app-users', label: 'appUsers', icon: ContactRound },
     { tab: 'assets', label: 'imageAssets', icon: ImageIcon },
     { tab: 'settings', label: 'settings', icon: KeyRound },
   ] },
@@ -397,7 +399,8 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     manageRehearsalRooms: '管理排练室',
     manageSpots: '管理地点',
     manageEvents: '管理演出',
-    manageAccounts: '管理账号',
+    manageAccounts: '厂牌与艺人账号',
+    appUsers: 'App 用户',
     imageAssets: '图片资源',
     settings: '设置',
     changePassword: '修改密码',
@@ -554,7 +557,8 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     manageRehearsalRooms: 'Manage Rehearsal Rooms',
     manageSpots: 'Manage Spots',
     manageEvents: 'Manage Events',
-    manageAccounts: 'Manage Accounts',
+    manageAccounts: 'Label and artist accounts',
+    appUsers: 'App users',
     imageAssets: 'Image Assets',
     settings: 'Settings',
     changePassword: 'Change Password',
@@ -942,7 +946,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         return;
       }
 
-      if (activeTab === 'players' || activeTab === 'releases' || activeTab === 'review' || activeTab === 'posts') return;
+      if (activeTab === 'players' || activeTab === 'releases' || activeTab === 'review' || activeTab === 'posts' || activeTab === 'app-users') return;
 
       if (activeTab === 'events') {
         const [eventsData, bandsData, venuesData, accountsData] = await Promise.all([
@@ -1783,6 +1787,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       review: 'map review',
       players: 'album player',
       accounts: 'account',
+      'app-users': 'appUsers',
       assets: 'imageAssets',
       settings: 'settings'
     };
@@ -1793,7 +1798,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const Editor = isAccountTab ? 'dialog' : 'div';
   const recordName = activeTab === 'events' ? formData.title : formData.name_zh || formData.name;
   const newRecordLabel = adminLanguage === 'zh' ? `新增${entityName()}` : `New ${entityName()}`;
-  const recordListLabel = adminLanguage === 'zh' ? `${entityName()}列表` : `${entityName()} list`;
+  const recordListLabel = isAccountTab
+    ? t('manageAccounts')
+    : adminLanguage === 'zh' ? `${entityName()}列表` : `${entityName()} list`;
   const editorTitle = isEditing ? (isAccountTab ? formData.display_name : recordName) || `${t('edit')} ${entityName()}` : newRecordLabel;
   const assetPicker = (
     <ImageAssetPicker
@@ -1893,6 +1900,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           <section className="@container min-w-0" aria-label={activeNavItem ? t(activeNavItem.label) : consoleTitle}>
         {activeTab === 'review' && isAdmin ? (
           <MapSubmissionReviewPanel />
+        ) : activeTab === 'app-users' && isAdmin ? (
+          <AdminAppUsers token={token} language={adminLanguage} />
         ) : activeTab === 'releases' && isAdmin ? (
           <MusicCatalogAdmin />
         ) : activeTab === 'posts' ? (
