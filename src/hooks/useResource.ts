@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 
 type Result<T> = { url: string; token?: string | null; value?: T; error?: string };
 
+export type Resource<T> = ReturnType<typeof useResource<T>>;
+
 // Results are scoped to the exact URL and session. A slow, previous request
 // must never fill the new page, even during the render before cleanup.
 export function useResource<T>(url: string | null, token?: string | null) {

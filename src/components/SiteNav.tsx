@@ -1,3 +1,4 @@
+import * as navImages from "../lib/navImages";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Menu, X } from "lucide-react";
@@ -88,18 +89,18 @@ export default function SiteNav() {
         >
           <span className="flex min-w-0 items-center gap-2.5 md:gap-3">
             <img
-              src="/brand/indie-rock-map-mark-orange.png"
+              srcSet={navImages.mark} src="/brand/indie-rock-map-mark-orange.png"
               alt=""
               width={1400} height={1239} className="h-9 w-auto shrink-0 object-contain md:h-12"
             />
             <span className="flex min-w-0 translate-y-[3px] items-end gap-2 md:gap-3">
               <img
-                src="/brand/indie-rock-map-title-white.png"
+                srcSet={navImages.title} src="/brand/indie-rock-map-title-white.png"
                 alt="Indie Rock Map"
                 width={2150} height={370} className="h-5 w-auto shrink-0 object-contain md:h-7"
               />
               <img
-                src="/brand/catbeer-records-orange.png"
+                srcSet={navImages.records} src="/brand/catbeer-records-orange.png"
                 alt="By Catbeer Records"
                 width={2150} height={245} className="hidden min-[365px]:block h-2.5 w-auto shrink-0 translate-y-[2px] object-contain lg:hidden 2xl:block 2xl:h-3.5"
               />

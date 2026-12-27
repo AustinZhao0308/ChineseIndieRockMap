@@ -1,6 +1,7 @@
+import * as navImages from "../lib/navImages";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { Beer, Heart, X } from "lucide-react";
-import type { ArchiveEvent } from "../lib/eventArchive";
+import type { MapRequests } from "../hooks/useMapRequests";
 import { handleDialogKey, useDialogFocus } from "../components/MapDetails";
 import ChinaMap from "../components/ChinaMap";
 import ProvincePanel from "../components/ProvincePanel";
@@ -11,7 +12,6 @@ import SpotModal from "../components/SpotModal";
 import AdBanner from "../components/AdBanner";
 import FeedbackMenu from "../components/FeedbackMenu";
 import type { Band, Venue, RehearsalRoom, Spot } from "../data";
-import { useResource } from "../hooks/useResource";
 import { useProvinceData } from "../hooks/useProvinceData";
 import { useLocation, useNavigate } from "react-router-dom";
 
@@ -31,14 +31,14 @@ type MapSelection = {
   id?: number | string;
 };
 
-export default function MapPage() {
+export default function MapPage({ requests }: { requests: MapRequests }) {
   const navigate = useNavigate();
   const location = useLocation();
   const query = new URLSearchParams(location.search);
   const isEmbedded = query.get("embed") === "ios";
   const mapTheme = query.get("theme") === "light" ? "light" : "dark";
   const isLight = mapTheme === "light";
-  const { data: provinceData, loading, error, unavailable, pending, recovering, updateBand, retry } = useProvinceData();
+  const { data: provinceData, loading, error, unavailable, pending, recovering, updateBand, retry } = useProvinceData(requests);
   // Store only public IDs. Browser Back/Forward traverses detail → province → map.
   // The app owns its navigation stack, so the iOS embed never pushes web history.
   const [embeddedSelection, setEmbeddedSelection] = useState<MapSelection | null>(null);
@@ -61,9 +61,7 @@ export default function MapPage() {
     if (isEmbedded) setEmbeddedSelection(value => value?.kind ? { province: value.province } : null);
     else navigate(-1);
   }, [isEmbedded, navigate]);
-  const { value: featuredEvent } = useResource<ArchiveEvent>(
-    isEmbedded ? null : "/api/featured_events/active"
-  );
+  const { featuredEvent } = requests;
   const [isAdBannerVisible, setIsAdBannerVisible] = useState(true);
   const [cheerPromptBand, setCheerPromptBand] = useState<Band | null>(null);
 
@@ -138,10 +136,10 @@ export default function MapPage() {
     <div data-ios-map={isEmbedded ? "2" : undefined} className="w-full h-[100dvh] overflow-hidden font-sans relative" style={{ background }}>
       {isEmbedded && (
         <div className="pointer-events-none absolute left-5 top-[calc(0.85rem+env(safe-area-inset-top))] z-20 flex items-center gap-3 sm:left-6">
-          <img loading="lazy" src="/brand/indie-rock-map-mark-orange.png" alt="" width={1400} height={1239} className="h-11 w-auto shrink-0 object-contain" />
+          <img loading="lazy" srcSet={navImages.mark} src="/brand/indie-rock-map-mark-orange.png" alt="" width={1400} height={1239} className="h-11 w-auto shrink-0 object-contain" />
           <span className="flex items-end gap-2.5 translate-y-[2px]">
-            <img loading="lazy" src="/brand/indie-rock-map-title-white.png" alt="Indie Rock Map" width={2150} height={370} className={isLight ? "h-5 w-auto object-contain brightness-0" : "h-5 w-auto object-contain"} />
-            <img loading="lazy" src="/brand/catbeer-records-orange.png" alt="By Catbeer Records" width={2150} height={245} className="h-2.5 w-auto translate-y-[1px] object-contain" />
+            <img loading="lazy" srcSet={navImages.title} src="/brand/indie-rock-map-title-white.png" alt="Indie Rock Map" width={2150} height={370} className={isLight ? "h-5 w-auto object-contain brightness-0" : "h-5 w-auto object-contain"} />
+            <img loading="lazy" srcSet={navImages.records} src="/brand/catbeer-records-orange.png" alt="By Catbeer Records" width={2150} height={245} className="h-2.5 w-auto translate-y-[1px] object-contain" />
           </span>
         </div>
       )}

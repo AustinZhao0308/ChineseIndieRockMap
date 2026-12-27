@@ -1,18 +1,22 @@
+import ProgressiveRows from "../components/ProgressiveRows";
+import { useNearbyImages } from "../hooks/useNearbyImages";
 import { useDeferredValue, useMemo } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, CalendarDays, ChevronDown, MapPin, Search, Tags } from "lucide-react";
 import { normalizeSearch, useCatalogSearch } from "../hooks/useCatalogSearch";
 import EventPoster from "../components/EventPoster";
-import { useResource } from "../hooks/useResource";
+import type { Resource } from "../hooks/useResource";
 
 import { type ArchiveEvent, type LabelSummary, eventSearchText, getEventPath, getEventDateLabel, getEventPlaceLabel, getEventYears, getEventStatus, sortYearDesc, statusLabel, statusOptions } from "../lib/eventArchive";
 
 const emptyEvents: ArchiveEvent[] = [];
 
-export default function EventsArchivePage() {
+export default function EventsArchivePage({ resource }: { resource: Resource<{ events: ArchiveEvent[] }> }) {
+  const observeImage = useNearbyImages();
   const navigate = useNavigate();
+  const location = useLocation();
   const { params, query, input, handlers, clear, update } = useCatalogSearch();
-  const { value, loading, error, retry } = useResource<{ events: ArchiveEvent[] }>("/api/events/archive");
+  const { value, loading, error, retry } = resource;
   const events = value?.events ?? emptyEvents;
   const status = params.get("status") || "all";
   const labelId = params.get("label") || "all";
@@ -142,58 +146,63 @@ export default function EventsArchivePage() {
             {filteredEvents.length === 0 ? (
               <div className="relative py-16 text-center text-white/65" role="status">{events.length ? "没有符合筛选条件的演出。" : "暂无演出记录。"}</div>
             ) : (
-              <div className="relative grid grid-cols-1 gap-y-9 sm:grid-cols-2 sm:gap-x-8 md:grid-cols-[repeat(auto-fill,minmax(170px,1fr))] md:gap-x-8 md:gap-y-10 xl:grid-cols-[repeat(auto-fill,minmax(185px,1fr))]">
-                {filteredEvents.map(({ event, date: eventDate, place, status }, index) => {
-                  const rotate = ((index % 5) - 2) * 0.35;
+              <ProgressiveRows items={filteredEvents} restoreKey={location.key}>{(rows, more) => (
+                <>
+                  <div className="relative grid grid-cols-1 gap-y-9 sm:grid-cols-2 sm:gap-x-8 md:grid-cols-[repeat(auto-fill,minmax(170px,1fr))] md:gap-x-8 md:gap-y-10 xl:grid-cols-[repeat(auto-fill,minmax(185px,1fr))]">
+                    {rows.map(({ event, date: eventDate, place, status }, index) => {
+                      const rotate = ((index % 5) - 2) * 0.35;
 
-                  return (
-                    <article key={event.id} className="group mx-auto flex w-full max-w-[292px] flex-col md:max-w-[178px] xl:max-w-[190px]">
-                      <Link
-                        to={getEventPath(event)}
-                        className="relative block origin-center transition-transform duration-300 ease-out group-hover:-translate-y-1.5 group-hover:rotate-0"
-                        style={{ transform: `rotate(${rotate}deg)` }}
-                      >
-                        <span className="absolute -top-3 left-1/2 z-20 h-6 w-20 -translate-x-1/2 bg-[#d6c6a0]/75 shadow-[0_2px_8px_rgba(0,0,0,0.25)] backdrop-blur-[1px]" />
-                        <span className="absolute inset-0 translate-x-2.5 translate-y-3 rounded-sm bg-black/65 blur-[3px]" />
-                        <span className="absolute inset-y-2 -right-1.5 w-1.5 rounded-r-sm bg-[#b9af9e] shadow-[2px_2px_8px_rgba(0,0,0,0.3)]" />
-                        <div className="relative overflow-hidden rounded-[0.18rem] border border-white/20 bg-[#e7dfcf] p-[5px] shadow-[0_18px_36px_rgba(0,0,0,0.48)]">
-                          <EventPoster loading={index < 4 ? "eager" : "lazy"} decoding="async" src={event.image_url} alt={event.title} className="aspect-[3/4] w-full rounded-[0.08rem] object-cover grayscale-[0.08] contrast-[1.04]" referrerPolicy="no-referrer" />
-                        </div>
-                      </Link>
+                      return (
+                        <article key={event.id} className="group mx-auto flex w-full max-w-[292px] flex-col md:max-w-[178px] xl:max-w-[190px]">
+                          <Link
+                            to={getEventPath(event)}
+                            className="relative block origin-center transition-transform duration-300 ease-out group-hover:-translate-y-1.5 group-hover:rotate-0"
+                            style={{ transform: `rotate(${rotate}deg)` }}
+                          >
+                            <span className="absolute -top-3 left-1/2 z-20 h-6 w-20 -translate-x-1/2 bg-[#d6c6a0]/75 shadow-[0_2px_8px_rgba(0,0,0,0.25)] backdrop-blur-[1px]" />
+                            <span className="absolute inset-0 translate-x-2.5 translate-y-3 rounded-sm bg-black/65 blur-[3px]" />
+                            <span className="absolute inset-y-2 -right-1.5 w-1.5 rounded-r-sm bg-[#b9af9e] shadow-[2px_2px_8px_rgba(0,0,0,0.3)]" />
+                            <div className="relative overflow-hidden rounded-[0.18rem] border border-white/20 bg-[#e7dfcf] p-[5px] shadow-[0_18px_36px_rgba(0,0,0,0.48)]">
+                              <EventPoster observeImage={index === 0 ? undefined : observeImage} loading={index === 0 ? "eager" : "lazy"} fetchPriority={index === 0 ? "high" : "auto"} decoding="async" src={event.image_url} alt={event.title} className="aspect-[3/4] w-full rounded-[0.08rem] object-cover grayscale-[0.08] contrast-[1.04]" referrerPolicy="no-referrer" />
+                            </div>
+                          </Link>
 
-                      <div className="mt-4 px-1">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-white/46">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-white/8 px-2 py-1">
-                            <Tags size={12} />
-                            {statusLabel(status)}
-                          </span>
-                          {eventDate && (
-                            <span className="inline-flex min-w-0 items-center gap-1">
-                              <CalendarDays size={12} />
-                              {eventDate}
-                            </span>
-                          )}
-                        </div>
-                        <h2 className="mt-2 text-xl font-serif leading-snug text-white md:text-base">
-                          <Link to={getEventPath(event)} className="hover:text-[#ffb18a] transition-colors">
-                            {event.title}
-                          </Link>
-                        </h2>
-                        <p className="mt-2 flex items-start gap-1.5 text-sm leading-6 text-white/50 md:text-xs md:leading-5">
-                          <MapPin size={14} className="mt-1 shrink-0" />
-                          {place}
-                        </p>
-                        {event.label && (
-                          <Link to={`/labels/${encodeURIComponent(event.label.username)}`} className="mt-3 inline-flex max-w-full items-center gap-2 rounded-xl border border-white/10 bg-white/7 px-2.5 py-1 text-xs text-white/60 hover:bg-white/12 hover:text-white transition-colors">
-                            {event.label.logo_url && <img src={event.label.logo_url} alt="" loading="lazy" className="h-4 w-4 shrink-0 rounded-full bg-white object-contain" referrerPolicy="no-referrer" />}
-                            <span className="min-w-0">{event.label.display_name}</span>
-                          </Link>
-                        )}
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
+                          <div className="mt-4 px-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-white/46">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-white/8 px-2 py-1">
+                                <Tags size={12} />
+                                {statusLabel(status)}
+                              </span>
+                              {eventDate && (
+                                <span className="inline-flex min-w-0 items-center gap-1">
+                                  <CalendarDays size={12} />
+                                  {eventDate}
+                                </span>
+                              )}
+                            </div>
+                            <h2 className="mt-2 text-xl font-serif leading-snug text-white md:text-base">
+                              <Link to={getEventPath(event)} className="hover:text-[#ffb18a] transition-colors">
+                                {event.title}
+                              </Link>
+                            </h2>
+                            <p className="mt-2 flex items-start gap-1.5 text-sm leading-6 text-white/50 md:text-xs md:leading-5">
+                              <MapPin size={14} className="mt-1 shrink-0" />
+                              {place}
+                            </p>
+                            {event.label && (
+                              <Link to={`/labels/${encodeURIComponent(event.label.username)}`} className="mt-3 inline-flex max-w-full items-center gap-2 rounded-xl border border-white/10 bg-white/7 px-2.5 py-1 text-xs text-white/60 hover:bg-white/12 hover:text-white transition-colors">
+                                {event.label.logo_url && <img key={event.label.logo_url} ref={observeImage} data-photo={event.label.logo_url} alt="" loading="lazy" fetchPriority="low" className="h-4 w-4 shrink-0 rounded-full bg-white object-contain" referrerPolicy="no-referrer" />}
+                                <span className="min-w-0">{event.label.display_name}</span>
+                              </Link>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                  {more}
+                </>
+              )}</ProgressiveRows>
             )}
           </section>
         </div>

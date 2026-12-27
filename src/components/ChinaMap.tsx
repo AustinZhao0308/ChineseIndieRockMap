@@ -72,13 +72,15 @@ const ChinaMap: React.FC<ChinaMapProps> = ({ onProvinceClick, selectedProvinceId
     const svg = svgRef.current!;
     const map = mapRef.current!;
     const markers = map.querySelectorAll("[data-inverse-zoom]");
-    let lastScale = zoomTransform(svg).k;
+    let previous = zoomTransform(svg);
     zoom.duration(reduceMotion ? 0 : 250).on("zoom.map", ({ transform }: { transform: ZoomTransform }) => {
+      // D3 still emits move events when dragging against the map bounds.
+      if (previous.x === transform.x && previous.y === transform.y && previous.k === transform.k) return;
       map.setAttribute("transform", transform.toString());
-      if (lastScale !== transform.k) {
-        lastScale = transform.k;
+      if (previous.k !== transform.k) {
         markers.forEach(marker => marker.setAttribute("transform", `scale(${1 / transform.k})`));
       }
+      previous = transform;
     }).on("end.map", ({ transform }: { transform: ZoomTransform }) => {
       setMoved(transform.k !== 1 || transform.x !== 0 || transform.y !== 0);
     });

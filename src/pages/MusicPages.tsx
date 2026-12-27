@@ -1,3 +1,4 @@
+import { mark as playerMark } from "../lib/navImages";
 import { copyText } from "../lib/copyText";
 import { useResource } from "../hooks/useResource";
 import { useLayoutEffect, useEffect, useId, useRef, useState } from "react";
@@ -115,7 +116,7 @@ function ReleaseLinkRow({ link }: { link: CatalogLink }) {
   const platform = releaseLinkPlatform(link);
   const isPlayer = platform === "player";
   const platformMark = platformMarks[platform];
-  const mark = isPlayer ? "/brand/indie-rock-map-mark-orange.png" : platformMark && `/brand/platforms/${platformMark}`;
+  const mark = isPlayer ? playerMark : platformMark && `/brand/platforms/${platformMark}`;
   const platformName = isPlayer ? "独立摇滚地图播放器" : linkPlatforms[platform] || "其他链接";
   const label = isPlayer ? "" : link.label?.trim();
   const Icon = link.platform === "website" ? Globe2 : Link2;

@@ -1,6 +1,10 @@
 @import "tailwindcss";
 
 @layer components {
+  img[data-photo]:not([src]) {
+    opacity: 0;
+  }
+
   .content-input {
     @apply mt-2 w-full rounded-lg border border-white/10 bg-black/45 px-3 py-2.5 text-sm text-white outline-none placeholder:text-white/25 focus:border-[#ff4e00]/70;
   }

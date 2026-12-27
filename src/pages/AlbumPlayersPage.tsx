@@ -1,3 +1,5 @@
+import ProgressiveRows from "../components/ProgressiveRows";
+import { useLocation } from "react-router-dom";
 import { useResource } from "../hooks/useResource";
 import { useDeferredValue, useMemo, useState } from "react";
 import { normalizeSearch, useCatalogSearch } from "../hooks/useCatalogSearch";
@@ -26,6 +28,7 @@ function AlbumCover({ player, eager }: { player: AlbumPlayer; eager: boolean }) 
 
 export default function AlbumPlayersPage() {
   const { value: players, loading, error, retry } = useResource<AlbumPlayer[]>("/api/album_players");
+  const location = useLocation();
   const { query, input, handlers, clear } = useCatalogSearch();
   const needle = useDeferredValue(normalizeSearch(query));
   const index = useMemo(() => players?.map(player => ({
@@ -68,21 +71,26 @@ export default function AlbumPlayersPage() {
         ) : filteredPlayers.length === 0 ? (
           <div className="border border-white/10 bg-white/[0.03] px-5 py-16 text-center text-sm text-white/50">{needle ? "没有找到匹配的专辑或艺人。" : "暂无公开专辑。"}</div>
         ) : (
-          <div className="grid grid-cols-2 wrap-anywhere sm:grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4">
-            {filteredPlayers.map((player, index) => (
-              <article key={player.id} className="group overflow-hidden border border-white/10 bg-[#100c09] transition-colors hover:border-[#ff4e00]/60">
-                <a href={player.site_url} className="block h-full focus-visible:outline-offset-[-3px]">
-                  <div className="relative aspect-square overflow-hidden bg-[#201a17]">
-                    <AlbumCover key={player.cover_image_url} player={player} eager={index < 6} />
-                  </div>
-                  <div className="p-3.5">
-                    <h2 className="font-serif text-base leading-snug transition-colors group-hover:text-[#ffb18a] sm:text-lg">{player.title}</h2>
-                    {player.artist && <p className="mt-1 text-xs text-white/60">{player.artist}</p>}
-                  </div>
-                </a>
-              </article>
-            ))}
-          </div>
+          <ProgressiveRows items={filteredPlayers} restoreKey={location.key}>{(rows, more) => (
+            <>
+              <div className="grid grid-cols-2 wrap-anywhere sm:grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4">
+                {rows.map((player, index) => (
+                  <article key={player.id} className="group overflow-hidden border border-white/10 bg-[#100c09] transition-colors hover:border-[#ff4e00]/60">
+                    <a href={player.site_url} className="block h-full focus-visible:outline-offset-[-3px]">
+                      <div className="relative aspect-square overflow-hidden bg-[#201a17]">
+                        <AlbumCover key={player.cover_image_url} player={player} eager={index < 2} />
+                      </div>
+                      <div className="p-3.5">
+                        <h2 className="font-serif text-base leading-snug transition-colors group-hover:text-[#ffb18a] sm:text-lg">{player.title}</h2>
+                        {player.artist && <p className="mt-1 text-xs text-white/60">{player.artist}</p>}
+                      </div>
+                    </a>
+                  </article>
+                ))}
+              </div>
+              {more}
+            </>
+          )}</ProgressiveRows>
         )}
       </main>
     </div>

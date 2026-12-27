@@ -1,10 +1,12 @@
-import { useState, type ComponentPropsWithRef } from "react";
+import { useState, type RefCallback, type ComponentPropsWithRef } from "react";
 import { Ticket } from "lucide-react";
 import { resolvePosterUrl } from "../lib/poster";
 
 // Keep the original aspect ratio even when an upload is missing. The bundled
 // legacy poster belongs to one specific show and is not a generic placeholder.
-export default function EventPoster({ src, alt, className, ...props }: ComponentPropsWithRef<"img">) {
+export default function EventPoster({ src, alt, className, observeImage, ...props }: ComponentPropsWithRef<"img"> & {
+  observeImage?: RefCallback<HTMLImageElement>;
+}) {
   const [failed, setFailed] = useState<string>();
   if (!src?.trim() || src === failed) {
     return <div className={className} role="img" aria-label={alt}>
@@ -14,5 +16,7 @@ export default function EventPoster({ src, alt, className, ...props }: Component
       </div>
     </div>;
   }
-  return <img {...props} className={className} alt={alt} src={resolvePosterUrl(src)} onError={() => setFailed(src)} />;
+  const url = resolvePosterUrl(src);
+  const source = observeImage ? { ref: observeImage, "data-photo": url } : { src: url };
+  return <img key={url} {...props} {...source} className={className} alt={alt} onError={() => setFailed(src)} />;
 }

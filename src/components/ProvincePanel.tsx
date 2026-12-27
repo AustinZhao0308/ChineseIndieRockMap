@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useNearbyImages } from "../hooks/useNearbyImages";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X, MapPin, Building2, Users, Mic2, Coffee, DollarSign, Beer, Heart, Search } from "lucide-react";
 import { motion, AnimatePresence, animate, useMotionValue, useReducedMotion } from "motion/react";
 import { Province, Band, Venue, RehearsalRoom, Spot } from "../data";
@@ -27,6 +28,7 @@ type Entry = Band | Venue | RehearsalRoom | Spot;
 type RowProps = Omit<ProvincePanelProps, "province" | "onClose" | "pendingCheers" | "unavailable" | "pendingCategories"> & {
   item: Entry;
   pending: boolean;
+  observeImage: (image: HTMLImageElement | null) => void | (() => void);
 };
 
 const imageMask = {
@@ -36,7 +38,7 @@ const imageMask = {
 
 // Keep unopened rows stable while a single band's cheer is pending or updated.
 const DirectoryRow = memo(function DirectoryRow({
-  item, pending, embedded, onBandClick, onBandCheer, onVenueClick, onRehearsalRoomClick, onSpotClick,
+  item, pending, embedded, observeImage, onBandClick, onBandCheer, onVenueClick, onRehearsalRoomClick, onSpotClick,
 }: RowProps) {
   const [failedImage, setFailedImage] = useState<string>();
   const open = () => {
@@ -62,7 +64,7 @@ const DirectoryRow = memo(function DirectoryRow({
     >
       {item.imageUrl && !item.imageUrl.includes("picsum.photos/") && failedImage !== item.imageUrl && (
         <div className="absolute inset-y-0 right-0 w-3/5 pointer-events-none opacity-35 group-hover:opacity-60 transition-opacity" style={imageMask}>
-          <img src={item.imageUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover mix-blend-luminosity"
+          <img key={item.imageUrl} ref={observeImage} data-photo={item.imageUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover mix-blend-luminosity"
             referrerPolicy="no-referrer" onError={() => setFailedImage(item.imageUrl)} />
         </div>
       )}
@@ -136,6 +138,7 @@ const DirectoryRow = memo(function DirectoryRow({
 // The 85dvh scroller moves as one layer, leaving 55dvh visible when folded.
 // Keeping its height fixed avoids laying out every row on every drag frame.
 const foldedOffset = 100 * (85 - 55) / 85;
+const batchSize = 24;
 
 function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingCategories, ...actions }: ProvincePanelProps) {
   const [activeTab, setActiveTab] = useState<(typeof tabs)[number]>(() =>
@@ -147,7 +150,15 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
   const y = useMotionValue(mobile.matches ? `${foldedOffset}%` : "0%");
   const sheet = useRef<HTMLDivElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const [query, setQuery] = useState("");
+  const observeImage = useNearbyImages(true);
+  const [query, setSearch] = useState("");
+  const [limit, setLimit] = useState(batchSize);
+  const more = useRef<HTMLButtonElement>(null);
+  const focusNext = useRef<number | null>(null);
+  const setQuery = (value: string) => {
+    setSearch(value);
+    setLimit(batchSize);
+  };
   const touchStartY = useRef<number | null>(null);
   const dragged = useRef(false);
   const dragOrigin = useRef({ offset: 0, height: 1 });
@@ -184,9 +195,13 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
     : unavailable.includes(activeTab.mobile)
     ? tabName + "暂时无法加载"
     : query.trim() ? "没有匹配的结果" : "该省份暂无" + tabName + "信息";
-  const { groups, count } = useMemo(() => {
+  // Search the complete collection, then mount one batch at a time. Keep
+  // mounted rows in place so variable-height addresses and keyboard focus
+  // survive scrolling, changing a like and closing the detail dialog.
+  const { groups, count, total } = useMemo(() => {
     const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
     let count = 0;
+    let total = 0;
     const groups = province.cities.flatMap(city => {
       const rows: Entry[] = city[tab] ?? [];
       count += rows.length;
@@ -195,10 +210,29 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
           "genre" in item ? item.genre : item.address, "type" in item ? item.type : null].join(" ").toLowerCase();
         return terms.every(term => keywords.includes(term));
       }) : rows;
-      return matches.length ? [{ city, matches }] : [];
+      const offset = total;
+      total += matches.length;
+      return matches.length ? [{ city, matches, offset }] : [];
     });
-    return { groups, count };
+    return { groups, count, total };
   }, [province, tab, query]);
+
+  useEffect(() => {
+    if (!more.current || typeof IntersectionObserver !== "function") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting && entry.target === more.current && document.activeElement !== more.current) {
+        setLimit(limit + batchSize);
+      }
+    }, { root: sheet.current, rootMargin: "800px 0px" });
+    observer.observe(more.current);
+    return () => observer.disconnect();
+  }, [limit, total, tab, query]);
+
+  useLayoutEffect(() => {
+    if (focusNext.current == null) return;
+    sheet.current?.querySelectorAll<HTMLButtonElement>("[data-map-row] h4 button")[focusNext.current]?.focus();
+    focusNext.current = null;
+  }, [limit]);
   return (
     <motion.div
       ref={sheet}
@@ -289,7 +323,7 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
           </label>
         )}
         <div className="space-y-8">
-          {groups.map(({ city, matches }) => (
+          {groups.map(({ city, matches, offset }) => offset < limit && (
             <div key={city.name_zh} className="relative">
               <div className="flex flex-wrap items-center gap-2 mb-4 text-[#ff4e00]">
                 <MapPin size={18} />
@@ -297,12 +331,22 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
                 <span className="text-xs text-gray-500 uppercase tracking-wider">{city.name}</span>
               </div>
               <div className="space-y-3 pl-6 border-l border-white/10 ml-[9px]">
-                {matches.map(item => (
-                  <DirectoryRow key={`${tab}:${item.dbId ?? item.id}`} item={item} pending={tab === "bands" && pendingCheers.has(item.dbId)} {...actions} />
+                {matches.slice(0, limit - offset).map(item => (
+                  <DirectoryRow key={`${tab}:${item.dbId ?? item.id}`} item={item} observeImage={observeImage}
+                    pending={tab === "bands" && pendingCheers.has(item.dbId)} {...actions} />
                 ))}
               </div>
             </div>
           ))}
+          {total > limit && (
+            <button type="button" className="w-full py-3 text-sm text-gray-400" ref={more}
+              onClick={() => {
+                focusNext.current = limit;
+                setLimit(limit + batchSize);
+              }}>
+              继续加载（剩余 {total - limit} 条）
+            </button>
+          )}
           {!groups.length && (
             <div className="text-center py-12">
               <EmptyIcon size={32} className="mx-auto text-gray-600 mb-4" />

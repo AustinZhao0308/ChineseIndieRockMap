@@ -1,8 +1,9 @@
+import { useNearbyImages } from "../hooks/useNearbyImages";
 import { useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, CalendarDays, MapPin, Ticket } from "lucide-react";
 import EventPoster from "../components/EventPoster";
-import { useResource } from "../hooks/useResource";
+import type { Resource } from "../hooks/useResource";
 
 import { type ArchiveEvent, type LabelSummary, getEventPath, getEventDateLabel, getEventPlaceLabel, getEventYear, getEventStatus, sortYearDesc, statusLabel } from "../lib/eventArchive";
 
@@ -21,12 +22,12 @@ function RecapLink({ event }: { event: ArchiveEvent }) {
   );
 }
 
-export default function LabelArchivePage() {
-  const { username } = useParams();
+type LabelArchive = { label: LabelSummary; events: ArchiveEvent[] };
+
+export default function LabelArchivePage({ resource }: { resource: Resource<LabelArchive> }) {
+  const observeImage = useNearbyImages();
   const navigate = useNavigate();
-  const { value, loading, error, retry } = useResource<{ label: LabelSummary; events: ArchiveEvent[] }>(
-    `/api/labels/${encodeURIComponent(username || "")}/archive`
-  );
+  const { value, loading, error, retry } = resource;
   const label = value?.label;
   const events = value?.events ?? emptyEvents;
 
@@ -127,7 +128,7 @@ export default function LabelArchivePage() {
             </section>
           ) : (
             <div className="space-y-14 md:space-y-18">
-              {groupedEvents.map(([year, yearEvents]) => (
+              {groupedEvents.map(([year, yearEvents], groupIndex) => (
                 <section key={year} className="relative">
                   <div className="mb-5 flex items-center gap-4 md:mb-6">
                     <h2 className="font-mono text-3xl text-white/80 md:text-3xl">{year}</h2>
@@ -161,7 +162,9 @@ export default function LabelArchivePage() {
                               <div className="relative overflow-hidden rounded-[0.18rem] border border-white/20 bg-[#e7dfcf] p-[5px] shadow-[0_18px_36px_rgba(0,0,0,0.48)]">
                                 <div className="absolute inset-x-[5px] top-[5px] z-10 h-5 bg-gradient-to-b from-white/22 to-transparent" />
                                 <EventPoster
-                                  loading={index < 4 ? "eager" : "lazy"} decoding="async" src={event.image_url}
+                                  observeImage={groupIndex === 0 && index === 0 ? undefined : observeImage}
+                                  loading={groupIndex === 0 && index === 0 ? "eager" : "lazy"} decoding="async"
+                                  fetchPriority={groupIndex === 0 && index === 0 ? "high" : "auto"} src={event.image_url}
                                   alt={event.title}
                                   className="aspect-[3/4] w-full rounded-[0.08rem] object-cover grayscale-[0.12] contrast-[1.04]"
                                   referrerPolicy="no-referrer"

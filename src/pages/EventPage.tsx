@@ -1,13 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Copy, ExternalLink, MapPin, PenLine, QrCode, Ticket, Users } from "lucide-react";
-import BandModal from "../components/BandModal";
-import VenueModal from "../components/VenueModal";
 import { Band, Venue } from "../data";
 import EventPoster from "../components/EventPoster";
 import { statusLabel, eventTimeZone, getEventStatus, hasSharedVenue, getEventPlaceLabel, isPastEventStop, stopTime } from "../lib/eventArchive";
 import { copyText } from "../lib/copyText";
-import { useResource } from "../hooks/useResource";
+import type { Resource } from "../hooks/useResource";
 import { useSession } from "../hooks/useSession";
 
 type EventTicket = {
@@ -51,7 +49,7 @@ type EventQrCode = {
   image_url: string;
 };
 
-type EventDetail = {
+export type EventDetail = {
   id: number;
   label_account_id?: number;
   slug?: string;
@@ -135,10 +133,8 @@ const getBilibiliEmbedUrl = (url?: string) => {
   return "";
 };
 
-export default function EventPage() {
-  const { slug } = useParams();
-  const { appToken } = useSession();
-  const { value, error, loading, retry } = useResource<EventDetail>(`/api/featured_events/${encodeURIComponent(slug || "")}`, appToken);
+export default function EventPage({ resource }: { resource: Resource<EventDetail> }) {
+  const { value, error, loading, retry } = resource;
 
   if (loading) return <div className="route-loading" role="status">正在加载演出…</div>;
   if (!value) return <div className="grid min-h-[100svh] place-content-center gap-4 text-center">
@@ -156,8 +152,35 @@ function EventContent({ event }: { event: EventDetail }) {
   const { user: storedUser, adminToken } = useSession();
   const [updates, setUpdates] = useState<Record<string, Partial<Band>>>({});
   const [colors, setColors] = useState(fallbackColors);
-  const [selectedBand, setSelectedBand] = useState<Band | null>(null);
-  const [selectedVenue, setSelectedVenue] = useState<Venue | null>(null);
+  const [selection, setSelection] = useState<{ band: Band } | { venue: Venue } | null>(null);
+  const selectedBand = selection && "band" in selection ? selection.band : null;
+  const selectedVenue = selection && "venue" in selection ? selection.venue : null;
+  const [dialogs, setDialogs] = useState<typeof import("../components/EventDialogs") | null>();
+  const needsDialog = !!selection;
+  const cancelLoad = () => {
+    setSelection(null);
+    setDialogs(undefined);
+  };
+
+  useEffect(() => {
+    if (!needsDialog || dialogs) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancelLoad();
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [needsDialog, dialogs]);
+
+  useEffect(() => {
+    if (!needsDialog || dialogs !== undefined) return;
+    let active = true;
+    import("../components/EventDialogs").then(
+      module => { if (active) setDialogs(module); },
+      () => { if (active) setDialogs(null); }
+    );
+    return () => { active = false; };
+  }, [needsDialog, dialogs]);
+
   const [ticketMessage, setTicketMessage] = useState("");
   const [activeRecapKey, setActiveRecapKey] = useState("");
 
@@ -345,6 +368,7 @@ function EventContent({ event }: { event: EventDetail }) {
               <div className="absolute -inset-5 rounded-[2rem] bg-[linear-gradient(135deg,rgba(var(--glow-a),0.42),rgba(var(--glow-b),0.18))] blur-2xl opacity-80" />
               <EventPoster
                 ref={posterRef}
+                fetchPriority="high"
                 src={event.image_url}
                 alt={event.title}
                 onLoad={extractPosterColors}
@@ -423,7 +447,7 @@ function EventContent({ event }: { event: EventDetail }) {
                         <button
                           type="button"
                           disabled={!stop.venue}
-                          onClick={() => stop.venue && setSelectedVenue(stop.venue)}
+                          onClick={() => stop.venue && setSelection({ venue: stop.venue })}
                           className="text-left text-white font-medium hover:text-[rgb(var(--glow-c))] disabled:hover:text-white"
                         >
                           {stop.venue?.name_zh || stop.venue?.name || stop.venue_id || "场地待公布"}
@@ -452,7 +476,7 @@ function EventContent({ event }: { event: EventDetail }) {
                 {primaryStop.venue?.city_zh && <p className="text-sm text-white/55">{primaryStop.venue.city_zh}</p>}
                 <h3 className="mt-1 text-2xl md:text-3xl font-serif">
                   {primaryStop.venue ? (
-                    <button type="button" onClick={() => setSelectedVenue(primaryStop.venue)}
+                    <button type="button" onClick={() => setSelection({ venue: primaryStop.venue })}
                       className="inline-flex min-h-11 items-center gap-2 text-left hover:underline">
                       {primaryVenueName}<ChevronRight size={20} className="shrink-0" />
                     </button>
@@ -581,7 +605,7 @@ function EventContent({ event }: { event: EventDetail }) {
                 <button
                   key={band.id}
                   type="button"
-                  onClick={() => setSelectedBand(band)}
+                  onClick={() => setSelection({ band })}
                   className="group text-left rounded-3xl border border-white/12 bg-white/[0.07] p-4 backdrop-blur-2xl hover:bg-white/[0.11] transition-colors"
                 >
                   <div className="flex items-center gap-4">
@@ -639,7 +663,7 @@ function EventContent({ event }: { event: EventDetail }) {
                       <div className="absolute -inset-2 rounded-3xl bg-[linear-gradient(135deg,rgba(var(--glow-a),0.3),rgba(var(--glow-b),0.14))] blur-xl opacity-70 transition-opacity group-hover:opacity-100 md:-inset-4 md:rounded-[2rem] md:blur-2xl" />
                       <div className="relative aspect-square rounded-2xl border border-white/12 bg-white p-1.5 shadow-[0_18px_52px_rgba(0,0,0,0.42)] sm:p-2 md:rounded-[1.35rem] md:p-3 md:shadow-[0_24px_80px_rgba(0,0,0,0.5)]">
                         <img
-                          src={qrCode.image_url}
+                          src={qrCode.image_url} loading="lazy" decoding="async"
                           alt={qrCode.title}
                           className="h-full w-full object-contain"
                           referrerPolicy="no-referrer"
@@ -656,12 +680,20 @@ function EventContent({ event }: { event: EventDetail }) {
       </main>
 
       {ticketMessage && <p role="status" className="fixed inset-x-4 bottom-8 z-40 mx-auto w-fit max-w-[90vw] rounded-xl border border-white/20 bg-black px-5 py-3 text-sm text-white">{ticketMessage}</p>}
-      <BandModal
-        band={selectedBand ? { ...selectedBand, ...updates[selectedBand.id] } : null}
-        onBandUpdated={(id, patch) => setUpdates(previous => ({ ...previous, [id]: patch }))}
-        onClose={() => setSelectedBand(null)}
-      />
-      <VenueModal venue={selectedVenue} onClose={() => setSelectedVenue(null)} />
+      {dialogs ? <>
+        <dialogs.BandModal
+          band={selectedBand ? { ...selectedBand, ...updates[selectedBand.id] } : null}
+          onBandUpdated={(id, patch) => setUpdates(previous => ({ ...previous, [id]: patch }))}
+          onClose={() => setSelection(null)}
+        />
+        <dialogs.VenueModal venue={selectedVenue} onClose={() => setSelection(null)} />
+      </> : needsDialog && (
+        <div className="fixed inset-x-4 bottom-8 z-40 mx-auto flex w-fit items-center gap-4 rounded-xl border border-white/20 bg-black px-5 py-2 text-sm text-white">
+          <span role="status">{dialogs === null ? "详情暂时无法加载" : "正在加载详情…"}</span>
+          {dialogs === null && <button type="button" className="py-2 underline" onClick={() => setDialogs(undefined)}>重试</button>}
+          <button type="button" className="py-2" onClick={cancelLoad}>取消</button>
+        </div>
+      )}
     </div>
   );
 }

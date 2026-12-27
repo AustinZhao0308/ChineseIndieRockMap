@@ -1,33 +1,9 @@
 import type { Province } from "../data";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useSession } from "./useSession";
-import { useResource } from "./useResource";
+import type { MapRequests } from "./useMapRequests";
 import { buildDirectory, patchBand, type BandUpdate } from "../lib/provinceDirectory";
 
-type Rows = Parameters<typeof buildDirectory>[0];
-const emptyRows: Rows = [];
-
-function useMapRows(category: string, url: string, token?: string | null) {
-  const resource = useResource<Rows>(url, token);
-  const value = resource.value;
-  const rows = useMemo(() => {
-    if (!Array.isArray(value)) return undefined;
-    const usable = value.filter(item => item && typeof item.province_zh === "string"
-      && (item.city_zh == null || typeof item.city_zh === "string"));
-    return usable.length || !value.length ? usable : undefined;
-  }, [value]);
-  return {
-    ...resource, category, value: rows ?? emptyRows,
-    failed: !resource.loading && !rows,
-  };
-}
-
-export function useProvinceData() {
-  const { appToken } = useSession();
-  const bands = useMapRows("乐队", "/api/bands", appToken);
-  const venues = useMapRows("场地", "/api/venues");
-  const rooms = useMapRows("排练室", "/api/rehearsal_rooms");
-  const spots = useMapRows("音乐据点", "/api/spots");
+export function useProvinceData({ bands, venues, rooms, spots }: MapRequests) {
   const resources = [bands, venues, rooms, spots];
   const failed = resources.filter(item => item.failed);
   const [recovering, setRecovering] = useState(false);
