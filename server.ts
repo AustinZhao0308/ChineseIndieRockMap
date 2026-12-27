@@ -14,6 +14,7 @@ import sanitizeHtml from 'sanitize-html';
 import { fieldsFor, isSubmissionKind, mapEntrySnapshot, validateSubmission, type Region, type SubmissionKind } from './src/lib/mapSubmissions';
 
 import { collectUploadFiles, measureProjectStorage } from './server/assetFiles';
+import { createPublicDirectory } from './server/publicDirectory';
 import { createEventCatalog, parseJsonArray } from './server/eventCatalog';
 import { catalogMetadata, registerReleaseCatalog, saveBandHub } from './server/releaseCatalog';
 
@@ -378,7 +379,9 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
 
-  CREATE INDEX IF NOT EXISTS idx_posts_public_feed ON posts(status, published_at DESC, sort_order DESC);
+  CREATE INDEX IF NOT EXISTS idx_posts_feed_order ON posts(status, sort_order DESC, published_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_users_directory ON users(status, created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_identity_user_provider ON auth_identities(user_id, provider);
   CREATE INDEX IF NOT EXISTS idx_band_cheers_band_id ON band_cheers(band_id);
   CREATE INDEX IF NOT EXISTS idx_user_saved_posts_user_id ON user_saved_posts(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_album_players_public ON album_players(status, sort_order DESC, created_at DESC);
@@ -716,6 +719,7 @@ const requireAdmin = (req: express.Request, res: express.Response, next: express
   next();
 };
 
+const sendDirectory = createPublicDirectory(db);
 const { labelSummaries, populateEvents, eventsForPosts } = createEventCatalog(db);
 
 const getLabelAccount = (labelAccountId: any) => {
@@ -1039,7 +1043,22 @@ const sanitizePostBody = (value: any) => {
   return cleaned.replace(/<img\b[^>]*\bsrc="([^"]+)"[^>]*>/gi, (tag, source) => normalizeUploadUrl(source) ? tag : '');
 };
 
-const toPublicPost = (post: any) => {
+// The feed, detail and bookmarks all sanitize the same published HTML.
+// Only reuse an exact body, never the post, visibility or a listener's state.
+// Keep at most 64 recent input/output pairs of 32K characters per string.
+const cleanBodies = new Map<string, string>();
+const sanitizePublishedBody = (body: string) => {
+  const hit = cleanBodies.get(body);
+  if (hit !== undefined) return hit;
+  const clean = sanitizePostBody(body);
+  if (typeof body === 'string' && body.length <= 32768 && clean.length <= 32768) {
+    if (cleanBodies.size >= 64) cleanBodies.delete(cleanBodies.keys().next().value!);
+    cleanBodies.set(body, clean);
+  }
+  return clean;
+};
+
+const toPublicPost = (post: any, published = false) => {
   const tags = normalizePostTags(post.tags_json);
   return {
     id: post.id,
@@ -1047,7 +1066,7 @@ const toPublicPost = (post: any) => {
     contentType: post.content_type,
     title: post.title,
     summary: post.summary,
-    body: sanitizePostBody(post.body),
+    body: published ? sanitizePublishedBody(post.body) : sanitizePostBody(post.body),
     coverImageURL: post.cover_image_url,
     sourceName: post.source_name,
     externalURL: post.external_url,
@@ -1063,7 +1082,7 @@ const toPublicPost = (post: any) => {
 const publicPosts = (posts: any[]) => {
   const events = eventsForPosts(posts);
   return posts.map(post => {
-    const result = toPublicPost(post);
+    const result = toPublicPost(post, true);
     return post.featured_event_id
       ? { ...result, event: events.get(post.featured_event_id) ?? null }
       : result;
@@ -1522,15 +1541,10 @@ app.get('/api/labels/:username/archive', (req, res) => {
   }
 });
 
-app.get('/api/events/archive', (_req, res) => {
+const archiveRows = db.prepare('SELECT * FROM featured_events ORDER BY id DESC');
+app.get('/api/events/archive', (req, res) => {
   try {
-    const events = populateEvents(db.prepare(`
-      SELECT *
-      FROM featured_events
-      ORDER BY id DESC
-    `).all() as any[]);
-
-    res.json({ events });
+    sendDirectory('events', req, res, () => ({ events: populateEvents(archiveRows.all() as any[]) }));
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -1545,7 +1559,7 @@ const listAdminAppUsers = db.prepare(`
     EXISTS(SELECT 1 FROM password_credentials WHERE user_id = users.id) AS hasPassword,
     EXISTS(SELECT 1 FROM auth_identities WHERE user_id = users.id AND provider = 'apple') AS hasApple
   FROM users
-  WHERE users.status = 'active' AND instr(lower(users.display_name), lower(@query)) > 0
+  WHERE users.status = 'active' AND (@query = '' OR instr(lower(users.display_name), lower(@query)) > 0)
   ORDER BY users.created_at DESC, users.id DESC
   LIMIT @limit OFFSET @offset
 `);
@@ -1980,28 +1994,32 @@ app.post('/api/admin/map-submissions/:id/review', authenticateToken, requireAdmi
   res.json({ success: true });
 });
 
+const directoryBands = db.prepare(`
+  SELECT bands.*, (SELECT COUNT(*) FROM band_cheers WHERE band_id = bands.id) AS cheer_count,
+    EXISTS(
+      SELECT 1 FROM band_cheers AS current_user_cheers
+      WHERE current_user_cheers.band_id = bands.id AND current_user_cheers.user_id = ?
+    ) AS viewer_has_cheered
+  FROM bands
+  ORDER BY bands.id ASC
+`);
+
 app.get('/api/bands', optionalAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken | null;
-  const rows = db.prepare(`
-    SELECT bands.*, (SELECT COUNT(*) FROM band_cheers WHERE band_id = bands.id) AS cheer_count,
-      EXISTS(
-        SELECT 1 FROM band_cheers AS current_user_cheers
-        WHERE current_user_cheers.band_id = bands.id AND current_user_cheers.user_id = ?
-      ) AS viewer_has_cheered
-    FROM bands
-    ORDER BY bands.id ASC
-  `).all(appUser?.userId || -1) as any[];
-  const labels = labelSummaries(rows);
-  const bands = rows.map(({ public_slug: _publicSlug, ...band }) => {
-    return {
-      ...band,
-      labelAccountId: band.label_account_id,
-      label: labels.get(band.label_account_id) ?? null,
-      cheerCount: Number(band.cheer_count || 0),
-      viewerHasCheered: Boolean(band.viewer_has_cheered)
-    };
+  sendDirectory('bands', req, res, () => {
+    const rows = directoryBands.all(appUser?.userId || -1) as any[];
+    const labels = labelSummaries(rows);
+    // SQLite creates fresh rows for each request. Enrich them once rather
+    // than cloning every large directory entry twice.
+    for (const band of rows) {
+      band.public_slug = undefined;
+      band.labelAccountId = band.label_account_id;
+      band.label = labels.get(band.label_account_id) ?? null;
+      band.cheerCount = Number(band.cheer_count || 0);
+      band.viewerHasCheered = Boolean(band.viewer_has_cheered);
+    }
+    return rows;
   });
-  res.json(bands);
 });
 
 app.post('/api/bands/:id/cheers', requireAppUser, (req, res) => {
@@ -2084,9 +2102,9 @@ app.delete('/api/bands/:id', authenticateToken, (req, res) => {
 });
 
 // Venues API
-app.get('/api/venues', (_req, res) => {
-  const venues = db.prepare('SELECT * FROM venues').all();
-  res.json(venues);
+const venuesDirectory = db.prepare('SELECT * FROM venues');
+app.get('/api/venues', (req, res) => {
+  sendDirectory('venues', req, res, () => venuesDirectory.all());
 });
 
 app.post('/api/venues', authenticateToken, requireAdmin, (req, res) => {
@@ -2485,9 +2503,9 @@ app.delete('/api/album_players/:id', authenticateToken, requireAdmin, (req, res)
 });
 
 // Rehearsal Rooms API
-app.get('/api/rehearsal_rooms', (_req, res) => {
-  const rooms = db.prepare('SELECT * FROM rehearsal_rooms').all();
-  res.json(rooms);
+const roomsDirectory = db.prepare('SELECT * FROM rehearsal_rooms');
+app.get('/api/rehearsal_rooms', (req, res) => {
+  sendDirectory('rooms', req, res, () => roomsDirectory.all());
 });
 
 app.post('/api/rehearsal_rooms', authenticateToken, requireAdmin, (req, res) => {
@@ -2532,9 +2550,9 @@ app.delete('/api/rehearsal_rooms/:id', authenticateToken, requireAdmin, (req, re
 });
 
 // Spots API
-app.get('/api/spots', (_req, res) => {
-  const spots = db.prepare('SELECT * FROM spots').all();
-  res.json(spots);
+const spotsDirectory = db.prepare('SELECT * FROM spots');
+app.get('/api/spots', (req, res) => {
+  sendDirectory('spots', req, res, () => spotsDirectory.all());
 });
 
 app.post('/api/spots', authenticateToken, requireAdmin, (req, res) => {
@@ -2610,7 +2628,16 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    const assetsDir = path.join(distPath, 'assets');
+    app.use(express.static(distPath, {
+      setHeaders(res, file) {
+        // Only fingerprinted Vite output is immutable. Keep revalidation for
+        // HTML, editable uploads, player projects and unversioned brand files.
+        if (path.dirname(file) === assetsDir && /-[A-Za-z0-9_-]{8}\.(?:js|css|png|jpe?g|webp|svg|woff2?)$/i.test(file)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    }));
     app.get('*', asyncRoute(async (req, res) => {
       const index = path.join(distPath, 'index.html');
       const meta = getCatalogMetadata(req.path);

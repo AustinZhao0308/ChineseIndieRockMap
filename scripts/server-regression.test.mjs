@@ -364,3 +364,87 @@ test('updating band contact details preserves the label, visible name and listen
   assert.equal(edited.contact_info, contact);
   assert.deepEqual({ ...edited, contact_info: band.contact_info }, band);
 });
+
+test('guest lists revalidate across both local and external writes and never mix viewer state', async () => {
+  const getGuest = () => request('/bands');
+  const band = rows => rows.find(row => row.band_id === 'hedgehog');
+  const initial = band(await getGuest());
+  const detail = '/bands/' + initial.id + '/cheers';
+  assert.equal(initial.viewerHasCheered, false);
+  assert.equal(band(await request('/bands', { token: viewer })).viewerHasCheered, true);
+  assert.deepEqual(band(await getGuest()), initial);
+
+  const first = await fetch(api + '/bands');
+  const etag = first.headers.get('etag');
+  assert.ok(etag);
+  assert.match(first.headers.get('vary'), /Authorization/);
+  assert.deepEqual(band(await first.json()), initial);
+  const headers = { 'If-None-Match': etag, 'Cache-Control': 'max-age=0' };
+  assert.equal((await fetch(api + '/bands', { headers })).status, 304);
+
+  await request(detail, { method: 'DELETE', token: viewer });
+  const changed = await fetch(api + '/bands', { headers });
+  assert.equal(changed.status, 200);
+  assert.equal(band(await changed.json()).cheerCount, initial.cheerCount - 1);
+  await request(detail, { method: 'POST', token: viewer, status: 201 });
+  assert.deepEqual(band(await getGuest()), initial);
+
+  // The test DB handle is a second connection, not the server's writer.
+  const archive = async () => (await request('/events/archive')).events.find(event => event.slug === 'two');
+  const old = await archive();
+  assert.deepEqual(await archive(), old);
+  db.prepare('UPDATE accounts SET display_name = ? WHERE id = 1').run('新厂牌名');
+  assert.equal((await archive()).label.display_name, '新厂牌名');
+  assert.equal(band(await getGuest()).label.display_name, '新厂牌名');
+  db.prepare('UPDATE accounts SET display_name = ? WHERE id = 1').run(initial.label.display_name);
+});
+
+test('repeated post reads always check the exact body, publication and viewer', async () => {
+  const id = db.prepare("INSERT INTO posts(slug,title,body,content_type,status) VALUES ('memo','Test',?,'article','published')")
+    .run('<p>first</p><script>ignored</script>').lastInsertRowid;
+  const read = async token => (await request('/posts/memo', { token })).post;
+  assert.equal((await read()).body, '<p>first</p>');
+  await request('/account/bookmarks/' + id, { method: 'POST', token: viewer, status: 201 });
+  assert.equal((await read(viewer)).viewerHasSaved, true);
+  assert.equal((await read()).viewerHasSaved, false);
+  db.prepare('UPDATE posts SET body = ? WHERE id = ?').run('<p>changed</p><iframe>ignored</iframe>', id);
+  assert.equal((await read()).body, '<p>changed</p>ignored');
+  db.prepare("UPDATE posts SET status = 'archived' WHERE id = ?").run(id);
+  await request('/posts/memo', { status: 404 });
+});
+
+test('app user pagination orders equal timestamps and preserves identity, status and nickname filters', async () => {
+  const insert = db.prepare('INSERT INTO users(display_name, status) VALUES (?, ?)');
+  const ids = db.transaction(() => Array.from({ length: 52 }, (_, n) =>
+    insert.run('PageSample-' + n, n === 0 ? 'deleted' : 'active').lastInsertRowid))();
+  db.prepare("INSERT INTO auth_identities(user_id, provider, provider_subject) VALUES (?, 'apple', 'fixture-subject')").run(ids[51]);
+  const page = n => request('/admin/app-users?q=pagesample&page=' + n, { token: admin });
+  const first = await page(0), second = await page(1);
+  assert.deepEqual(first.users.map(row => row.id), ids.slice(2).reverse());
+  assert.equal(first.users[0].hasApple, true);
+  assert.equal(first.users[1].hasApple, false);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(second.users.map(row => row.id), [ids[1]]);
+  assert.equal(second.hasMore, false);
+});
+
+test('only fingerprinted build outputs are immutable, never a fallback response or editable files', async () => {
+  for (const name of ['dist/assets/app-12Efgh_X.js', 'dist/assets/style-1234AbCd.css', 'dist/assets/plain.js',
+    'dist/index.html', 'dist/brand/icon-1234AbCd.png', 'uploads/photo-1234AbCd.png', 'players/file-1234AbCd.js']) {
+    const file = path.join(root, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, 'sample');
+  }
+  const headers = async url => {
+    const response = await fetch(new URL(url, api));
+    assert.equal(await response.text(), 'sample');
+    return response.headers.get('cache-control') || '';
+  };
+  for (const url of ['/assets/app-12Efgh_X.js', '/assets/style-1234AbCd.css']) {
+    assert.equal(await headers(url), 'public, max-age=31536000, immutable');
+  }
+  for (const url of ['/assets/plain.js', '/assets/missing-1234AbCd.js', '/', '/events', '/brand/icon-1234AbCd.png',
+    '/uploads/photo-1234AbCd.png', '/player-sites/file-1234AbCd.js']) {
+    assert.doesNotMatch(await headers(url), /immutable/);
+  }
+});
