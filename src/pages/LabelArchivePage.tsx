@@ -1,23 +1,29 @@
-import { useMemo } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, CalendarDays, MapPin, Ticket } from "lucide-react";
-import { resolvePosterUrl } from "../lib/poster";
+import EventPoster from "../components/EventPoster";
 import { useResource } from "../hooks/useResource";
 
-import { type ArchiveEvent, type LabelSummary, getEventPath, getEventDateLabel, getEventPlaceLabel, getEventYear, sortYearDesc, statusLabel } from "../lib/eventArchive";
+import { type ArchiveEvent, type LabelSummary, getEventPath, getEventDateLabel, getEventPlaceLabel, getEventYear, getEventStatus, sortYearDesc, statusLabel } from "../lib/eventArchive";
 
 const emptyEvents: ArchiveEvent[] = [];
-const getRecapPhotos = (event: ArchiveEvent) => {
-  return event.stops
-    ?.flatMap(stop => stop.recap_photos || [])
-    .filter(photo => photo.image_url)
-    .slice(0, 1) || [];
-};
+function RecapLink({ event }: { event: ArchiveEvent }) {
+  const [failed, setFailed] = useState(false);
+  const photo = event.stops?.flatMap(stop => Array.isArray(stop.recap_photos) ? stop.recap_photos : [])
+    .find(item => item?.image_url);
+  if (!photo || failed) return null;
+  return (
+    <Link to={getEventPath(event) + "#recap"} aria-label={event.title + "现场回顾"}
+      className="absolute -right-5 top-12 z-30 hidden w-12 rotate-5 bg-[#f4ead7] p-1 pb-3 shadow-[0_10px_24px_rgba(0,0,0,0.35)] transition-transform duration-300 group-hover:-translate-y-1 md:block xl:w-14">
+      <img loading="lazy" decoding="async" src={photo.image_url} onError={() => setFailed(true)}
+        alt={photo.title || event.title} className="aspect-square w-full object-cover" referrerPolicy="no-referrer" />
+    </Link>
+  );
+}
 
 export default function LabelArchivePage() {
   const { username } = useParams();
   const navigate = useNavigate();
-  const location = useLocation();
   const { value, loading, error, retry } = useResource<{ label: LabelSummary; events: ArchiveEvent[] }>(
     `/api/labels/${encodeURIComponent(username || "")}/archive`
   );
@@ -36,11 +42,11 @@ export default function LabelArchivePage() {
   }, [events]);
 
   const handleBack = () => {
-    if (location.key && location.key !== "default") {
+    if (window.history.state?.idx > 0) {
       navigate(-1);
       return;
     }
-    navigate("/");
+    navigate("/events");
   };
 
   if (loading) {
@@ -101,8 +107,9 @@ export default function LabelArchivePage() {
                 </h1>
               </div>
             </div>
-            <div className="shrink-0 rounded-full border border-white/12 bg-black/25 px-5 py-3 text-sm text-white/62 backdrop-blur-xl">
-              {events.length} 场演出 · {groupedEvents.length} 个年份
+            <div className="flex flex-wrap items-center gap-3 text-sm text-white/62 md:shrink-0">
+              <span>{events.length} 场演出</span>
+              <Link to="/events" className="inline-flex items-center gap-1 border-l border-white/15 py-2 pl-3 text-orange-200 hover:underline">全部演出档案</Link>
             </div>
           </div>
         </div>
@@ -125,7 +132,7 @@ export default function LabelArchivePage() {
                   <div className="mb-5 flex items-center gap-4 md:mb-6">
                     <h2 className="font-mono text-3xl text-white/80 md:text-3xl">{year}</h2>
                     <div className="h-px flex-1 bg-white/10" />
-                    <span className="text-sm text-white/45">{yearEvents.length} posters</span>
+                    <span className="text-sm text-white/45">{yearEvents.length} 场</span>
                   </div>
 
                   <div className="relative rounded-sm border border-white/[0.06] bg-black/[0.08] px-3 py-6 shadow-[inset_0_0_80px_rgba(0,0,0,0.34)] md:px-6 md:py-7">
@@ -133,7 +140,6 @@ export default function LabelArchivePage() {
                     <div className="pointer-events-none absolute left-8 top-8 hidden h-2 w-2 rounded-full bg-black/45 shadow-[0_0_0_1px_rgba(255,255,255,0.08),180px_36px_0_rgba(0,0,0,0.35),520px_12px_0_rgba(0,0,0,0.30),860px_54px_0_rgba(0,0,0,0.32)] md:block" />
                     <div className="relative grid grid-cols-1 gap-y-9 sm:grid-cols-2 sm:gap-x-8 md:grid-cols-[repeat(auto-fill,minmax(170px,1fr))] md:gap-x-8 md:gap-y-10 xl:grid-cols-[repeat(auto-fill,minmax(185px,1fr))]">
                     {yearEvents.map((event, index) => {
-                      const recapPhotos = getRecapPhotos(event);
                       const eventDate = getEventDateLabel(event);
                       const rotate = ((index % 5) - 2) * 0.45;
                       const tapeRotate = index % 2 === 0 ? -4 : 4;
@@ -147,15 +153,15 @@ export default function LabelArchivePage() {
                               style={{ transform: `rotate(${rotate}deg)` }}
                             >
                               <span
-                                className="absolute -top-3 left-1/2 z-20 h-6 w-20 -translate-x-1/2 bg-[#d6c6a0]/75 shadow-[0_2px_8px_rgba(0,0,0,0.25)] backdrop-blur-[1px] before:absolute before:inset-0 before:bg-[linear-gradient(90deg,transparent,rgba(255,255,255,0.25),transparent)] before:opacity-60"
+                                className="absolute -top-3 left-1/2 z-20 h-6 w-20 bg-[#d6c6a0]/75 shadow-[0_2px_8px_rgba(0,0,0,0.25)] backdrop-blur-[1px] before:absolute before:inset-0 before:bg-[linear-gradient(90deg,transparent,rgba(255,255,255,0.25),transparent)] before:opacity-60"
                                 style={{ transform: `translateX(-50%) rotate(${tapeRotate}deg)` }}
                               />
                               <span className="absolute inset-0 translate-x-2.5 translate-y-3 rounded-sm bg-black/65 blur-[3px]" />
                               <span className="absolute inset-y-2 -right-1.5 w-1.5 rounded-r-sm bg-[#b9af9e] shadow-[2px_2px_8px_rgba(0,0,0,0.3)]" />
                               <div className="relative overflow-hidden rounded-[0.18rem] border border-white/20 bg-[#e7dfcf] p-[5px] shadow-[0_18px_36px_rgba(0,0,0,0.48)]">
                                 <div className="absolute inset-x-[5px] top-[5px] z-10 h-5 bg-gradient-to-b from-white/22 to-transparent" />
-                                <img
-                                  loading={index < 4 ? "eager" : "lazy"} decoding="async" src={resolvePosterUrl(event.image_url)}
+                                <EventPoster
+                                  loading={index < 4 ? "eager" : "lazy"} decoding="async" src={event.image_url}
                                   alt={event.title}
                                   className="aspect-[3/4] w-full rounded-[0.08rem] object-cover grayscale-[0.12] contrast-[1.04]"
                                   referrerPolicy="no-referrer"
@@ -164,22 +170,14 @@ export default function LabelArchivePage() {
                               </div>
                             </Link>
 
-                            {recapPhotos.map((photo, photoIndex) => (
-                              <Link
-                                key={`${photo.image_url}-${photoIndex}`}
-                                to={getEventPath(event)}
-                                className="absolute -right-5 top-12 z-30 hidden w-12 rotate-5 bg-[#f4ead7] p-1 pb-3 shadow-[0_10px_24px_rgba(0,0,0,0.35)] transition-transform duration-300 group-hover:-translate-y-1 md:block xl:w-14"
-                              >
-                                <img loading="lazy" decoding="async" src={photo.image_url} alt={photo.title || event.title} className="aspect-square w-full object-cover" referrerPolicy="no-referrer" />
-                              </Link>
-                            ))}
+                            <RecapLink event={event} />
                           </div>
 
                           <div className="mt-4 px-1">
                             <div className="flex flex-wrap items-center gap-2 text-xs text-white/46">
                               <span className="inline-flex items-center gap-1 rounded-full bg-white/8 px-2 py-1">
                                 <Ticket size={12} />
-                                {statusLabel(event.status)}
+                                {statusLabel(getEventStatus(event))}
                               </span>
                               {eventDate && (
                                 <span className="inline-flex min-w-0 items-center gap-1">

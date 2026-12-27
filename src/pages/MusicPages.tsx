@@ -6,8 +6,19 @@ import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Musi
 import { detectCatalogPlatform, linkPlatforms, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
 import "./ReleaseShare.css";
 
-const page = "min-h-screen wrap-anywhere bg-[#0d0c0c] px-5 pb-20 pt-24 text-white sm:px-8 md:pt-28";
+const page = "min-h-dvh wrap-anywhere bg-[#0d0c0c] px-5 pb-16 pt-[calc(4rem+env(safe-area-inset-top))] text-white sm:px-8 md:pt-20";
 const content = "mx-auto max-w-5xl";
+
+function useEmbedQuery() {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  if (params.get("embed") !== "ios") return "";
+  return params.get("theme") === "light" ? "?embed=ios&theme=light" : "?embed=ios";
+}
+
+function publicLinks(links?: CatalogLink[]) {
+  return (links ?? []).filter(link => link?.url?.trim());
+}
 
 function usePageTitle(title?: string) {
   useEffect(() => {
@@ -46,7 +57,7 @@ function PlatformLinks({ links }: { links: CatalogLink[] }) {
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white/[0.07] text-orange-200">
           {link.platform === "player" ? <Play size={16} aria-hidden /> : <Music2 size={16} aria-hidden />}
         </span>
-        <span className="min-w-0 flex-1 font-medium">{link.label || (link.platform === "player" ? "打开互动播放器" : linkPlatforms[link.platform])}</span>
+        <span className="min-w-0 flex-1 font-medium">{link.label || (link.platform === "player" ? "打开互动播放器" : linkPlatforms[link.platform] || "其他链接")}</span>
         <ArrowUpRight size={17} aria-hidden className="text-white/50 group-hover:text-white" />
       </a>
     </li>)}
@@ -58,15 +69,17 @@ export function ReleaseTile({ release, query = "" }: { release: Release; query?:
     <Cover key={release.cover_url} src={release.cover_url} name={`${release.title}封面`} className="aspect-square w-full" />
     <div className="p-3">
       <p className="break-words text-sm font-semibold group-hover:text-orange-200">{release.title}</p>
-      <p className="mt-1 text-xs text-white/55">{[releaseKinds[release.kind], release.release_date.slice(0, 4)].filter(Boolean).join(" · ")}</p>
+      <p className="mt-1 text-xs text-white/55">{[releaseKinds[release.kind], release.release_date?.slice(0, 4)].filter(Boolean).join(" · ")}</p>
     </div>
   </Link>;
 }
 
-function StatusPage({ error }: { error?: string }) {
+function StatusPage({ error, retry }: { error?: string; retry: () => void }) {
+  const query = useEmbedQuery();
   return <main className={page}><div className={content}>
-    <Link to="/" className="inline-flex items-center gap-2 text-sm text-orange-200"><ArrowLeft size={16} />返回地图</Link>
+    <Link to={`/${query}`} className="inline-flex items-center gap-2 text-sm text-orange-200"><ArrowLeft size={16} />返回地图</Link>
     <p className="mt-8 text-lg text-white/75" role={error ? "alert" : "status"}>{error || "正在加载…"}</p>
+    {error && <button type="button" onClick={retry} className="mt-3 py-2 text-orange-200 underline">重试</button>}
   </div></main>;
 }
 
@@ -103,8 +116,8 @@ function ReleaseLinkRow({ link }: { link: CatalogLink }) {
   const isPlayer = platform === "player";
   const platformMark = platformMarks[platform];
   const mark = isPlayer ? "/brand/indie-rock-map-mark-orange.png" : platformMark && `/brand/platforms/${platformMark}`;
-  const platformName = isPlayer ? "独立摇滚地图播放器" : linkPlatforms[platform];
-  const label = isPlayer ? "" : link.label.trim();
+  const platformName = isPlayer ? "独立摇滚地图播放器" : linkPlatforms[platform] || "其他链接";
+  const label = isPlayer ? "" : link.label?.trim();
   const Icon = link.platform === "website" ? Globe2 : Link2;
   const hasCustomLabel = label && label.toLowerCase() !== platformName.toLowerCase();
   return (
@@ -156,18 +169,20 @@ function ReleaseDescription({ description }: { description: string }) {
 
 export function ReleaseLandingPage({ preview = false }: { preview?: boolean }) {
   const { slug } = useParams();
-  const { search } = useLocation();
-  const query = new URLSearchParams(search).get("embed") === "ios" ? "?embed=ios" : "";
+  const query = useEmbedQuery();
   const endpoint = preview ? "/api/admin/music-catalog/releases/" : "/api/releases/";
   const state = useResource<ReleasePageData>(slug ? endpoint + encodeURIComponent(slug) : null, preview ? localStorage.getItem("adminToken") || "" : "");
-  usePageTitle(state?.value && `${state.value.release.title} · ${state.value.band.name_zh}`);
+  usePageTitle(state.value && `${state.value.release.title} · ${state.value.band.name_zh || state.value.band.name}`);
   if (!state?.value) return (
     <main className="release-share release-status">
       <p role={state?.error ? "alert" : "status"}>{state?.error || "正在加载…"}</p>
-      {state?.error && <Link to={preview ? "/admin?tab=releases" : `/${query}`}>{preview ? "返回发行作品" : "独立摇滚地图"}</Link>}
+      {state.error && <button type="button" onClick={state.retry} className="mr-6 py-3 text-orange-200 underline">重试</button>}
+      {state.error && <Link to={preview ? "/admin?tab=releases" : `/${query}`}>{preview ? "返回发行作品" : "独立摇滚地图"}</Link>}
     </main>
   );
-  const { release, band, links } = state.value;
+  const { release, band } = state.value;
+  const links = publicLinks(state.value.links);
+  const name = band.name_zh || band.name;
   return <main className="release-share">
     {release.cover_url && <div className="release-ambience" aria-hidden>
       <img src={release.cover_url} alt="" onError={event => { event.currentTarget.hidden = true; }} />
@@ -181,7 +196,11 @@ export function ReleaseLandingPage({ preview = false }: { preview?: boolean }) {
         <div className="release-body">
           <header className="release-heading">
             <h1>{release.title}</h1>
-            <p className="release-artist">{band.name_zh || band.name}</p>
+            <p className="release-artist">
+              {preview ? name : <Link className="inline-flex max-w-full items-center gap-1 py-1 hover:underline" to={`/bands/${band.slug || band.id}${query}`}>
+                <span className="min-w-0">{name}</span><ArrowUpRight size={14} className="shrink-0" aria-hidden />
+              </Link>}
+            </p>
             <p className="release-meta">
               {releaseKinds[release.kind]}
               {release.release_date && <> · <time dateTime={release.release_date}>{release.release_date.replaceAll("-", ".")}</time></>}
@@ -208,27 +227,29 @@ export function ReleaseLandingPage({ preview = false }: { preview?: boolean }) {
 
 export function BandLandingPage() {
   const { slug } = useParams();
-  const { search } = useLocation();
-  const query = new URLSearchParams(search).get("embed") === "ios" ? "?embed=ios" : "";
+  const query = useEmbedQuery();
   const state = useResource<BandPageData>(slug ? `/api/band-hubs/${encodeURIComponent(slug)}` : null);
-  usePageTitle(state?.value?.band.name_zh);
-  if (!state?.value) return <StatusPage error={state?.error} />;
-  const { band, links, releases } = state.value;
+  usePageTitle(state.value?.band.name_zh || state.value?.band.name);
+  if (!state?.value) return <StatusPage error={state.error} retry={state.retry} />;
+  const { band } = state.value;
+  const links = publicLinks(state.value.links);
+  const releases = (state.value.releases ?? []).filter(release => release?.slug);
+  const name = band.name_zh || band.name;
   return <main className={page}><div className={content}>
-    <div className="mb-7 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-5">
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
       <Link to={`/${query}`} className="inline-flex items-center gap-2 text-sm text-orange-200"><ArrowLeft size={16} />返回地图</Link>
-      <ShareButton key={band.slug} canonicalPath={`/bands/${band.slug}`} />
+      <ShareButton key={band.slug} canonicalPath={`/bands/${band.slug || band.id}`} />
     </div>
-    <header className="grid items-center gap-6 sm:grid-cols-[12rem_minmax(0,1fr)] sm:gap-9">
-      <Cover key={band.image_url} src={band.image_url} name={band.name_zh} className="aspect-square w-full max-w-[12rem] rounded-2xl" />
+    <header className="grid grid-cols-[clamp(5rem,26vw,7rem)_minmax(0,1fr)] items-center gap-x-4 gap-y-5 sm:grid-cols-[12rem_minmax(0,1fr)] sm:gap-x-8">
+      <Cover key={band.image_url} src={band.image_url} name={name} className="aspect-square w-full rounded-xl sm:row-span-2" />
       <div className="min-w-0">
         <p className="text-sm text-orange-200">{[band.city_zh, band.genre].filter(Boolean).join(" · ")}</p>
-        <h1 className="my-2 break-words text-4xl font-semibold sm:text-5xl">{band.name_zh}</h1>
-        {band.name && band.name !== band.name_zh && <p className="text-lg text-white/65">{band.name}</p>}
-        {band.intro && <p className="mt-4 max-w-2xl whitespace-pre-wrap break-words leading-7 text-white/70">{band.intro}</p>}
+        <h1 className="mt-1 text-[clamp(1.6rem,7vw,2rem)] font-semibold leading-tight tracking-tight sm:text-5xl">{name}</h1>
+        {band.name && band.name !== name && <p className="text-lg text-white/65">{band.name}</p>}
       </div>
+      {band.intro && <p className="col-span-2 max-w-2xl whitespace-pre-wrap leading-7 text-white/75 sm:col-span-1">{band.intro}</p>}
     </header>
-    <div className="mt-10 grid items-start gap-8 border-t border-white/10 pt-7 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+    <div className="mt-7 grid items-start gap-7 border-t border-white/10 pt-6 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
       {!!links.length && <section><h2 className="mb-4 text-lg font-semibold">收听与关注</h2><PlatformLinks links={links} /></section>}
       <section className={!links.length ? "md:col-span-2" : ""}>
         <h2 className="mb-4 text-lg font-semibold">发行作品</h2>
@@ -242,12 +263,15 @@ export function BandLandingPage() {
 export function BandWorks({ bandId }: { bandId: number }) {
   const state = useResource<BandPageData>(`/api/band-hubs/${bandId}`);
   const band = state?.value?.band;
-  const releases = state?.value?.releases ?? [];
+  const releases = (state.value?.releases ?? []).filter(release => release?.slug);
   return <section className="space-y-3 border-t border-white/10 pt-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="text-sm font-medium text-white/65">发行作品</h3>
-      <Link to={`/bands/${band?.slug ?? bandId}`} className="inline-flex items-center gap-1 text-sm text-orange-200">查看乐队主页 <ArrowUpRight size={15} /></Link>
+      {!!releases.length && <h3 className="text-sm font-medium text-white/65">发行作品</h3>}
+      <Link to={`/bands/${band?.slug || bandId}`} className="inline-flex flex-1 items-center justify-end gap-1 py-1 text-sm text-orange-200">
+        查看乐队主页 <ArrowUpRight size={15} aria-hidden />
+      </Link>
     </div>
+    {state.error && <p className="text-sm text-white/60" role="alert">{state.error} <button type="button" className="py-2 text-orange-200 underline" onClick={state.retry}>重试</button></p>}
     {!!releases.length && <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{releases.slice(0, 3).map(release => <ReleaseTile key={release.id} release={release} />)}</div>}
   </section>;
 }

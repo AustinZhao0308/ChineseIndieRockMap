@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Menu, X } from "lucide-react";
 
+import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { changeSession, useSession } from "../hooks/useSession";
 
 const baseNavItems = [
@@ -13,6 +14,8 @@ const baseNavItems = [
 export default function SiteNav() {
   const { pathname } = useLocation();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  useBodyScrollLock(isMenuOpen);
   const { user, adminToken, appToken, failed, retry } = useSession();
   const isAdmin = adminToken && user?.role === "admin";
   const isLabel = adminToken && user?.role === "label";
@@ -31,10 +34,21 @@ export default function SiteNav() {
   useEffect(() => {
     if (!isMenuOpen) return;
     const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setIsMenuOpen(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setIsMenuOpen(false);
+        toggle.current?.focus({ preventScroll: true });
+      }
     };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
+    const desktop = matchMedia("(min-width: 64rem)");
+    const resized = () => { if (desktop.matches) setIsMenuOpen(false); };
+    desktop.addEventListener("change", resized);
+    window.addEventListener("keydown", close, true);
+    return () => {
+      desktop.removeEventListener("change", resized);
+      window.removeEventListener("keydown", close, true);
+    };
   }, [isMenuOpen]);
 
   const handleLogout = () => {
@@ -59,12 +73,17 @@ export default function SiteNav() {
   );
 
   return (
-    <nav className="fixed left-0 right-0 top-0 z-50 pointer-events-none">
+    <nav aria-label="主导航" onBlur={event => {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) setIsMenuOpen(false);
+    }} className="fixed left-0 right-0 top-0 z-50 pointer-events-none">
+      {isMenuOpen && <div aria-hidden="true" onClick={() => setIsMenuOpen(false)}
+        className="pointer-events-auto fixed inset-0 touch-none bg-black/30 lg:hidden" />}
       <div className="absolute inset-x-0 top-0 h-[calc(5.3rem+env(safe-area-inset-top))] bg-[linear-gradient(180deg,rgba(10,5,2,0.94)_0%,rgba(10,5,2,0.6)_50%,rgba(10,5,2,0)_100%)]" />
       <div className="pointer-events-auto relative flex h-[calc(3.2rem+env(safe-area-inset-top))] items-end justify-between border-b border-white/[0.045] px-6 pb-2.5 backdrop-blur-[18px] sm:px-7 md:h-[3.65rem] md:items-center md:px-12 md:pb-0 lg:px-14 xl:px-16">
         <Link
           to="/"
           className="group flex min-w-0 max-w-[calc(100vw-4.5rem)] items-center text-white transition-opacity hover:opacity-85"
+          onClick={() => setIsMenuOpen(false)}
           aria-label="回到地图主页"
         >
           <span className="flex min-w-0 items-center gap-2.5 md:gap-3">
@@ -124,6 +143,8 @@ export default function SiteNav() {
           className="mb-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/[0.09] bg-black/28 text-white/78 shadow-[0_0_24px_rgba(255,78,0,0.1)] transition-colors hover:bg-white/[0.08] hover:text-white lg:hidden"
           onClick={() => setIsMenuOpen(open => !open)}
           aria-label={isMenuOpen ? "关闭导航菜单" : "打开导航菜单"}
+          ref={toggle}
+          aria-controls="mobile-navigation"
           aria-expanded={isMenuOpen}
         >
           {isMenuOpen ? <X size={16} /> : <Menu size={16} />}
@@ -131,8 +152,9 @@ export default function SiteNav() {
       </div>
 
       <div
+        id="mobile-navigation"
         inert={!isMenuOpen}
-        className={`pointer-events-auto absolute inset-x-0 top-[calc(3.2rem+env(safe-area-inset-top))] border-b border-white/[0.06] bg-[#0a0502]/88 px-5 backdrop-blur-2xl max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain transition-[opacity,translate,visibility] duration-150 md:top-[3.65rem] lg:hidden ${
+        className={`pointer-events-auto absolute inset-x-0 top-[calc(3.2rem+env(safe-area-inset-top))] border-b border-white/[0.06] bg-[#0a0502]/88 px-5 backdrop-blur-2xl max-h-[calc(100dvh-4rem-env(safe-area-inset-top))] md:max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain transition-[opacity,translate,visibility] duration-150 md:top-[3.65rem] lg:hidden ${
           isMenuOpen ? "visible translate-y-0 opacity-100" : "invisible -translate-y-2 opacity-0"
         }`}
       >

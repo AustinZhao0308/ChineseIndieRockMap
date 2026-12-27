@@ -1,25 +1,28 @@
-import { useDeferredValue, useMemo, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useDeferredValue, useMemo } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, CalendarDays, MapPin, Search, Tags } from "lucide-react";
-import { resolvePosterUrl } from "../lib/poster";
+import { normalizeSearch, useCatalogSearch } from "../hooks/useCatalogSearch";
+import EventPoster from "../components/EventPoster";
 import { useResource } from "../hooks/useResource";
 
-import { type ArchiveEvent, type LabelSummary, eventSearchText, getEventPath, getEventDateLabel, getEventPlaceLabel, getEventYear, sortYearDesc, statusLabel, statusOptions } from "../lib/eventArchive";
+import { type ArchiveEvent, type LabelSummary, eventSearchText, getEventPath, getEventDateLabel, getEventPlaceLabel, getEventYears, getEventStatus, sortYearDesc, statusLabel, statusOptions } from "../lib/eventArchive";
 
 const emptyEvents: ArchiveEvent[] = [];
 
 export default function EventsArchivePage() {
   const navigate = useNavigate();
-  const location = useLocation();
+  const { params, query, input, handlers, clear, update } = useCatalogSearch();
   const { value, loading, error, retry } = useResource<{ events: ArchiveEvent[] }>("/api/events/archive");
   const events = value?.events ?? emptyEvents;
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("all");
-  const [labelId, setLabelId] = useState("all");
-  const [year, setYear] = useState("all");
+  const status = params.get("status") || "all";
+  const labelId = params.get("label") || "all";
+  const year = params.get("year") || "all";
 
-  const needle = useDeferredValue(query.trim().toLowerCase());
-  const index = useMemo(() => events.map(event => ({ event, year: getEventYear(event), text: eventSearchText(event) })), [events]);
+  const needle = useDeferredValue(normalizeSearch(query));
+  const index = useMemo(() => events.map(event => ({
+    event, years: getEventYears(event), status: getEventStatus(event), text: normalizeSearch(eventSearchText(event)),
+    date: getEventDateLabel(event), place: getEventPlaceLabel(event)
+  })), [events]);
 
   const labelOptions = useMemo(() => {
     const labels = new Map<number, LabelSummary>();
@@ -29,15 +32,15 @@ export default function EventsArchivePage() {
     return Array.from(labels.values()).sort((a, b) => a.display_name.localeCompare(b.display_name, "zh-Hans-CN"));
   }, [events]);
 
-  const yearOptions = useMemo(() => Array.from(new Set(index.map(item => item.year))).sort(sortYearDesc), [index]);
+  const yearOptions = useMemo(() => Array.from(new Set(index.flatMap(item => item.years))).sort(sortYearDesc), [index]);
   const filteredEvents = useMemo(() => index.filter(item =>
-    (status === "all" || item.event.status === status) &&
+    (status === "all" || item.status === status) &&
     (labelId === "all" || String(item.event.label?.id) === labelId) &&
-    (year === "all" || item.year === year) && item.text.includes(needle)
-  ).map(item => item.event), [index, labelId, needle, status, year]);
+    (year === "all" || item.years.includes(year)) && item.text.includes(needle)
+  ), [index, labelId, needle, status, year]);
 
   const handleBack = () => {
-    if (location.key && location.key !== "default") {
+    if (window.history.state?.idx > 0) {
       navigate(-1);
       return;
     }
@@ -82,8 +85,11 @@ export default function EventsArchivePage() {
               </div>
               <h1 className="mt-2 text-[clamp(2rem,4vw,3.8rem)] leading-tight font-serif tracking-normal">演出档案</h1>
             </div>
-            <div className="rounded-full border border-white/12 bg-black/25 px-5 py-3 text-sm text-white/62 backdrop-blur-xl">
-              {filteredEvents.length} / {events.length} 场演出
+            <div className="flex min-h-11 flex-wrap items-center gap-4 text-sm">
+              <span role="status" className="tabular-nums text-white/70">{filteredEvents.length} / {events.length} 场演出</span>
+              {(query || status !== "all" || labelId !== "all" || year !== "all") && (
+                <button type="button" onClick={() => clear(["status", "label", "year"])} className="min-h-11 text-[#ffb18a] hover:underline">清空筛选</button>
+              )}
             </div>
           </div>
         </div>
@@ -96,40 +102,43 @@ export default function EventsArchivePage() {
               <label className="relative block">
                 <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/35" size={16} />
                 <input
-                  value={query}
-                  onChange={event => setQuery(event.target.value)}
-                  placeholder="搜索演出、城市、场地、厂牌..."
-                  className="h-11 w-full rounded-lg border border-white/10 bg-black/45 pl-9 pr-3 text-sm text-white outline-none placeholder:text-white/28 focus:border-[#ff4e00]/70"
+                  ref={input}
+                  {...handlers}
+                  type="search" aria-label="搜索演出、乐队、城市、场地、厂牌"
+                  placeholder="演出、乐队、城市、场地、厂牌"
+                  className="h-11 w-full rounded-lg border border-white/10 bg-black/45 pl-9 pr-3 text-base md:text-sm text-white outline-none placeholder:text-white/50 focus:border-[#ff4e00]/70"
                 />
               </label>
-              <select aria-label="演出状态" value={status} onChange={event => setStatus(event.target.value)} className="h-11 w-full min-w-0 rounded-lg border border-white/10 bg-black/45 px-3 text-sm text-white outline-none focus:border-[#ff4e00]/70">
+              <select aria-label="演出状态" value={status} onChange={event => update({ status: event.target.value === "all" ? "" : event.target.value })} className="h-11 w-full min-w-0 rounded-lg border border-white/10 bg-black/45 px-3 text-base md:text-sm text-white outline-none focus:border-[#ff4e00]/70">
                 {statusOptions.map(option => (
                   <option key={option.value} value={option.value}>{option.label}</option>
                 ))}
               </select>
-              <select aria-label="演出年份" value={year} onChange={event => setYear(event.target.value)} className="h-11 w-full min-w-0 rounded-lg border border-white/10 bg-black/45 px-3 text-sm text-white outline-none focus:border-[#ff4e00]/70">
+              <select aria-label="演出年份" value={year} onChange={event => update({ year: event.target.value === "all" ? "" : event.target.value })} className="h-11 w-full min-w-0 rounded-lg border border-white/10 bg-black/45 px-3 text-base md:text-sm text-white outline-none focus:border-[#ff4e00]/70">
                 <option value="all">全部年份</option>
                 {yearOptions.map(option => (
                   <option key={option} value={option}>{option}</option>
                 ))}
               </select>
-              <select aria-label="厂牌" value={labelId} onChange={event => setLabelId(event.target.value)} className="h-11 w-full min-w-0 rounded-lg border border-white/10 bg-black/45 px-3 text-sm text-white outline-none focus:border-[#ff4e00]/70">
+              <select aria-label="厂牌" value={labelId} onChange={event => update({ label: event.target.value === "all" ? "" : event.target.value })} className="h-11 w-full min-w-0 rounded-lg border border-white/10 bg-black/45 px-3 text-base md:text-sm text-white outline-none focus:border-[#ff4e00]/70">
                 <option value="all">全部厂牌</option>
                 {labelOptions.map(label => (
                   <option key={label.id} value={label.id}>{label.display_name}</option>
                 ))}
               </select>
             </div>
+            {labelId !== "all" && (
+              <p className="mt-3 text-sm text-white/75">{labelOptions.find(label => String(label.id) === labelId)?.display_name}</p>
+            )}
           </section>
 
           <section className="relative mt-6 rounded-sm border border-white/[0.06] bg-black/[0.08] px-3 py-6 shadow-[inset_0_0_80px_rgba(0,0,0,0.34)] md:px-6 md:py-7">
             <div className="pointer-events-none absolute inset-0 opacity-[0.16] bg-[linear-gradient(180deg,transparent_0%,rgba(255,255,255,0.05)_49%,rgba(0,0,0,0.35)_50%,transparent_52%)] bg-[size:100%_148px]" />
             {filteredEvents.length === 0 ? (
-              <div className="relative py-16 text-center text-white/50">没有符合筛选条件的演出。</div>
+              <div className="relative py-16 text-center text-white/65" role="status">{events.length ? "没有符合筛选条件的演出。" : "暂无演出记录。"}</div>
             ) : (
               <div className="relative grid grid-cols-1 gap-y-9 sm:grid-cols-2 sm:gap-x-8 md:grid-cols-[repeat(auto-fill,minmax(170px,1fr))] md:gap-x-8 md:gap-y-10 xl:grid-cols-[repeat(auto-fill,minmax(185px,1fr))]">
-                {filteredEvents.map((event, index) => {
-                  const eventDate = getEventDateLabel(event);
+                {filteredEvents.map(({ event, date: eventDate, place, status }, index) => {
                   const rotate = ((index % 5) - 2) * 0.35;
 
                   return (
@@ -143,7 +152,7 @@ export default function EventsArchivePage() {
                         <span className="absolute inset-0 translate-x-2.5 translate-y-3 rounded-sm bg-black/65 blur-[3px]" />
                         <span className="absolute inset-y-2 -right-1.5 w-1.5 rounded-r-sm bg-[#b9af9e] shadow-[2px_2px_8px_rgba(0,0,0,0.3)]" />
                         <div className="relative overflow-hidden rounded-[0.18rem] border border-white/20 bg-[#e7dfcf] p-[5px] shadow-[0_18px_36px_rgba(0,0,0,0.48)]">
-                          <img loading={index < 4 ? "eager" : "lazy"} decoding="async" src={resolvePosterUrl(event.image_url)} alt={event.title} className="aspect-[3/4] w-full rounded-[0.08rem] object-cover grayscale-[0.08] contrast-[1.04]" referrerPolicy="no-referrer" />
+                          <EventPoster loading={index < 4 ? "eager" : "lazy"} decoding="async" src={event.image_url} alt={event.title} className="aspect-[3/4] w-full rounded-[0.08rem] object-cover grayscale-[0.08] contrast-[1.04]" referrerPolicy="no-referrer" />
                         </div>
                       </Link>
 
@@ -151,7 +160,7 @@ export default function EventsArchivePage() {
                         <div className="flex flex-wrap items-center gap-2 text-xs text-white/46">
                           <span className="inline-flex items-center gap-1 rounded-full bg-white/8 px-2 py-1">
                             <Tags size={12} />
-                            {statusLabel(event.status)}
+                            {statusLabel(status)}
                           </span>
                           {eventDate && (
                             <span className="inline-flex min-w-0 items-center gap-1">
@@ -167,10 +176,10 @@ export default function EventsArchivePage() {
                         </h2>
                         <p className="mt-2 flex items-start gap-1.5 text-sm leading-6 text-white/50 md:text-xs md:leading-5">
                           <MapPin size={14} className="mt-1 shrink-0" />
-                          {getEventPlaceLabel(event)}
+                          {place}
                         </p>
                         {event.label && (
-                          <Link to={`/labels/${event.label.username}`} className="mt-3 inline-flex max-w-full items-center gap-2 rounded-xl border border-white/10 bg-white/7 px-2.5 py-1 text-xs text-white/60 hover:bg-white/12 hover:text-white transition-colors">
+                          <Link to={`/labels/${encodeURIComponent(event.label.username)}`} className="mt-3 inline-flex max-w-full items-center gap-2 rounded-xl border border-white/10 bg-white/7 px-2.5 py-1 text-xs text-white/60 hover:bg-white/12 hover:text-white transition-colors">
                             {event.label.logo_url && <img src={event.label.logo_url} alt="" loading="lazy" className="h-4 w-4 shrink-0 rounded-full bg-white object-contain" referrerPolicy="no-referrer" />}
                             <span className="min-w-0">{event.label.display_name}</span>
                           </Link>

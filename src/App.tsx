@@ -1,5 +1,6 @@
 import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { BrowserRouter, Navigate, Routes, Route, Outlet, matchPath, useLocation } from "react-router-dom";
+import { BrowserRouter, Link, Navigate, Routes, Route, Outlet, matchPath, useLocation } from "react-router-dom";
+import { useRouteScroll } from "./hooks/useRouteScroll";
 import SiteNav from "./components/SiteNav";
 import { SessionProvider, SessionStatus, useSession } from "./hooks/useSession";
 
@@ -53,6 +54,7 @@ export default function App() {
 }
 
 function Shell() {
+  useRouteScroll();
   const location = useLocation();
   const isEmbedded = new URLSearchParams(location.search).get("embed") === "ios";
   const isReleaseShare = matchPath("/releases/:slug", location.pathname)
@@ -81,7 +83,7 @@ function AppRoutes() {
       <Route path="/admin/music" element={<Navigate to="/admin?tab=releases" replace />} />
       <Route path="/players" element={<AlbumPlayersPage />} />
       <Route path="/labels/:username" element={<LabelArchivePage />} />
-      <Route path="/login" element={<LoginPage />} />
+      <Route path="/login" element={<LoginPage key={search} />} />
       <Route path="/user-login" element={<UserLoginPage />} />
       <Route path="/admin" element={<AdminPage key={adminToken} />} />
       <Route path="/label-workspace" element={<AdminPage key={adminToken} labelWorkspace />} />
@@ -95,6 +97,12 @@ function AppRoutes() {
         <Route path="/admin/posts/:id/edit" element={<ContentEditorPage />} />
         <Route path="/admin/posts/:id/preview" element={<ContentPreviewPage />} />
       </Route>
+      <Route path="*" element={
+        <main className="grid min-h-dvh place-content-center gap-4 px-6 text-center">
+          <h1 className="text-2xl font-semibold">找不到这个页面</h1>
+          <Link className="py-3 text-orange-300 underline" to={new URLSearchParams(search).get("embed") === "ios" ? "/" + search : "/"}>返回地图</Link>
+        </main>
+      } />
     </Routes>
   );
 }

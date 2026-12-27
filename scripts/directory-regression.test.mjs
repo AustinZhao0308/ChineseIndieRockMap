@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildDirectory, patchBand } from "../src/lib/provinceDirectory.ts";
 import { provinceData } from "../src/data.ts";
-import { eventSearchText, getEventDateLabel, getEventPlaceLabel, getEventYear, sortYearDesc, stopTime } from "../src/lib/eventArchive.ts";
+import { eventSearchText, getEventDateLabel, getEventPlaceLabel, getEventStatus, getEventYear, getEventYears, isPastEventStop, sortYearDesc, stopTime } from "../src/lib/eventArchive.ts";
 
 const city = { province_id: "Zhejiang", province_zh: "浙江省", city_id: "Hangzhou", city_zh: "杭州市" };
 const band = { ...city, id: 9, name_zh: "测试", band_id: "old-name", cheerCount: 7 };
@@ -60,6 +60,35 @@ test("event dates use venue time even on devices in other time zones", () => {
   assert.equal(getEventYear({ date_str: "2023.11.02" }), "2023");
   assert.equal(getEventYear({}), "未归档");
   assert.deepEqual(["未归档", "2021", "2027"].sort(sortYearDesc), ["2027", "2021", "未归档"]);
+});
+
+test("multi-day shows and cross-year tours retain the venue, years and guest names", () => {
+  const venue = { city_zh: "北京", name_zh: "灯塔音乐现场" };
+  const stops = [1, 2, 3].map(day => ({ start_at: `2026-12-0${day} 19:30`, venue, venue_id: "v1" }));
+  assert.equal(getEventPlaceLabel({ stops }), "北京 · 灯塔音乐现场 · 3 场");
+  const show = {
+    lineup: [{ bands: [{ name: "FRESHWATER" }] }],
+    stops: [{ start_at: "2027-01-01T00:00", guestBands: [{ name_zh: "末站乐队" }] }, ...stops]
+  };
+  const before = structuredClone(show);
+  assert.deepEqual(getEventYears(show), ["2026", "2027"]);
+  assert.equal(getEventYear(show), "2026");
+  for (const term of ["freshwater", "末站乐队"]) assert.ok(eventSearchText(show).includes(term));
+  assert.deepEqual(show, before);
+});
+
+test("past sales end on the next local day, without guessing missing dates or replacing cancellations", () => {
+  const now = Date.parse("2026-12-31T16:01:00Z");
+  assert.equal(stopTime("2027-01-01"), Date.parse("2026-12-31T16:00:00Z"));
+  assert.equal(stopTime("2027-01-01 00:01"), now);
+  assert.ok(isPastEventStop("2026-12-31T23:59+08:00", now));
+  assert.ok(!isPastEventStop("2027-01-01T00:00", now));
+  const show = { status: "on_sale", stops: [{ start_at: "2026-12-31" }] };
+  assert.equal(getEventStatus(show, now), "ended");
+  for (const status of ["postponed", "cancelled"]) assert.equal(getEventStatus({ ...show, status }, now), status);
+  for (const start_at of [undefined, "待定", 0, "1970-01-01", "2027-01-01"]) {
+    assert.equal(getEventStatus({ ...show, stops: [...show.stops, { start_at }] }, now), "on_sale");
+  }
 });
 
 function store() {

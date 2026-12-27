@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Copy, ExternalLink, MapPin, PenLine, QrCode, Ticket, Users } from "lucide-react";
 import BandModal from "../components/BandModal";
 import VenueModal from "../components/VenueModal";
 import { Band, Venue } from "../data";
-import { resolvePosterUrl } from "../lib/poster";
-import { statusLabel, eventTimeZone, stopTime } from "../lib/eventArchive";
+import EventPoster from "../components/EventPoster";
+import { statusLabel, eventTimeZone, getEventStatus, hasSharedVenue, getEventPlaceLabel, isPastEventStop, stopTime } from "../lib/eventArchive";
 import { copyText } from "../lib/copyText";
 import { useResource } from "../hooks/useResource";
 import { useSession } from "../hooks/useSession";
@@ -78,6 +78,7 @@ const fallbackColors = {
 
 const stopTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
     timeZone: eventTimeZone,
+    year: "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -85,7 +86,8 @@ const stopTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
     hour12: false
 });
 const formatStopTime = (value?: string) => {
-  if (!value) return "";
+  if (typeof value !== "string" || !value.trim()) return "";
+  if (/^\d{4}-\d\d-\d\d$/.test(value.trim())) return value.trim();
   const time = stopTime(value);
   return Number.isNaN(time) ? value : stopTimeFormatter.format(time);
 };
@@ -97,9 +99,19 @@ const ticketLabel = (ticket: EventTicket) => {
 
 const stopKey = (stop: EventStop, index: number) => `${index}-${stop.id || stop.label || "stop"}`;
 
-const hasStopRecap = (stop: EventStop) => {
-  return !!stop.recap_photos?.some(photo => photo.image_url) || !!stop.recap_video?.url;
-};
+const validLink = (url?: string) => typeof url === "string" && /^https?:\/\//i.test(url);
+function validTickets(tickets?: EventTicket[]) {
+  return Array.isArray(tickets) ? tickets.filter(ticket =>
+    validLink(ticket?.url) || (typeof ticket?.url === "string" && ticket.url.startsWith("weixin://"))
+  ) : [];
+}
+
+function eventStops(event: EventDetail): EventStop[] {
+  if (event.stops?.length) return event.stops;
+  if (!event.location && !event.address && !event.date_str && !event.ticket_url) return [];
+  // CSV-era events predate structured stops. Keep free-form dates as written.
+  return [{ label: event.location }];
+}
 
 const getBilibiliEmbedUrl = (url?: string) => {
   if (!url) return "";
@@ -148,28 +160,37 @@ function EventContent({ event }: { event: EventDetail }) {
   const [selectedVenue, setSelectedVenue] = useState<Venue | null>(null);
   const [ticketMessage, setTicketMessage] = useState("");
   const [activeRecapKey, setActiveRecapKey] = useState("");
-  const [recapPhotoIndexes, setRecapPhotoIndexes] = useState<Record<string, number>>({});
 
   const canEdit = !!adminToken && (storedUser?.role === "admin" || (storedUser?.role === "label" && Number(storedUser.accountId) === Number(event?.label_account_id)));
-  const posterUrl = resolvePosterUrl(event?.image_url);
-  const stops = event?.stops?.length ? event.stops : [];
-  const isTour = stops.length > 1;
+  const hasPoster = !!event.image_url?.trim();
+  const stops = useMemo(() => eventStops(event), [event]);
+  const status = getEventStatus(event);
+  const multiple = stops.length > 1;
+  const sharedVenue = hasSharedVenue(event);
   const primaryStop = stops[0];
-  const primaryVenueName = primaryStop?.venue?.name_zh || primaryStop?.venue?.name || primaryStop?.venue_id || event?.location;
-  const heroMeta = isTour
-    ? `${stops.length}站巡演`
+  const primaryVenueName = primaryStop?.venue?.name_zh || primaryStop?.venue?.name || primaryStop?.venue_id || event.location;
+  const heroMeta = multiple ? getEventPlaceLabel(event)
     : [primaryStop?.venue?.city_zh, primaryVenueName].filter(Boolean).join(" · ");
+  const showTime = formatStopTime(primaryStop?.start_at) || event.date_str;
+  const selling = !["ended", "cancelled", "postponed", "sold_out"].includes(status);
   const recapStops = useMemo(() => {
-    if (event?.status !== "ended") return [];
-    return stops.filter(hasStopRecap);
-  }, [event?.status, stops]);
-  const activeRecapStop = recapStops.find(stop => stopKey(stop, stops.indexOf(stop)) === activeRecapKey) || recapStops[0];
-  const activeRecapStopKey = activeRecapStop ? stopKey(activeRecapStop, stops.indexOf(activeRecapStop)) : "";
-  const activeRecapPhotos = activeRecapStop?.recap_photos?.filter(photo => photo.image_url) || [];
-  const activeRecapPhotoIndex = Math.min(recapPhotoIndexes[activeRecapStopKey] || 0, Math.max(activeRecapPhotos.length - 1, 0));
-  const activeRecapPhoto = activeRecapPhotos[activeRecapPhotoIndex];
-  const hasActiveRecapPhoto = !!activeRecapPhoto;
-  const hasActiveRecapVideo = !!activeRecapStop?.recap_video?.url;
+    if (status !== "ended") return [];
+    return stops.flatMap((stop, index) => {
+      const photos = Array.isArray(stop.recap_photos)
+        ? stop.recap_photos.filter(photo => typeof photo?.image_url === "string" && photo.image_url.trim()) : [];
+      return photos.length || validLink(stop.recap_video?.url) ? [{ key: stopKey(stop, index), stop, photos }] : [];
+    });
+  }, [status, stops]);
+  const activeRecap = recapStops.find(item => item.key === activeRecapKey) || recapStops[0];
+  const activeRecapStop = activeRecap?.stop;
+  const hasActiveRecapPhoto = !!activeRecap?.photos.length;
+  const hasActiveRecapVideo = validLink(activeRecapStop?.recap_video?.url);
+  const videoSrc = hasActiveRecapVideo ? getBilibiliEmbedUrl(activeRecapStop.recap_video.url) : "";
+  // Deep links can arrive before the asynchronous event response creates its anchors.
+  useLayoutEffect(() => {
+    if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  }, [location.hash, location.key]);
+
   const recapMediaGridClass = hasActiveRecapPhoto && hasActiveRecapVideo
     ? "grid gap-5 lg:grid-cols-2 lg:items-start"
     : "grid gap-5 max-w-5xl";
@@ -188,7 +209,7 @@ function EventContent({ event }: { event: EventDetail }) {
     event?.stops?.forEach(stop => {
       stop.guestBands?.forEach(band => {
         const entry = bandMap.get(band.id) || { band, notes: new Set<string>(), isGuest: true };
-        if (isTour && stop.label) entry.notes.add(stop.label);
+        if (multiple && stop.label) entry.notes.add(stop.label);
         if (!bandMap.has(band.id)) entry.isGuest = true;
         bandMap.set(band.id, entry);
       });
@@ -198,7 +219,7 @@ function EventContent({ event }: { event: EventDetail }) {
       ...entry,
       notes: Array.from(entry.notes)
     }));
-  }, [event, isTour]);
+  }, [event, multiple]);
 
   useEffect(() => {
     if (!ticketMessage) return;
@@ -262,34 +283,33 @@ function EventContent({ event }: { event: EventDetail }) {
     window.open(ticket.url, "_blank", "noopener,noreferrer");
   };
 
-  const ticketButtons = (tickets: EventTicket[]) => (
-    <div className="mt-6 flex flex-wrap gap-3">
-      {tickets.filter(ticket => ticket.url).map((ticket, index) => (
-        <div key={`${ticket.label}-${index}`} className="flex max-w-full overflow-hidden rounded-3xl border border-white/12 bg-white text-black">
-          <button type="button" onClick={() => handleTicket(ticket)} className="min-w-0 px-5 py-2 text-sm font-semibold hover:bg-black/5 transition-colors">
-            {ticketLabel(ticket)}
-          </button>
-          <button type="button" onClick={async () => setTicketMessage(await copyText(ticket.url) ? "购票链接已复制" : "复制失败，请手动复制链接")}
-            className="shrink-0 border-l border-black/10 px-3 hover:bg-black/5 transition-colors" aria-label="复制购票链接">
-            <Copy size={16} />
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-
-  const moveRecapPhoto = (direction: number) => {
-    if (!activeRecapStopKey || activeRecapPhotos.length <= 1) return;
-    const nextIndex = (activeRecapPhotoIndex + direction + activeRecapPhotos.length) % activeRecapPhotos.length;
-    setRecapPhotoIndexes(prev => ({ ...prev, [activeRecapStopKey]: nextIndex }));
+  const ticketButtons = (stop: EventStop) => {
+    if (!selling || isPastEventStop(stop.start_at)) return null;
+    const tickets = validTickets(stop.tickets);
+    if (!tickets.length && !multiple && validLink(event.ticket_url)) {
+      tickets.push({ label: "购票", url: event.ticket_url });
+    }
+    if (!tickets.length) return null;
+    return (
+      <div className="mt-6 flex flex-wrap gap-3">
+        {tickets.map((ticket, index) => (
+          <div key={`${ticket.label}-${index}`} className="flex max-w-full overflow-hidden rounded-3xl border border-white/12 bg-white text-black">
+            <button type="button" onClick={() => handleTicket(ticket)} className="min-h-11 min-w-0 px-5 py-2 text-sm font-semibold hover:bg-black/5 transition-colors">
+              {ticketLabel(ticket)}
+            </button>
+            <button type="button" onClick={async () => setTicketMessage(await copyText(ticket.url) ? "购票链接已复制" : "复制失败，请手动复制链接")}
+              className="min-w-11 shrink-0 border-l border-black/10 px-3 hover:bg-black/5 transition-colors" aria-label="复制购票链接">
+              <Copy size={16} />
+            </button>
+          </div>
+        ))}
+      </div>
+    );
   };
 
   const handleBack = () => {
-    if (location.key && location.key !== "default") {
-      navigate(-1);
-      return;
-    }
-    navigate("/");
+    if (window.history.state?.idx > 0) navigate(-1);
+    else navigate("/events", { replace: true });
   };
 
   return (
@@ -302,7 +322,6 @@ function EventContent({ event }: { event: EventDetail }) {
       }}
     >
       <div className="fixed inset-0 pointer-events-none">
-        <img src={posterUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-20 blur-3xl scale-110" />
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_18%_20%,rgba(var(--glow-a),0.34),transparent_34%),radial-gradient(circle_at_82%_10%,rgba(var(--glow-b),0.25),transparent_30%),radial-gradient(circle_at_65%_92%,rgba(var(--glow-c),0.24),transparent_38%),linear-gradient(180deg,rgba(8,7,5,0.18),#080705_78%)]" />
       </div>
 
@@ -320,74 +339,81 @@ function EventContent({ event }: { event: EventDetail }) {
       </header>
 
       <main className="relative z-10 flex flex-col">
-        <section className="order-0 min-h-[100svh] px-4 pt-32 pb-8 md:min-h-screen md:px-10 md:pt-36 md:pb-16 flex items-center">
-          <div className="mx-auto w-full max-w-7xl grid grid-cols-1 gap-8 md:grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)] md:items-center">
-            <div className="relative mx-auto grid aspect-[3/4] w-full max-w-[min(420px,51svh)] place-items-center md:max-w-[min(520px,55.5svh)]">
+        <section className={"order-0 px-4 pt-32 pb-8 md:px-10 md:pt-36 md:pb-16 flex items-center" + (hasPoster ? " min-h-[100svh]" : "")}>
+          <div className={"mx-auto w-full max-w-7xl grid grid-cols-1 gap-8 md:items-center" + (hasPoster ? " md:grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)]" : "")}>
+            {hasPoster && <div className="relative mx-auto grid aspect-[3/4] w-full max-w-[min(420px,51svh)] place-items-center md:max-w-[min(520px,55.5svh)]">
               <div className="absolute -inset-5 rounded-[2rem] bg-[linear-gradient(135deg,rgba(var(--glow-a),0.42),rgba(var(--glow-b),0.18))] blur-2xl opacity-80" />
-              <img
+              <EventPoster
                 ref={posterRef}
-                src={posterUrl}
+                src={event.image_url}
                 alt={event.title}
                 onLoad={extractPosterColors}
                 className="absolute inset-0 block h-full w-full rounded-[1.35rem] object-contain shadow-[0_30px_100px_rgba(0,0,0,0.65)] border border-white/12 bg-black/30"
                 referrerPolicy="no-referrer"
               />
-            </div>
+            </div>}
 
-            <div className="md:pl-6">
+            <div className={hasPoster ? "min-w-0 md:pl-6" : "min-w-0"}>
               <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs text-white/80 backdrop-blur-xl">
                 <Ticket size={14} />
-                {statusLabel(event.status)}
+                {statusLabel(status)}
               </div>
-              <h1 className="mt-5 max-w-3xl text-[clamp(2.2rem,7vw,5.8rem)] leading-[1.18] font-serif tracking-normal text-white">
+              <h1 className="mt-5 max-w-3xl text-balance text-[clamp(2.1rem,5.5vw,4.6rem)] leading-[1.18] font-serif tracking-normal text-white">
                 {event.title}
               </h1>
-              <p className="mt-6 max-w-xl text-base md:text-lg leading-8 text-white/68">
-                {event.organizer ? `${event.organizer} 呈现` : "Catbeer Presents"} · {heroMeta || event.location}
-              </p>
-
-              {isTour && <div className="mt-8 hidden gap-3 md:grid md:grid-cols-2">
+              {(event.organizer || heroMeta) && <p className="mt-5 max-w-xl text-base md:text-lg leading-8 text-white/75">
+                {[event.organizer && event.organizer + " 呈现", heroMeta].filter(Boolean).join(" · ")}
+              </p>}
+              {!multiple && showTime && <p className="mt-3 text-lg tabular-nums text-white/90">{showTime}</p>}
+              <div className="mt-5 flex flex-wrap gap-3">
+                {!!stops.length && <Link replace to={{ search: location.search, hash: multiple ? "#stop-0" : "#show-details" }}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-full border border-white/20 px-4 text-sm hover:bg-white/10">
+                  <CalendarDays size={16} />{multiple ? "查看场次" : "演出信息"}
+                </Link>}
+                {activeRecap && <Link replace to={{ search: location.search, hash: "#recap" }}
+                  className="inline-flex min-h-11 items-center rounded-full border border-white/20 px-4 text-sm hover:bg-white/10">演出回顾</Link>}
+              </div>
+              {multiple && <div className="mt-8 hidden gap-3 md:grid md:grid-cols-2">
                 {stops.map((stop, index) => (
-                  <a
+                  <Link replace
                     key={`${stop.label}-${index}`}
-                    href={`#stop-${index}`}
+                    to={{ search: location.search, hash: "#stop-" + index }}
                     className="rounded-2xl border border-white/12 bg-white/[0.07] p-4 backdrop-blur-2xl hover:bg-white/[0.11] transition-colors"
                   >
-                    <p className="text-sm text-white/55">{stop.label}</p>
+                    <p className="text-sm text-white/65">{stop.label || "第 " + (index + 1) + " 场"}</p>
                     <p className="mt-2 text-xl font-medium text-white">{formatStopTime(stop.start_at)}</p>
-                    <p className="mt-1 text-sm text-white/62">{stop.venue?.name_zh || stop.venue?.name || stop.venue_id}</p>
+                    {!sharedVenue && <p className="mt-1 text-sm text-white/62">{stop.venue?.name_zh || stop.venue?.name || stop.venue_id}</p>}
                     {!!stop.guestBands?.length && (
-                      <p className="mt-2 text-xs text-white/52">with {stop.guestBands.map(band => band.name_zh || band.name).join(' / ')}</p>
+                      <p className="mt-2 text-xs text-white/52">嘉宾 {stop.guestBands.map(band => band.name_zh || band.name).join(' / ')}</p>
                     )}
-                  </a>
+                  </Link>
                 ))}
               </div>}
             </div>
           </div>
         </section>
 
-        <section className="order-2 px-4 pb-10 md:px-10 md:pb-16">
+        {!!stops.length && <section className="order-2 px-4 pb-10 md:px-10 md:pb-16">
           <div className="mx-auto max-w-7xl border-t border-white/10 pt-10 md:pt-14">
             <div className="flex flex-wrap items-end justify-between gap-5">
               <div>
-                <p className="text-sm text-white/45 font-mono uppercase tracking-wider">{isTour ? 'Stops' : 'Details'}</p>
-                <h2 className="mt-2 text-3xl md:text-5xl font-serif">{isTour ? '巡演站点' : '演出信息'}</h2>
+                <p className="text-sm text-white/45 font-mono uppercase tracking-wider">{multiple ? 'Stops' : 'Details'}</p>
+                <h2 className="mt-2 text-3xl md:text-5xl font-serif">{multiple ? (sharedVenue ? '演出场次' : '巡演站点') : '演出信息'}</h2>
               </div>
-              {ticketMessage && <p className="text-sm text-white/70">{ticketMessage}</p>}
             </div>
 
-            {isTour ? (
+            {multiple ? (
               <div className="mt-8 grid gap-5 md:grid-cols-2">
                 {stops.map((stop, index) => (
                   <article id={`stop-${index}`} key={`${stop.label}-${index}`} className="scroll-mt-32 rounded-3xl border border-white/12 bg-white/[0.07] p-5 md:p-6 backdrop-blur-2xl">
-                  <div className="flex items-start justify-between gap-4">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
                       <p className="text-sm text-white/55">{stop.venue?.city_zh}</p>
-                      <h3 className="mt-1 text-2xl md:text-3xl font-serif">{stop.label}</h3>
+                      <h3 className="mt-1 text-2xl md:text-3xl font-serif">{stop.label || "第 " + (index + 1) + " 场"}</h3>
                     </div>
-                    <div className="rounded-full bg-white/10 px-3 py-1 text-xs text-white/70">
+                    {stop.start_at && <div className="rounded-full bg-white/10 px-3 py-1 text-sm tabular-nums text-white/80">
                       {formatStopTime(stop.start_at)}
-                    </div>
+                    </div>}
                   </div>
 
                   <div className="mt-6 space-y-4 text-sm text-white/68">
@@ -400,60 +426,46 @@ function EventContent({ event }: { event: EventDetail }) {
                           onClick={() => stop.venue && setSelectedVenue(stop.venue)}
                           className="text-left text-white font-medium hover:text-[rgb(var(--glow-c))] disabled:hover:text-white"
                         >
-                          {stop.venue?.name_zh || stop.venue?.name || stop.venue_id}
+                          {stop.venue?.name_zh || stop.venue?.name || stop.venue_id || "场地待公布"}
                         </button>
-                        <p className="mt-1">{stop.venue?.address || '请先在场地库补充地址'}</p>
+                        <p className="mt-1">{stop.venue?.address || '地址待公布'}</p>
                       </div>
                     </div>
-                    <div className="flex gap-3">
-                      <CalendarDays size={18} className="mt-0.5 text-white/55 shrink-0" />
+                    {stop.price_text && <div className="flex gap-3">
+                      <Ticket size={18} className="mt-0.5 text-white/55 shrink-0" />
                       <p>{stop.price_text}</p>
-                    </div>
+                    </div>}
                     {!!stop.guestBands?.length && (
                       <div className="flex gap-3">
                         <Users size={18} className="mt-0.5 text-white/55 shrink-0" />
-                        <p>with {stop.guestBands.map(band => band.name_zh || band.name).join(' / ')}</p>
+                        <p>嘉宾 {stop.guestBands.map(band => band.name_zh || band.name).join(' / ')}</p>
                       </div>
                     )}
                   </div>
 
-                  {!!stop.tickets?.length && ticketButtons(stop.tickets)}
+                  {ticketButtons(stop)}
                   </article>
                 ))}
               </div>
             ) : primaryStop && (
-              <article id="show-details" className="mt-8 rounded-3xl border border-white/12 bg-white/[0.07] p-5 backdrop-blur-2xl md:p-7">
-                <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
-                  <div>
-                    <p className="text-sm text-white/55">{primaryStop.venue?.city_zh || event.location}</p>
-                    <h3 className="mt-1 text-2xl md:text-3xl font-serif">{primaryVenueName || "演出地点待补充"}</h3>
-                    <p className="mt-3 text-sm leading-7 text-white/58">{primaryStop.venue?.address || event.address || "请先在场地库补充地址"}</p>
-                  </div>
-                  {formatStopTime(primaryStop.start_at) && (
-                    <div className="rounded-full bg-white/10 px-4 py-2 text-sm text-white/76">
-                      {formatStopTime(primaryStop.start_at)}
-                    </div>
-                  )}
-                </div>
-
-                <div className="mt-7 grid gap-4 text-sm text-white/68 md:grid-cols-2">
-                  {formatStopTime(primaryStop.start_at) && (
+              <article id="show-details" className="mt-8 scroll-mt-32 rounded-3xl border border-white/12 bg-white/[0.07] p-5 md:p-7">
+                {primaryStop.venue?.city_zh && <p className="text-sm text-white/55">{primaryStop.venue.city_zh}</p>}
+                <h3 className="mt-1 text-2xl md:text-3xl font-serif">
+                  {primaryStop.venue ? (
+                    <button type="button" onClick={() => setSelectedVenue(primaryStop.venue)}
+                      className="inline-flex min-h-11 items-center gap-2 text-left hover:underline">
+                      {primaryVenueName}<ChevronRight size={20} className="shrink-0" />
+                    </button>
+                  ) : primaryVenueName || "地点待公布"}
+                </h3>
+                <p className="mt-3 text-sm leading-7 text-white/65">{primaryStop.venue?.address || event.address || "地址待公布"}</p>
+                <div className="mt-6 grid gap-4 text-sm text-white/75 md:grid-cols-2">
+                  {showTime && (
                     <div className="flex gap-3">
                       <CalendarDays size={18} className="mt-0.5 text-white/55 shrink-0" />
-                      <p>{formatStopTime(primaryStop.start_at)}</p>
+                      <p>{showTime}</p>
                     </div>
                   )}
-                  <div className="flex gap-3">
-                    <MapPin size={18} className="mt-0.5 text-white/55 shrink-0" />
-                    <button
-                      type="button"
-                      disabled={!primaryStop.venue}
-                      onClick={() => primaryStop.venue && setSelectedVenue(primaryStop.venue)}
-                      className="text-left text-white font-medium hover:text-[rgb(var(--glow-c))] disabled:hover:text-white"
-                    >
-                      {primaryVenueName || "演出地点待补充"}
-                    </button>
-                  </div>
                   {primaryStop.price_text && (
                     <div className="flex gap-3">
                       <Ticket size={18} className="mt-0.5 text-white/55 shrink-0" />
@@ -468,14 +480,14 @@ function EventContent({ event }: { event: EventDetail }) {
                   )}
                 </div>
 
-                {!!primaryStop.tickets?.length && ticketButtons(primaryStop.tickets)}
+                {ticketButtons(primaryStop)}
               </article>
             )}
           </div>
-        </section>
+        </section>}
 
         {!!recapStops.length && activeRecapStop && (
-          <section className="order-1 px-4 pb-10 md:px-10 md:pb-16">
+          <section id="recap" className="scroll-mt-32 order-1 px-4 pb-10 md:px-10 md:pb-16">
             <div className="mx-auto max-w-7xl border-t border-white/10 pt-10 md:pt-14">
               <div>
                 <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
@@ -483,18 +495,18 @@ function EventContent({ event }: { event: EventDetail }) {
                   <p className="text-sm text-white/45 font-mono uppercase tracking-wider">Recap</p>
                   <h2 className="mt-2 text-3xl md:text-5xl font-serif">演出回顾</h2>
                   <p className="mt-5 max-w-sm text-sm leading-7 text-white/55">
-                    现场照片与视频记录，{isTour ? '按巡演站点归档。' : '记录这一场演出。'}
+                    {multiple ? '选择场次查看现场记录。' : '现场记录'}
                   </p>
                   </div>
 
-                  {isTour && <div className="flex min-w-0 gap-2 overflow-x-auto pb-1 lg:flex-wrap lg:justify-end lg:pb-0">
-                    {recapStops.map((stop) => {
-                      const key = stopKey(stop, stops.indexOf(stop));
-                      const isActive = key === activeRecapStopKey;
+                  {multiple && <div className="flex min-w-0 gap-2 overflow-x-auto pb-1 lg:flex-wrap lg:justify-end lg:pb-0">
+                    {recapStops.map(({ stop, key }) => {
+                      const isActive = key === activeRecap.key;
                       return (
                         <button
                           key={key}
                           type="button"
+                          aria-pressed={isActive}
                           onClick={() => setActiveRecapKey(key)}
                           className={`min-w-[8.5rem] rounded-2xl border px-4 py-3 text-left transition-colors md:min-w-[10rem] ${
                             isActive
@@ -515,80 +527,22 @@ function EventContent({ event }: { event: EventDetail }) {
                 <div className="mt-9">
                   <div className="mb-5">
                     <p className="text-sm text-white/50">{activeRecapStop.venue?.name_zh || activeRecapStop.venue?.name}</p>
-                    {isTour && <h3 className="mt-1 text-2xl md:text-4xl font-serif">{activeRecapStop.label}回顾</h3>}
+                    {multiple && <h3 className="mt-1 text-2xl md:text-4xl font-serif">{activeRecapStop.label}回顾</h3>}
                   </div>
 
                   <div className={recapMediaGridClass}>
-                    {hasActiveRecapPhoto && (
-                      <div className="group relative">
-                        <div className="absolute -inset-4 rounded-[2rem] bg-[linear-gradient(135deg,rgba(var(--glow-a),0.34),rgba(var(--glow-b),0.16))] blur-2xl opacity-70" />
-                        <div className="relative overflow-hidden rounded-[1.6rem] border border-white/12 bg-white/[0.06] shadow-[0_30px_90px_rgba(0,0,0,0.5)]">
-                          <img
-                            src={activeRecapPhoto.image_url}
-                            alt={activeRecapPhoto.title || `${activeRecapStop.label}回顾照片`}
-                            loading="lazy" decoding="async" className="aspect-video w-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/78 to-transparent px-4 pb-16 pt-10 md:px-6 md:pb-16 md:pt-14">
-                            {(activeRecapPhoto.title || activeRecapPhoto.caption) && (
-                              <div>
-                                {activeRecapPhoto.title && <p className="text-base md:text-lg font-medium text-white">{activeRecapPhoto.title}</p>}
-                                {activeRecapPhoto.caption && <p className="mt-1 text-sm text-white/65">{activeRecapPhoto.caption}</p>}
-                              </div>
-                            )}
-                          </div>
-                          {activeRecapPhotos.length > 1 && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => moveRecapPhoto(-1)}
-                                className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full border border-white/15 bg-black/35 p-2 text-white/80 backdrop-blur-xl hover:bg-white/15"
-                                aria-label="上一张回顾照片"
-                              >
-                                <ChevronLeft size={18} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => moveRecapPhoto(1)}
-                                className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full border border-white/15 bg-black/35 p-2 text-white/80 backdrop-blur-xl hover:bg-white/15"
-                                aria-label="下一张回顾照片"
-                              >
-                                <ChevronRight size={18} />
-                              </button>
-                            </>
-                          )}
-                          {activeRecapPhotos.length > 1 && (
-                            <div className="absolute left-1/2 bottom-4 flex -translate-x-1/2 items-center gap-3 rounded-full border border-white/15 bg-black/45 px-3 py-2 shadow-[0_10px_32px_rgba(0,0,0,0.45)] backdrop-blur-xl md:bottom-5">
-                              <div className="flex items-center justify-center gap-1.5">
-                                {activeRecapPhotos.map((photo, index) => (
-                                  <button
-                                    key={`${photo.image_url}-${index}`}
-                                    type="button"
-                                    onClick={() => setRecapPhotoIndexes(prev => ({ ...prev, [activeRecapStopKey]: index }))}
-                                    className={`h-2.5 rounded-full transition-colors ${index === activeRecapPhotoIndex ? "w-8 bg-white shadow-[0_0_14px_rgba(255,255,255,0.5)]" : "w-2.5 bg-white/45 hover:bg-white/75"}`}
-                                    aria-label={`查看第 ${index + 1} 张回顾照片`}
-                                  />
-                                ))}
-                              </div>
-                              <span className="font-mono text-[11px] leading-none text-white/70">
-                                {activeRecapPhotoIndex + 1}/{activeRecapPhotos.length}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                    <RecapGallery photos={activeRecap.photos} stopLabel={activeRecapStop.label} stopKey={activeRecap.key} />
 
                     {hasActiveRecapVideo && (
                       <div className="relative">
                         <div className="absolute -inset-4 rounded-[2rem] bg-[linear-gradient(135deg,rgba(var(--glow-b),0.28),rgba(var(--glow-c),0.12))] blur-2xl opacity-60" />
                         <div className="relative aspect-video overflow-hidden rounded-[1.6rem] border border-white/12 bg-white/[0.06] shadow-[0_30px_90px_rgba(0,0,0,0.45)]">
-                          {getBilibiliEmbedUrl(activeRecapStop.recap_video.url) ? (
+                          {videoSrc ? (
                             <iframe loading="lazy"
-                              src={getBilibiliEmbedUrl(activeRecapStop.recap_video.url)}
+                              src={videoSrc}
                               title={activeRecapStop.recap_video.title || `${activeRecapStop.label} B站回顾`}
                               className="h-full w-full"
-                              allow="fullscreen; autoplay; encrypted-media; picture-in-picture"
+                              allow="encrypted-media; picture-in-picture"
                               allowFullScreen
                               referrerPolicy="no-referrer"
                             />
@@ -602,7 +556,7 @@ function EventContent({ event }: { event: EventDetail }) {
                             target="_blank"
                             rel="noreferrer"
                             className="absolute right-3 top-3 rounded-full border border-white/15 bg-black/35 p-2 text-white/70 backdrop-blur-xl transition-colors hover:bg-white/15 hover:text-white"
-                            aria-label="打开 B站视频"
+                            aria-label="打开回顾视频"
                           >
                             <ExternalLink size={17} className="text-white/45" />
                           </a>
@@ -616,7 +570,7 @@ function EventContent({ event }: { event: EventDetail }) {
           </section>
         )}
 
-        <section className="order-3 px-4 pb-10 md:px-10 md:pb-16">
+        {!!lineupBands.length && <section className="order-3 px-4 pb-10 md:px-10 md:pb-16">
           <div className="mx-auto max-w-7xl grid gap-8 lg:grid-cols-[0.9fr_1.1fr] border-t border-white/10 pt-10 md:pt-14">
             <div>
               <p className="text-sm text-white/45 font-mono uppercase tracking-wider">Lineup</p>
@@ -640,11 +594,11 @@ function EventContent({ event }: { event: EventDetail }) {
                     <div>
                       <p className="text-lg font-medium text-white">{band.name_zh || band.name}</p>
                       <p className="mt-1 text-sm text-white/55">{band.genre}</p>
-                      {isGuest && !isTour ? (
+                      {isGuest && !multiple ? (
                         <p className="mt-2 text-xs text-white/45">嘉宾</p>
                       ) : notes.length > 0 ? (
                         <p className="mt-2 text-xs text-white/45">{isGuest ? '嘉宾 · ' : ''}{notes.join(' / ')}</p>
-                      ) : isTour ? (
+                      ) : multiple ? (
                         <p className="mt-2 text-xs text-white/45">全站阵容</p>
                       ) : null}
                     </div>
@@ -653,9 +607,9 @@ function EventContent({ event }: { event: EventDetail }) {
               ))}
             </div>
           </div>
-        </section>
+        </section>}
 
-        <section className="order-4 px-4 pb-20 md:px-10 md:pb-24">
+        {!!event.description?.trim() && <section className="order-4 px-4 pb-20 md:px-10 md:pb-24">
           <div className="mx-auto max-w-7xl grid gap-8 lg:grid-cols-[0.9fr_1.1fr] border-t border-white/10 pt-10 md:pt-14">
             <div>
               <p className="text-sm text-white/45 font-mono uppercase tracking-wider">Story</p>
@@ -665,7 +619,7 @@ function EventContent({ event }: { event: EventDetail }) {
               {event.description}
             </div>
           </div>
-        </section>
+        </section>}
 
         {!!event.qr_codes?.length && (
           <section className="order-5 px-4 pb-20 md:px-10 md:pb-24">
@@ -701,6 +655,7 @@ function EventContent({ event }: { event: EventDetail }) {
         )}
       </main>
 
+      {ticketMessage && <p role="status" className="fixed inset-x-4 bottom-8 z-40 mx-auto w-fit max-w-[90vw] rounded-xl border border-white/20 bg-black px-5 py-3 text-sm text-white">{ticketMessage}</p>}
       <BandModal
         band={selectedBand ? { ...selectedBand, ...updates[selectedBand.id] } : null}
         onBandUpdated={(id, patch) => setUpdates(previous => ({ ...previous, [id]: patch }))}
@@ -708,5 +663,56 @@ function EventContent({ event }: { event: EventDetail }) {
       />
       <VenueModal venue={selectedVenue} onClose={() => setSelectedVenue(null)} />
     </div>
+  );
+}
+
+function RecapGallery({ photos, stopLabel, stopKey }: {
+  photos: EventRecapPhoto[]; stopLabel: string; stopKey: string;
+}) {
+  const [indexes, setIndexes] = useState<Record<string, number>>({});
+  const [failedImage, setFailedImage] = useState<string>();
+  const count = photos.length;
+  if (!count) return null;
+  const index = Math.min(indexes[stopKey] ?? 0, count - 1);
+  const photo = photos[index];
+  function select(next: number) {
+    setFailedImage(undefined);
+    setIndexes(previous => ({ ...previous, [stopKey]: (next + count) % count }));
+  }
+  return (
+    <figure className="min-w-0">
+      <div className="relative grid aspect-video place-items-center overflow-hidden rounded-2xl border border-white/10 bg-black/40">
+        {photo.image_url === failedImage ? (
+          <div className="text-center text-white/70">
+            照片加载失败
+            <button type="button" className="ml-3 min-h-11 underline" onClick={() => setFailedImage(undefined)}>重试</button>
+          </div>
+        ) : (
+          <img key={photo.image_url} src={photo.image_url} alt={photo.title || stopLabel + "回顾照片"}
+            loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-contain"
+            referrerPolicy="no-referrer" onError={() => setFailedImage(photo.image_url)} />
+        )}
+      </div>
+      {count > 1 && (
+        <div className="mt-3 flex items-center justify-center gap-3">
+          <button type="button" onClick={() => select(index - 1)} aria-label="上一张回顾照片"
+            className="grid size-11 place-items-center rounded-full border border-white/20 hover:bg-white/10">
+            <ChevronLeft size={20} />
+          </button>
+          <select aria-label="选择回顾照片" value={index} onChange={event => select(Number(event.target.value))}
+            className="min-h-11 rounded-full border border-white/15 bg-stone-900 px-3 text-sm tabular-nums text-white/85">
+            {photos.map((_, i) => <option key={i} value={i}>{i + 1} / {count}</option>)}
+          </select>
+          <button type="button" onClick={() => select(index + 1)} aria-label="下一张回顾照片"
+            className="grid size-11 place-items-center rounded-full border border-white/20 hover:bg-white/10">
+            <ChevronRight size={20} />
+          </button>
+        </div>
+      )}
+      <figcaption aria-live="polite" className="mt-3">
+        {photo.title && <p className="text-base font-medium text-white md:text-lg">{photo.title}</p>}
+        {photo.caption && <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-white/75">{photo.caption}</p>}
+      </figcaption>
+    </figure>
   );
 }
