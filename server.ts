@@ -1522,7 +1522,7 @@ app.get('/api/labels/:username/archive', (req, res) => {
   }
 });
 
-app.get('/api/events/archive', (req, res) => {
+app.get('/api/events/archive', (_req, res) => {
   try {
     const events = populateEvents(db.prepare(`
       SELECT *
@@ -1576,7 +1576,7 @@ app.get('/api/admin/app-users', authenticateToken, requireAdmin, (req, res) => {
   });
 });
 
-app.get('/api/accounts', authenticateToken, requireAdmin, (req, res) => {
+app.get('/api/accounts', authenticateToken, requireAdmin, (_req, res) => {
   const accounts = db
     .prepare(`
       SELECT id, account_type, username, display_name, logo_url, contact_name, contact_info, linked_entity_id, status, notes, created_at, updated_at
@@ -1730,7 +1730,7 @@ const handleImageUpload = (middleware: express.RequestHandler): express.RequestH
 app.post('/api/upload', authenticateToken, handleImageUpload(upload));
 app.post('/api/events/:slug/upload/:category/:stopId?', authenticateToken, handleImageUpload(eventUpload));
 
-app.get('/api/admin/assets', authenticateToken, requireAdmin, async (req, res) => {
+app.get('/api/admin/assets', authenticateToken, requireAdmin, async (_req, res) => {
   try {
     const files = await collectUploadFiles(uploadsDir);
     const references = collectImageReferences();
@@ -2084,7 +2084,7 @@ app.delete('/api/bands/:id', authenticateToken, (req, res) => {
 });
 
 // Venues API
-app.get('/api/venues', (req, res) => {
+app.get('/api/venues', (_req, res) => {
   const venues = db.prepare('SELECT * FROM venues').all();
   res.json(venues);
 });
@@ -2131,7 +2131,7 @@ app.delete('/api/venues/:id', authenticateToken, requireAdmin, (req, res) => {
 });
 
 // Featured Events API
-app.get('/api/featured_events', (req, res) => {
+app.get('/api/featured_events', (_req, res) => {
   const events = db.prepare('SELECT * FROM featured_events ORDER BY id DESC').all();
   res.json(events);
 });
@@ -2485,7 +2485,7 @@ app.delete('/api/album_players/:id', authenticateToken, requireAdmin, (req, res)
 });
 
 // Rehearsal Rooms API
-app.get('/api/rehearsal_rooms', (req, res) => {
+app.get('/api/rehearsal_rooms', (_req, res) => {
   const rooms = db.prepare('SELECT * FROM rehearsal_rooms').all();
   res.json(rooms);
 });
@@ -2532,7 +2532,7 @@ app.delete('/api/rehearsal_rooms/:id', authenticateToken, requireAdmin, (req, re
 });
 
 // Spots API
-app.get('/api/spots', (req, res) => {
+app.get('/api/spots', (_req, res) => {
   const spots = db.prepare('SELECT * FROM spots').all();
   res.json(spots);
 });

@@ -108,7 +108,7 @@ export default function ContentAdminPage() {
             <FilePlus2 size={16} />新建内容
           </button>
           {isCreateMenuOpen && (
-            <div className="absolute right-0 z-20 mt-2 w-64 border border-white/10 bg-[#17100d] p-1.5 shadow-2xl shadow-black/60">
+            <div className="absolute left-0 z-20 mt-2 w-64 @[26rem]:left-auto @[26rem]:right-0 border border-white/10 bg-[#17100d] p-1.5 shadow-2xl shadow-black/60">
               {composerContentTypes.map(type => {
                 const meta = contentTypeMeta[type];
                 return (
@@ -125,7 +125,7 @@ export default function ContentAdminPage() {
 
       <section className="mt-6 border-b border-white/[0.08] pb-4">
         <div className="flex flex-col justify-between gap-4 @[52rem]:flex-row @[52rem]:items-center">
-          <div className="scrollbar-hide -mx-1 flex gap-1 overflow-x-auto px-1">
+          <div className="-mx-1 flex flex-wrap gap-1 px-1">
             {filters.map(filter => {
               const active = statusFilter === filter.value;
               const count = filter.value === "all" ? posts.length : posts.filter(post => postStatus(post) === filter.value).length;
@@ -154,7 +154,7 @@ export default function ContentAdminPage() {
               const status = statusMeta[currentStatus];
               return (
                 <article key={post.id} className="group relative grid gap-4 border-b border-white/[0.075] px-0 py-4 transition-colors hover:bg-white/[0.025] @[40rem]:grid-cols-[68px_minmax(0,1fr)_120px_112px_92px_34px] @[40rem]:px-3 @[40rem]:py-4">
-                  <Link to={`/admin/posts/${post.id}/edit`} className="absolute inset-0 z-0" aria-label={`编辑 ${post.title}`} />
+                  <Link to={`/admin/posts/${post.id}/edit`} className="absolute inset-0 z-[2]" aria-label={`编辑 ${post.title}`} />
                   <div className="relative z-[1] h-16 w-[86px] overflow-hidden border border-white/10 bg-white/[0.04] @[40rem]:w-[68px]">
                     {post.coverImageURL ? <img loading="lazy" decoding="async" src={post.coverImageURL} alt="" className="h-full w-full object-cover" /> : <div className="grid h-full place-items-center text-[10px] font-mono text-white/24">NO IMG</div>}
                   </div>
@@ -167,7 +167,7 @@ export default function ContentAdminPage() {
                   <div className="relative z-[1] hidden self-center @[40rem]:block"><span className={`inline-flex border px-2 py-1 text-[11px] ${status.className}`}>{status.label}</span></div>
                   <div className="relative z-[1] hidden self-center text-xs text-white/42 @[40rem]:block">{formatPostDate(post.publishedAt, true)}</div>
                   <div className="relative z-[1] hidden self-center text-xs text-white/42 @[40rem]:block">{contentTypeMeta[post.contentType].label}</div>
-                  <div className="relative z-[2] self-center text-right">
+                  <div className="relative z-[3] w-fit justify-self-end self-center text-right">
                     <button type="button" title="更多操作" onClick={() => setOpenActionID(id => id === post.id ? null : post.id)} className="grid h-8 w-8 place-items-center text-white/42 transition-colors hover:bg-white/[0.08] hover:text-white"><MoreHorizontal size={17} /></button>
                     {openActionID === post.id && <div className="absolute right-0 top-9 z-30 w-36 border border-white/10 bg-[#1a110e] p-1.5 text-left shadow-2xl shadow-black/65">
                       <Link to={`/admin/posts/${post.id}/edit`} className="flex items-center gap-2 px-2.5 py-2 text-xs text-white/72 hover:bg-white/[0.07]"><Pencil size={13} />编辑</Link>

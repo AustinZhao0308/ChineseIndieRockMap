@@ -8,6 +8,7 @@ import ImageAssetPicker from '../components/ImageAssetPicker';
 import AlbumPlayersAdminPanel from '../components/AlbumPlayersAdminPanel';
 import MusicLinksEditor from '../components/MusicLinksEditor';
 import { catalogRequest, type BandHub, type CatalogLink } from '../lib/releases';
+import { stopTime } from '../lib/eventArchive';
 import { contactMethods, parseMapContact } from '../lib/mapSubmissions';
 import ContentAdminPanel from './ContentAdminPage';
 import MusicCatalogAdmin from './MusicCatalogAdmin';
@@ -87,6 +88,14 @@ const createEmptyStop = (index: number, mode: EventMode = 'tour'): EventStopForm
   recap_video: { title: '', url: '' }
 });
 
+// Match the server's accepted JSON flags. Strings such as "0" and "false" must not replace the featured show.
+const isFeaturedEvent = (value: unknown) =>
+  value === true || value === 1 || value === '1' || value === 'true';
+
+// Legacy show records may use numeric IDs. Directory IDs are strings, including values like "007".
+const eventBandIds = (ids: unknown): string[] =>
+  Array.isArray(ids) ? ids.filter(id => typeof id === 'number' || typeof id === 'string').map(String) : [];
+
 const normalizeStopsForForm = (stops: any): EventStopForm[] => {
   const source = typeof stops === 'string' ? (() => {
     try { return JSON.parse(stops); } catch (e) { return []; }
@@ -98,8 +107,8 @@ const normalizeStopsForForm = (stops: any): EventStopForm[] => {
     id: stop.id || '',
     label: stop.label || `第 ${index + 1} 站`,
     start_at: stop.start_at || '',
-    venue_id: stop.venue_id || '',
-    guestBandIds: Array.isArray(stop.guestBandIds) ? stop.guestBandIds : [],
+    venue_id: String(stop.venue_id ?? ''),
+    guestBandIds: eventBandIds(stop.guestBandIds ?? stop.guest_band_ids),
     price_text: stop.price_text || stop.priceText || '',
     tickets: Array.isArray(stop.tickets)
       ? stop.tickets.map((ticket: any) => ({
@@ -131,9 +140,9 @@ const slugifySegment = (value: string, fallback: string) => {
 };
 
 const toDateTimeLocalValue = (value: string) => {
-  if (!value) return '';
-  const match = value.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
-  return match ? match[1] : value;
+  const time = stopTime(value);
+  // The date input must display the same +08:00 wall time that the editor saves.
+  return Number.isFinite(time) ? new Date(time + 8 * 3600000).toISOString().slice(0, 16) : '';
 };
 
 const fromDateTimeLocalValue = (value: string) => {
@@ -144,7 +153,7 @@ const fromDateTimeLocalValue = (value: string) => {
 };
 
 const formatStopDateTime = (value: string) => {
-  const match = value.match(/^\d{4}-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  const match = toDateTimeLocalValue(value).match(/^\d{4}-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
   if (!match) return value;
   return `${match[1]}.${match[2]} ${match[3]}:${match[4]}`;
 };
@@ -639,12 +648,13 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const pendingList = useRef<AbortController | null>(null);
   const visibleTab = useRef<AdminTab | null>(null);
   const [bands, setBands] = useState<any[]>([]);
+  const savedEventActs = useRef(new Set<string>());
   const [venues, setVenues] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
   const [rehearsalRooms, setRehearsalRooms] = useState<any[]>([]);
   const [spots, setSpots] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(routeTab === 'events' && !!requestedEdit);
   const [activeTab, setActiveTab] = useState<AdminTab>(routeTab);
   const [isAdminNavOpen, setIsAdminNavOpen] = useState(false);
   const recordFormRef = useRef<HTMLElement>(null);
@@ -673,6 +683,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const [imageInputType, setImageInputType] = useState<'upload' | 'url'>('upload');
   const [contactType, setContactType] = useState<keyof typeof contactMethods | ''>('');
   const [contactValue, setContactValue] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
   const [passwordForm, setPasswordForm] = useState({ oldPassword: '', newPassword: '', confirmPassword: '' });
   const [searchQuery, setSearchQuery] = useState('');
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
@@ -682,6 +693,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const [assetFilter, setAssetFilter] = useState<'all' | 'unused'>('all');
   const [imageAssetPicker, setImageAssetPicker] = useState<null | { onSelect: (url: string) => void }>(null);
   const [confirmDeleteAssetUrl, setConfirmDeleteAssetUrl] = useState<string | null>(null);
+  const [lineupDay, setLineupDay] = useState(0);
   const [lineupBandQuery, setLineupBandQuery] = useState('');
   const [guestBandQueries, setGuestBandQueries] = useState<Record<number, string>>({});
   const [adminLanguage, setAdminLanguage] = useState<AdminLanguage>(() => (localStorage.getItem('adminLanguage') === 'en' ? 'en' : 'zh'));
@@ -891,10 +903,12 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (changingPassword || localStorage.getItem('adminToken') !== token) return;
     if (passwordForm.newPassword !== passwordForm.confirmPassword) {
-      showMessage('New passwords do not match', 'error');
+      showMessage(adminLanguage === 'zh' ? '两次输入的新密码不一致' : 'New passwords do not match', 'error');
       return;
     }
+    setChangingPassword(true);
     try {
       const res = await fetch('/api/admin/password', {
         method: 'POST',
@@ -908,14 +922,16 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         })
       });
       if (res.ok) {
-        showMessage('Password updated successfully', 'success');
+        showMessage(adminLanguage === 'zh' ? '密码已更新' : 'Password updated successfully', 'success');
         setPasswordForm({ oldPassword: '', newPassword: '', confirmPassword: '' });
       } else {
         const data = await res.json();
         showMessage(data.error || 'Failed to update password', 'error');
       }
     } catch (err) {
-      showMessage('Network error', 'error');
+      showMessage(adminLanguage === 'zh' ? '网络异常，请核对结果后重试' : 'Network error', 'error');
+    } finally {
+      setChangingPassword(false);
     }
   };
 
@@ -1100,6 +1116,13 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     try {
       const parsed = JSON.parse(eventJsonInput);
       const nextStops = normalizeStopsForForm(parsed.stops);
+      const lineup = Array.isArray(parsed.lineup) ? parsed.lineup.map((day: any) => ({
+        day: day.day || '全站阵容',
+        bandIds: eventBandIds(day.bandIds)
+      })) : [];
+      setLineupDay(0);
+      setLineupBandQuery('');
+      setGuestBandQueries({});
       setEventModeState(nextStops.length > 1 ? 'tour' : 'single');
       setFormData(prev => ({
         ...prev,
@@ -1114,11 +1137,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         organizer: parsed.organizer || '',
         label_account_id: parsed.label_account_id || '',
         status: parsed.status || 'on_sale',
-        is_active: !!parsed.is_active,
-        lineup: Array.isArray(parsed.lineup) ? parsed.lineup.map((day: any) => ({
-          day: day.day || '全站阵容',
-          bandIds: day.bandIds || []
-        })) : [],
+        is_active: isFeaturedEvent(parsed.is_active),
+        lineup,
         stops: nextStops.length ? nextStops : [createEmptyStop(0, 'single')],
         qr_codes: normalizeQrCodesForForm(parsed.qr_codes || parsed.qrCodes)
       }));
@@ -1220,15 +1240,18 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         payload.display_name = payload.display_name || payload.name_zh || payload.name;
         payload.account_type = payload.account_type === 'label' ? 'label' : 'artist';
       } else {
-        payload.contact_info = contactValue.trim() && contactType ? `${contactType}:${contactValue.trim()}` : '';
+        const existingContact = parseMapContact(formData.contact_info);
+        if (existingContact.method !== contactType || existingContact.value !== contactValue) {
+          payload.contact_info = contactValue.trim() && contactType ? `${contactType}:${contactValue.trim()}` : '';
+        }
         payload.label_account_id = isLabelEditor && currentUser?.accountId ? currentUser.accountId : payload.label_account_id || null;
       }
       if (activeTab === 'venues') {
-        payload.capacity = parseInt(payload.capacity as string) || 0 as any;
+        payload.capacity = payload.capacity === '' ? null : Number(payload.capacity);
       }
       if (activeTab === 'events') {
         const selectedLabel = accounts.find(account => String(account.id) === String(payload.label_account_id) && account.account_type === 'label');
-        payload.organizer = selectedLabel ? selectedLabel.display_name : '';
+        payload.organizer = selectedLabel?.display_name ?? payload.organizer;
         payload.stops = payload.stops.length ? payload.stops : [createEmptyStop(0, 'single')];
         const missingVenueStop = payload.stops.find((stop: EventStopForm) => !stop.venue_id || !venues.some(venue => venue.venue_id === stop.venue_id));
         if (missingVenueStop) {
@@ -1236,10 +1259,12 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           return;
         }
 
+        // A label may retain existing guest acts from other labels. New choices stay scoped.
+        const availableActs = new Set(bands.map(band => String(band.band_id)));
         const unknownBandId = payload.lineup
           .flatMap((day: { bandIds: string[] }) => day.bandIds || [])
           .concat(payload.stops.flatMap((stop: EventStopForm) => stop.guestBandIds || []))
-          .find((bandId: string) => !bands.some(band => band.band_id === bandId));
+          .find((bandId: string) => !availableActs.has(bandId) && !(isLabelEditor && savedEventActs.current.has(bandId)));
         if (unknownBandId) {
           showMessage(`Unknown band ID: ${unknownBandId}`);
           return;
@@ -1344,14 +1369,17 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     setContactType(contact.method);
     setContactValue(contact.value);
 
-    let parsedLineup = [];
+    setLineupDay(0);
+    setLineupBandQuery('');
+    setGuestBandQueries({});
+    let parsedLineup: { day: string; bandIds: string[] }[] = [];
     if (item.lineup) {
       try {
         parsedLineup = typeof item.lineup === 'string' ? JSON.parse(item.lineup) : item.lineup;
         // If it's already populated with band objects, map it back to just IDs for the form
         parsedLineup = parsedLineup.map((dayObj: any) => ({
           day: dayObj.day,
-          bandIds: dayObj.bandIds || []
+          bandIds: eventBandIds(dayObj.bandIds)
         }));
       } catch (e) {
         parsedLineup = [];
@@ -1361,6 +1389,10 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     const parsedStops = normalizeStopsForForm(item.stops);
     const parsedQrCodes = normalizeQrCodesForForm(item.qr_codes);
     if (activeTab === 'events') {
+      savedEventActs.current = new Set([
+        ...parsedLineup.flatMap(day => day.bandIds),
+        ...parsedStops.flatMap(stop => stop.guestBandIds)
+      ]);
       setEventModeState(parsedStops.length > 1 ? 'tour' : 'single');
     }
 
@@ -1401,7 +1433,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       location: item.location || '',
       organizer: item.organizer || '',
       status: activeTab === 'accounts' ? item.status || 'active' : item.status || 'on_sale',
-      is_active: !!item.is_active,
+      is_active: isFeaturedEvent(item.is_active),
       lineup: parsedLineup,
       stops: parsedStops.length ? parsedStops : [createEmptyStop(0, 'single')],
       qr_codes: parsedQrCodes,
@@ -1428,6 +1460,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     setImageInputType('upload');
     setConfirmDeleteId(null);
     setMessage(null);
+    savedEventActs.current.clear();
+    setLineupDay(0);
     setLineupBandQuery('');
     setGuestBandQueries({});
     setEventModeState('single');
@@ -1450,7 +1484,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     if (!accountEditorOpen && dialog.open) dialog.close();
   }, [activeTab, accountEditorOpen]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     setIsAdminNavOpen(false);
     setAccountEditorOpen(false);
     autoEditKeyRef.current = '';
@@ -1461,7 +1495,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     }
   }, [routeTab, requestedEdit]);
 
-  useEffect(() => {
+  // Populate deep-linked shows before painting, so an empty new record never flashes first.
+  React.useLayoutEffect(() => {
     if (!canAccess || activeTab !== routeTab || activeTab !== 'events' || !requestedEdit || events.length === 0) return;
 
     const target = events.find(event => event.slug === requestedEdit || String(event.id) === requestedEdit);
@@ -1526,7 +1561,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const visibleLabelOptions = isLabelEditor && currentUser?.accountId
     ? labelOptions.filter(account => Number(account.id) === Number(currentUser.accountId))
     : labelOptions;
-  const mainLineupBandIds = Array.from(new Set(formData.lineup.flatMap(day => day.bandIds || [])));
+  const mainLineupBandIds = formData.lineup[lineupDay]?.bandIds ?? [];
   const filteredLineupBands = activeTab !== 'events' ? [] : bands.filter(band => {
     if (mainLineupBandIds.includes(band.band_id)) return false;
     const query = lineupBandQuery.trim().toLowerCase();
@@ -1538,7 +1573,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const setMainLineupBandIds = (bandIds: string[]) => {
     setFormData({
       ...formData,
-      lineup: bandIds.length ? [{ day: '主要阵容', bandIds }] : []
+      lineup: formData.lineup.length > 0
+        ? formData.lineup.map((day, i) => i === lineupDay ? { ...day, bandIds } : day)
+        : [{ day: '主要阵容', bandIds }]
     });
   };
   const getLabelName = (labelAccountId: any) => {
@@ -1610,9 +1647,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   return (
     <div className="min-h-[100dvh] bg-[#0a0502] text-white px-5 pb-5 pt-[calc(4.4rem+env(safe-area-inset-top))] sm:px-6 md:px-10 md:pb-8 md:pt-24 lg:px-12 xl:px-14 font-sans">
       <div className="mx-auto max-w-[1440px]">
-        <div className="flex justify-between items-center mb-8">
+        <div className="flex flex-wrap justify-between items-center gap-3 mb-8">
           <h1 className="text-3xl font-serif">{consoleTitle}</h1>
-          <div className="flex items-center gap-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
             {message && !isRecordTab && !accountEditorOpen && (
               <div className={`px-4 py-2 rounded-lg text-sm font-medium ${message.type === 'success' ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'}`}>
                 {message.text}
@@ -1688,34 +1725,39 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               <KeyRound size={20} className="text-[#ff4e00]" />
               {t('changePassword')}
             </h2>
-            <form onSubmit={handleChangePassword} className="space-y-4">
-              <input
-                type="password"
-                required
-                placeholder={t('currentPassword')}
-                value={passwordForm.oldPassword}
-                onChange={e => setPasswordForm({...passwordForm, oldPassword: e.target.value})}
-                className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
-              />
-              <input
-                type="password"
-                required
-                placeholder={t('newPassword')}
-                value={passwordForm.newPassword}
-                onChange={e => setPasswordForm({...passwordForm, newPassword: e.target.value})}
-                className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
-              />
-              <input
-                type="password"
-                required
-                placeholder={t('confirmNewPassword')}
-                value={passwordForm.confirmPassword}
-                onChange={e => setPasswordForm({...passwordForm, confirmPassword: e.target.value})}
-                className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
-              />
-              <button type="submit" className="w-full bg-[#ff4e00] text-white rounded py-2 text-sm font-medium hover:bg-[#ff4e00]/90">
-                {t('updatePassword')}
-              </button>
+            <form onSubmit={handleChangePassword} aria-busy={changingPassword}>
+              <fieldset disabled={changingPassword} className="space-y-4">
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  placeholder={t('currentPassword')}
+                  value={passwordForm.oldPassword}
+                  onChange={e => setPasswordForm({...passwordForm, oldPassword: e.target.value})}
+                  className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
+                />
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  placeholder={t('newPassword')}
+                  value={passwordForm.newPassword}
+                  onChange={e => setPasswordForm({...passwordForm, newPassword: e.target.value})}
+                  className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
+                />
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  placeholder={t('confirmNewPassword')}
+                  value={passwordForm.confirmPassword}
+                  onChange={e => setPasswordForm({...passwordForm, confirmPassword: e.target.value})}
+                  className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
+                />
+                <button type="submit" className="w-full bg-[#ff4e00] text-white rounded py-2 text-sm font-medium hover:bg-[#ff4e00]/90">
+                  {changingPassword ? t('savingRecord') : t('updatePassword')}
+                </button>
+              </fieldset>
             </form>
           </div>
         ) : activeTab === 'assets' ? (
@@ -1876,40 +1918,41 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                 </h2>
                 <label className="relative min-w-44 flex-1 sm:max-w-64">
                   <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/45" aria-hidden="true" />
-                  <input aria-label={t('searchAccounts')} placeholder={t('searchAccounts')} value={searchQuery} onChange={event => setSearchQuery(event.target.value)} className={`${inputClass} pl-9`} />
+                  <input aria-label={t('searchAccounts')} placeholder={adminLanguage === 'zh' ? '搜索账号或联系方式' : t('searchAccounts')} value={searchQuery} onChange={event => setSearchQuery(event.target.value)} className={`${inputClass} pl-9`} />
                 </label>
                 <button type="button" onClick={() => { resetForm(); setAccountEditorOpen(true); }} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#ff4e00] px-3 text-sm font-semibold text-white hover:bg-[#ff681f]">
                   <Plus size={16} aria-hidden="true" />{newRecordLabel}
                 </button>
               </div>
               <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={recordListLabel}>
-                <table className="w-full min-w-[40rem] border-collapse text-left text-sm">
-                  <thead className="bg-black/20 text-xs text-white/65">
+                <table className="block w-full border-collapse text-left text-sm @[48rem]:table">
+                  <thead className="sr-only bg-black/20 text-xs text-white/65 @[48rem]:not-sr-only">
                     <tr>
                       {[t('account'), t('accountType'), t('status'), t('linkedEntityId'), t('contactInfo'), t('actions')].map(column => (
                         <th key={column} scope="col" className="whitespace-nowrap px-3 py-3 font-semibold first:pl-4">{column}</th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/[0.08]">
+                  <tbody className="block divide-y divide-white/[0.08] @[48rem]:table-row-group">
                     {loading || !filteredList.length ? (
                       <tr><td colSpan={6} className="px-4 py-10 text-center text-white/55">{loading ? t('loading') : t('noRecords')}</td></tr>
                     ) : filteredList.map(account => (
-                      <tr key={account.id} className="align-middle hover:bg-white/[0.035]">
-                        <th scope="row" className="px-3 py-3 pl-4 font-medium">
-                          <span className="block max-w-48 break-words">{account.display_name}</span>
-                          <span className="mt-0.5 block font-mono text-xs text-white/50">@{account.username}</span>
+                      <tr key={account.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-4 align-middle hover:bg-white/[0.035] @[48rem]:table-row @[48rem]:p-0">
+                        <th scope="row" className="col-span-2 min-w-0 font-medium @[48rem]:px-3 @[48rem]:py-3 @[48rem]:pl-4">
+                          <span className="block wrap-anywhere @[48rem]:max-w-48">{account.display_name}</span>
+                          <span className="mt-0.5 block wrap-anywhere font-mono text-xs text-white/50">@{account.username}</span>
                         </th>
-                        <td className="whitespace-nowrap px-3 py-3">{t(account.account_type === 'label' ? 'labelAccount' : 'artistAccount')}</td>
-                        <td className="whitespace-nowrap px-3 py-3">
+                        <td className="whitespace-nowrap @[48rem]:px-3 @[48rem]:py-3">{t(account.account_type === 'label' ? 'labelAccount' : 'artistAccount')}</td>
+                        <td className="whitespace-nowrap @[48rem]:px-3 @[48rem]:py-3">
                           <span className={`rounded-md px-2 py-1 text-xs ${accountStateStyle[account.status] ?? 'bg-white/10 text-white/70'}`}>{t(account.status) || '—'}</span>
                         </td>
-                        <td className="max-w-40 break-words px-3 py-3 text-white/70">{account.linked_entity_id || '—'}</td>
-                        <td className="max-w-48 break-words px-3 py-3 text-white/70">
-                          {account.contact_name && <span className="block">{account.contact_name}</span>}
+                        <td className="col-span-2 wrap-anywhere text-white/70 @[48rem]:max-w-40 @[48rem]:px-3 @[48rem]:py-3"><span className="mr-2 text-xs text-white/50 @[48rem]:hidden">{t('linkedEntityId')}</span>{account.linked_entity_id || '—'}</td>
+                        <td className="col-span-2 wrap-anywhere text-white/70 @[48rem]:max-w-48 @[48rem]:px-3 @[48rem]:py-3">
+                          <span className="mr-2 text-xs text-white/50 @[48rem]:hidden">{t('contactInfo')}</span>
+                          {account.contact_name && <span className="mr-2 @[48rem]:block">{account.contact_name}</span>}
                           <span>{account.contact_info || (!account.contact_name && '—')}</span>
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="col-span-2 mt-2 @[48rem]:px-3 @[48rem]:py-3">
                           {confirmDeleteId === account.id ? (
                             <div className="flex items-center gap-2 whitespace-nowrap text-xs">
                               <button type="button" onClick={() => void handleDelete(account.id)} className="rounded-md bg-red-400/10 px-2 py-1.5 text-red-200 hover:bg-red-400/20">{t('confirmDeleteRecord')}</button>
@@ -1981,7 +2024,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                               }}>
                               <span className="block wrap-anywhere text-sm font-semibold">{title}</span>
                               <span className="mt-0.5 block wrap-anywhere text-xs text-white/55">{details.filter(Boolean).join(' · ')}</span>
-                              {item.is_active && <span className="mt-0.5 block text-xs text-orange-300">{t('featuredRecord')}</span>}
+                              {isFeaturedEvent(item.is_active) && <span className="mt-0.5 block text-xs text-orange-300">{t('featuredRecord')}</span>}
                             </button>
                             <button type="button" disabled={savingForm || uploadingImage} aria-label={`${t('delete')} ${title}`} onClick={() => setConfirmDeleteId(item.id)}
                               className="grid size-8 shrink-0 place-items-center rounded-md text-white/45 hover:bg-red-400/10 hover:text-red-300 disabled:opacity-35">
@@ -2000,6 +2043,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               if (element instanceof HTMLDialogElement) accountDialogRef.current = element;
               else recordFormRef.current = element;
             }}
+            hidden={activeTab === 'events' && !!requestedEdit && loading && !events.length}
             aria-labelledby="admin-record-editor-title"
             onCancel={event => {
               event.preventDefault();
@@ -2013,7 +2057,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
             <div className={`flex flex-wrap items-center justify-between gap-2 border-white/10 bg-[#181513] px-4 py-3 sm:px-5 ${isAccountTab ? 'sticky top-0 z-10 border-b' : 'rounded-xl border'}`}>
               <h2 id="admin-record-editor-title" className="flex min-w-0 items-center gap-2 text-xl font-medium">
                 {isEditing ? <Edit2 size={20} className="shrink-0 text-[#ff4e00]" /> : <Plus size={20} className="shrink-0 text-[#ff4e00]" />}
-                <span className="break-words">{editorTitle}</span>
+                <span className="min-w-0 wrap-anywhere">{editorTitle}</span>
               </h2>
               {isAccountTab && <button type="button" aria-label={t('cancel')} disabled={savingForm || uploadingImage} onClick={() => setAccountEditorOpen(false)} className="rounded-md p-2 text-white/60 hover:bg-white/10 hover:text-white"><X size={18} /></button>}
               {!isEditing && activeTab !== 'accounts' && (
@@ -2355,22 +2399,22 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                 <>
                   <Field label={t('address')}><input required placeholder={t('address')} value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} className={inputClass} /></Field>
                   <div className="grid grid-cols-1 @[32rem]/editor:grid-cols-2 gap-4">
-                    <Field label={t('capacity')}><input required type="number" placeholder="e.g. 500" value={formData.capacity} onChange={e => setFormData({...formData, capacity: e.target.value})} className={inputClass} /></Field>
+                    <Field label={t('capacity')}><input type="number" min="1" step="1" placeholder={adminLanguage === "zh" ? "选填，如 500" : "Optional, e.g. 500"} value={formData.capacity} onChange={e => setFormData({...formData, capacity: e.target.value})} className={inputClass} /></Field>
                     <Field label={t('ticketUrl')}><input placeholder="e.g. ShowStart" value={formData.ticket_url} onChange={e => setFormData({...formData, ticket_url: e.target.value})} className={inputClass} /></Field>
                   </div>
                 </>
               ) : activeTab === 'rehearsal_rooms' ? (
                 <>
                   <Field label={t('address')}><input required placeholder={t('address')} value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} className={inputClass} /></Field>
-                  <Field label={t('equipment')}><textarea required placeholder="e.g. Marshall JCM900..." value={formData.equipment} onChange={e => setFormData({...formData, equipment: e.target.value})} className={`${inputClass} min-h-28 resize-y`} /></Field>
-                  <Field label={t('priceInfo')}><input required placeholder="e.g. 80元/小时" value={formData.price_info} onChange={e => setFormData({...formData, price_info: e.target.value})} className={inputClass} /></Field>
+                  <Field label={t('equipment')}><textarea placeholder="e.g. Marshall JCM900..." value={formData.equipment} onChange={e => setFormData({...formData, equipment: e.target.value})} className={`${inputClass} min-h-28 resize-y`} /></Field>
+                  <Field label={t('priceInfo')}><input placeholder="e.g. 80元/小时" value={formData.price_info} onChange={e => setFormData({...formData, price_info: e.target.value})} className={inputClass} /></Field>
                 </>
               ) : activeTab === 'spots' ? (
                 <>
                   <Field label={t('type')}><input required placeholder="e.g. 唱片店, 摇滚酒吧" value={formData.type} onChange={e => setFormData({...formData, type: e.target.value})} className={inputClass} /></Field>
                   <Field label={t('address')}><input required placeholder={t('address')} value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} className={inputClass} /></Field>
                   <div className="grid grid-cols-1 @[32rem]/editor:grid-cols-2 gap-4">
-                    <Field label={t('businessHours')}><input required placeholder={t('businessHours')} value={formData.business_hours} onChange={e => setFormData({...formData, business_hours: e.target.value})} className={inputClass} /></Field>
+                    <Field label={t('businessHours')}><input placeholder={t('businessHours')} value={formData.business_hours} onChange={e => setFormData({...formData, business_hours: e.target.value})} className={inputClass} /></Field>
                     <Field label={t('socialUrl')}><input placeholder="e.g. Xiaohongshu" value={formData.social_url} onChange={e => setFormData({...formData, social_url: e.target.value})} className={inputClass} /></Field>
                   </div>
                 </>
@@ -2394,11 +2438,23 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                   </div>
 
                   <div className="space-y-3 border border-white/5 p-3 rounded-lg bg-black/40">
+                    {formData.lineup.length > 1 && (
+                      <Field label={adminLanguage === 'zh' ? '编辑哪一天的阵容' : 'Lineup day'}>
+                        <select value={lineupDay} className={compactInputClass} onChange={event => {
+                          setLineupDay(Number(event.target.value));
+                          setLineupBandQuery('');
+                        }}>
+                          {formData.lineup.map((day, index) => (
+                            <option key={index} value={index}>{day.day || String(index + 1)}</option>
+                          ))}
+                        </select>
+                      </Field>
+                    )}
                     <div className="flex flex-wrap gap-2">
                       {mainLineupBandIds.length > 0 ? mainLineupBandIds.map((bandId, bandIndex) => {
                         const band = bands.find(b => b.band_id === bandId);
                         return (
-                          <div key={bandId} className="flex items-center gap-1 bg-white/10 text-xs px-2 py-1 rounded-full text-gray-300">
+                          <div key={bandIndex} className="flex min-w-0 max-w-full wrap-anywhere items-center gap-1 bg-white/10 text-xs px-2 py-1 rounded-full text-gray-300">
                             {band ? band.name_zh || band.name : bandId}
                             <button
                               type="button"
@@ -2525,7 +2581,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           {stop.guestBandIds.map((bandId, bandIndex) => {
                             const band = bands.find(b => b.band_id === bandId);
                             return (
-                              <div key={bandId} className="flex items-center gap-1 bg-white/10 text-xs px-2 py-1 rounded-full text-gray-300">
+                              <div key={bandIndex} className="flex min-w-0 max-w-full wrap-anywhere items-center gap-1 bg-white/10 text-xs px-2 py-1 rounded-full text-gray-300">
                                 {band ? band.name_zh || band.name : bandId}
                                 <button type="button" onClick={() => {
                                   const nextStops = [...formData.stops];
