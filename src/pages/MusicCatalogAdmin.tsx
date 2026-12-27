@@ -21,8 +21,8 @@ function auth(token: string, body?: unknown, method = "GET"): RequestInit {
     ...(body ? { body: JSON.stringify(body) } : {}) };
 }
 
-function CatalogEditor({ selection, loaded, bands, token, onSave }: {
-  selection: Selection; loaded: EditorData; bands: BandHub[]; token: string; onSave: (selection: Selection) => void;
+function CatalogEditor({ selection, loaded, bands, token, onSave, onBusy }: {
+  selection: Selection; loaded: EditorData; bands: BandHub[]; token: string; onSave: (selection: Selection) => void; onBusy: (busy: boolean) => void;
 }) {
   const [draft, setDraft] = useState(loaded.draft);
   const [links, setLinks] = useState(loaded.links);
@@ -36,26 +36,28 @@ function CatalogEditor({ selection, loaded, bands, token, onSave }: {
     if (!file) return;
     setError("");
     setUploading(true);
+    onBusy(true);
     try {
       const form = new FormData();
       form.append("image", await compressImageForUpload(file));
       const data = await catalogRequest<{ url: string }>("/api/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form });
       update({ cover_url: data.url });
     } catch (err) { setError((err as Error).message); }
-    finally { setUploading(false); }
+    finally { setUploading(false); onBusy(false); }
   }
 
   async function save(event: FormEvent) {
     event.preventDefault();
     if (saving || uploading) return;
     setSaving(true);
+    onBusy(true);
     setError("");
     try {
       const path = selection.id == null ? `${root}/releases` : `${root}/releases/${selection.id}`;
       const data = await catalogRequest<{ id: number }>(path, auth(token, { ...draft, links }, selection.id == null ? "POST" : "PUT"));
       onSave({ id: data.id });
     } catch (err) { setError((err as Error).message); }
-    finally { setSaving(false); }
+    finally { setSaving(false); onBusy(false); }
   }
 
   return <form onSubmit={save} className="min-w-0 rounded-xl border border-white/10 bg-[#191512] p-4 sm:p-6">
@@ -94,6 +96,7 @@ function CatalogEditor({ selection, loaded, bands, token, onSave }: {
 
 export default function MusicCatalogAdmin() {
   const token = localStorage.getItem("adminToken") || "";
+  const [busy, setBusy] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [selection, setSelection] = useState<Selection>({ id: null });
   const [editor, setEditor] = useState<{ key: string; data: EditorData } | null>(null);
@@ -136,16 +139,17 @@ export default function MusicCatalogAdmin() {
       <section className="overflow-hidden rounded-xl border border-white/10 bg-[#191512]">
         <div className="p-3">
           <input aria-label="搜索目录" className={control} value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索作品" />
-          <button type="button" className={`${primary} mt-3`} onClick={() => choose({ id: null })}>新增作品</button>
+          <button type="button" className={`${primary} mt-3`} disabled={busy || selection.id === null} onClick={() => choose({ id: null })}>新增作品</button>
         </div>
         <ul className="max-h-[55vh] divide-y divide-white/10 overflow-y-auto">
           {catalog.releases.filter(release => release.title.toLowerCase().includes(search)).map(release => (
-            <li key={release.id}><button type="button" aria-pressed={selection.id === release.id} className="flex w-full justify-between gap-2 px-4 py-3 text-left text-sm hover:bg-white/5 aria-pressed:bg-orange-500/10"
-              onClick={() => choose({ id: release.id })}><span className="min-w-0 break-words">{release.title}</span><span className="shrink-0 text-xs text-white/55">{states[release.status]}</span></button></li>
+            <li key={release.id}><button type="button" disabled={busy} aria-pressed={selection.id === release.id} className="flex w-full justify-between gap-2 px-4 py-3 text-left text-sm hover:bg-white/5 aria-pressed:bg-orange-500/10"
+              onClick={() => choose({ id: release.id })}><span className="min-w-0 wrap-anywhere">{release.title}</span><span className="shrink-0 text-xs text-white/55">{states[release.status]}</span></button></li>
           ))}
         </ul>
       </section>
       {data && <CatalogEditor key={editorKey} selection={selection} loaded={data} bands={catalog.bands} token={token}
+        onBusy={setBusy}
         onSave={saved => { choose(saved); setNotice("已保存。"); setRevision(value => value + 1); }} />}
     </div>}
   </section>;

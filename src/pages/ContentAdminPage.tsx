@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useSession } from "../hooks/useSession";
+import { useRef, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Archive, ChevronRight, Copy, Eye, FilePlus2, MoreHorizontal, Pencil, Search, Trash2 } from "lucide-react";
 import { ContentType, Post, composerContentTypes, contentTypeMeta, formatPostDate, postStatus, statusMeta, tokenHeaders } from "../lib/content";
@@ -19,6 +20,7 @@ const typeFilters: { value: "all" | ContentType; label: string }[] = [
 ];
 
 export default function ContentAdminPage() {
+  const { adminToken } = useSession();
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -28,21 +30,27 @@ export default function ContentAdminPage() {
   const [isCreateMenuOpen, setIsCreateMenuOpen] = useState(false);
   const [openActionID, setOpenActionID] = useState<number | null>(null);
 
+  const pending = useRef<AbortController | null>(null);
   const load = async () => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    setError("");
     setLoading(true);
     try {
-      const response = await fetch("/api/admin/posts", { headers: tokenHeaders() });
+      const response = await fetch("/api/admin/posts", { signal, headers: tokenHeaders(adminToken) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "没有内容管理权限，请使用管理员账号登录。");
-      setPosts(data.posts || []);
+      if (!signal.aborted) setPosts(data.posts || []);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "加载失败");
+      if (!signal.aborted) setError(loadError instanceof Error ? loadError.message : "加载失败");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); return () => pending.current?.abort(); }, []);
 
   const visiblePosts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -59,13 +67,13 @@ export default function ContentAdminPage() {
     setOpenActionID(null);
     try {
       const response = await fetch(`/api/admin/posts/${post.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", ...tokenHeaders() },
-        body: JSON.stringify({ ...post, status: "archived" })
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...tokenHeaders(adminToken) },
+        body: JSON.stringify({ status: "archived", expectedUpdatedAt: post.updatedAt })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "归档失败");
-      await load();
+      if (!pending.current?.signal.aborted) await load();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "归档失败");
     }
@@ -75,10 +83,14 @@ export default function ContentAdminPage() {
     setOpenActionID(null);
     if (!window.confirm(`删除“${post.title}”？此操作不可撤销。`)) return;
     try {
-      const response = await fetch(`/api/admin/posts/${post.id}`, { method: "DELETE", headers: tokenHeaders() });
+      const response = await fetch(`/api/admin/posts/${post.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", ...tokenHeaders(adminToken) },
+        body: JSON.stringify({ expectedUpdatedAt: post.updatedAt })
+      });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "删除失败");
-      await load();
+      if (!pending.current?.signal.aborted) await load();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "删除失败");
     }
@@ -144,12 +156,12 @@ export default function ContentAdminPage() {
                 <article key={post.id} className="group relative grid gap-4 border-b border-white/[0.075] px-0 py-4 transition-colors hover:bg-white/[0.025] @[40rem]:grid-cols-[68px_minmax(0,1fr)_120px_112px_92px_34px] @[40rem]:px-3 @[40rem]:py-4">
                   <Link to={`/admin/posts/${post.id}/edit`} className="absolute inset-0 z-0" aria-label={`编辑 ${post.title}`} />
                   <div className="relative z-[1] h-16 w-[86px] overflow-hidden border border-white/10 bg-white/[0.04] @[40rem]:w-[68px]">
-                    {post.coverImageURL ? <img src={post.coverImageURL} alt="" className="h-full w-full object-cover" /> : <div className="grid h-full place-items-center text-[10px] font-mono text-white/24">NO IMG</div>}
+                    {post.coverImageURL ? <img loading="lazy" decoding="async" src={post.coverImageURL} alt="" className="h-full w-full object-cover" /> : <div className="grid h-full place-items-center text-[10px] font-mono text-white/24">NO IMG</div>}
                   </div>
                   <div className="relative z-[1] min-w-0 self-center pr-8 @[40rem]:pr-0">
                     <div className="flex items-center gap-2 @[40rem]:hidden"><span className={`border px-1.5 py-0.5 text-[10px] ${status.className}`}>{status.label}</span><span className="text-[11px] text-white/35">{contentTypeMeta[post.contentType].label}</span></div>
-                    <h2 className="mt-1 truncate text-[15px] font-medium text-white group-hover:text-[#ffb18a] @[40rem]:mt-0">{post.title}</h2>
-                    <p className="mt-1 truncate text-sm text-white/38">{post.summary || "尚未填写摘要"}</p>
+                    <h2 className="mt-1 wrap-anywhere text-[15px] font-medium text-white group-hover:text-[#ffb18a] @[40rem]:mt-0">{post.title}</h2>
+                    <p className="mt-1 wrap-anywhere text-sm text-white/38">{post.summary || "尚未填写摘要"}</p>
                     <div className="mt-2 flex flex-wrap gap-x-2 gap-y-1 text-[11px] text-white/30 @[40rem]:hidden"><span>{formatPostDate(post.publishedAt, true)}</span>{post.city && <span>{post.city}</span>}{post.tags.slice(0, 2).map(tag => <span key={tag}>#{tag}</span>)}</div>
                   </div>
                   <div className="relative z-[1] hidden self-center @[40rem]:block"><span className={`inline-flex border px-2 py-1 text-[11px] ${status.className}`}>{status.label}</span></div>

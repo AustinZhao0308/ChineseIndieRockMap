@@ -1,21 +1,18 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { copyText } from '../lib/copyText';
+import { useState, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { MapPin, MessageCircle, Bug, Github, X, CheckCircle2, Copy, HelpCircle } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 
-interface FeedbackMenuProps {
-  isPanelOpen?: boolean;
-  hasBanner?: boolean;
-  showSubmissionLink?: boolean;
-}
-
-export default function FeedbackMenu({ isPanelOpen = false, hasBanner = false, showSubmissionLink = true }: FeedbackMenuProps) {
+export default function FeedbackMenu({ showSubmissionLink = true }: { showSubmissionLink?: boolean }) {
+  const reduceMotion = useReducedMotion();
   const [isOpen, setIsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   // Close menu when clicking outside
   useEffect(() => {
+    if (!isOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         setIsOpen(false);
@@ -23,52 +20,26 @@ export default function FeedbackMenu({ isPanelOpen = false, hasBanner = false, s
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  }, [isOpen]);
 
-  const handleCopyWechat = async () => {
-    try {
-      await navigator.clipboard.writeText('catbeer_music');
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      // Fallback for non-secure contexts
-      const textArea = document.createElement("textarea");
-      textArea.value = 'catbeer_music';
-      textArea.style.position = "fixed";
-      textArea.style.left = "-9999px";
-      document.body.appendChild(textArea);
-      textArea.focus();
-      textArea.select();
-      try {
-        document.execCommand('copy');
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-      } catch (e) {
-        console.error('Copy failed', e);
-      }
-      textArea.remove();
-    }
-  };
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  const handleCopyWechat = async () => setCopied(await copyText("catbeer_music"));
 
   return (
-    <div 
-      className={`absolute right-4 md:right-8 z-30 transition-all duration-500 ease-in-out
-        ${hasBanner ? 'bottom-[calc(6rem+env(safe-area-inset-bottom))] md:bottom-8' : 'bottom-[calc(1.5rem+env(safe-area-inset-bottom))] md:bottom-8'}
-        ${isPanelOpen 
-          ? 'opacity-0 pointer-events-none md:opacity-100 md:pointer-events-auto' 
-          : ''
-        }
-      `} 
-      ref={menuRef}
-    >
+    <div className="pointer-events-auto relative shrink-0" ref={menuRef}>
       <AnimatePresence>
         {isOpen && (
           <motion.div
             initial={{ opacity: 0, y: 10, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.95 }}
-            transition={{ duration: 0.2 }}
-            className="absolute bottom-14 md:bottom-16 right-0 mb-2 w-64 md:w-72 bg-[#151619] border border-white/10 rounded-2xl shadow-2xl overflow-hidden"
+            transition={{ duration: reduceMotion ? 0 : 0.16 }}
+            className={`absolute ${showSubmissionLink ? "max-md:top-12 md:bottom-16" : "bottom-14"} right-0 w-64 md:w-72 max-h-[52dvh] overflow-y-auto overscroll-contain bg-[#151619] border border-white/10 rounded-2xl shadow-2xl`}
           >
             <div className="p-2 space-y-1">
               {showSubmissionLink && [
@@ -144,7 +115,7 @@ export default function FeedbackMenu({ isPanelOpen = false, hasBanner = false, s
         aria-label={showSubmissionLink ? "地图反馈与提交" : "地图反馈"}
         aria-expanded={isOpen}
         onClick={() => setIsOpen(open => !open)}
-        className={`w-10 h-10 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all
+        className={`w-10 h-10 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-colors
           ${isOpen 
             ? 'bg-[#ff4e00] text-white shadow-[0_0_15px_rgba(255,78,0,0.3)]' 
             : 'bg-[#151619]/90 backdrop-blur-xl border border-white/10 text-gray-400 hover:text-white hover:border-white/30 shadow-[0_10px_40px_rgba(0,0,0,0.5)]'

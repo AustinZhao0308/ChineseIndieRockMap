@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useResource } from "../hooks/useResource";
+import { useDeferredValue, useMemo, useState } from "react";
 import { Disc3, Search } from "lucide-react";
 
 type AlbumPlayer = {
@@ -13,31 +14,14 @@ type AlbumPlayer = {
 };
 
 export default function AlbumPlayersPage() {
-  const [players, setPlayers] = useState<AlbumPlayer[]>([]);
+  const { value: players, loading, error, retry } = useResource<AlbumPlayer[]>("/api/album_players");
   const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    fetch("/api/album_players")
-      .then(res => {
-        if (!res.ok) throw new Error(`Album players API failed: ${res.status}`);
-        return res.json();
-      })
-      .then(data => setPlayers(data))
-      .catch(err => setError(err instanceof Error ? err.message : "Failed to load album players"))
-      .finally(() => setLoading(false));
-  }, []);
-
-  const filteredPlayers = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return players;
-    return players.filter(player => [player.title, player.artist, player.style_label, player.description]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase()
-      .includes(needle));
-  }, [players, query]);
+  const needle = useDeferredValue(query.trim().toLowerCase());
+  const index = useMemo(() => players?.map(player => ({
+    player,
+    text: [player.title, player.artist, player.style_label, player.description].filter(Boolean).join(" ").toLowerCase()
+  })) ?? [], [players]);
+  const filteredPlayers = useMemo(() => index.filter(item => item.text.includes(needle)).map(item => item.player), [index, needle]);
 
   return (
     <div className="min-h-[100dvh] bg-[#0a0502] px-5 pb-16 pt-[calc(4.25rem+env(safe-area-inset-top))] text-white sm:px-6 md:px-10 md:pt-20 lg:px-12 xl:px-14">
@@ -64,27 +48,27 @@ export default function AlbumPlayersPage() {
 
       <main className="mx-auto max-w-[1500px] pt-8">
         {loading ? (
-          <div className="py-20 text-center font-mono text-sm text-[#ffb18a]">Loading players...</div>
+          <div className="py-20 text-center font-mono text-sm text-[#ffb18a]">正在加载专辑…</div>
         ) : error ? (
-          <div className="border border-red-400/25 bg-red-400/5 px-5 py-12 text-center text-sm text-red-200">播放器列表加载失败：{error}</div>
+          <div className="border border-red-400/25 bg-red-400/5 px-5 py-12 text-center text-sm text-red-200">{error} <button type="button" onClick={retry} className="underline">重试</button></div>
         ) : filteredPlayers.length === 0 ? (
           <div className="border border-white/10 bg-white/[0.03] px-5 py-16 text-center text-sm text-white/50">还没有符合条件的播放器。</div>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,220px))] gap-4">
-            {filteredPlayers.map(player => (
+          <div className="grid grid-cols-2 wrap-anywhere sm:grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4">
+            {filteredPlayers.map((player, index) => (
               <article key={player.id} className="group overflow-hidden border border-white/10 bg-[#100c09] transition-colors hover:border-[#ff4e00]/60">
                 <a href={player.site_url} className="block">
                   <div className="relative aspect-square overflow-hidden bg-[#b2c6a2]">
                     {player.cover_image_url ? (
-                      <img src={player.cover_image_url} alt={`${player.title} cover`} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" referrerPolicy="no-referrer" />
+                      <img loading={index < 6 ? "eager" : "lazy"} decoding="async" src={player.cover_image_url} alt={`${player.title} cover`} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" referrerPolicy="no-referrer" />
                     ) : (
                       <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(20,37,20,0.14)_1px,transparent_1px),linear-gradient(0deg,rgba(20,37,20,0.14)_1px,transparent_1px)] bg-[size:12px_12px]" />
                     )}
                   </div>
                 </a>
                 <div className="p-3.5">
-                  <h2 className="truncate font-serif text-lg leading-tight"><a href={player.site_url} className="transition-colors hover:text-[#ffb18a]">{player.title}</a></h2>
-                  {player.artist && <p className="mt-1 truncate text-xs text-white/55">{player.artist}</p>}
+                  <h2 className="font-serif text-base leading-snug sm:text-lg"><a href={player.site_url} className="transition-colors hover:text-[#ffb18a]">{player.title}</a></h2>
+                  {player.artist && <p className="mt-1 text-xs text-white/55">{player.artist}</p>}
                 </div>
               </article>
             ))}

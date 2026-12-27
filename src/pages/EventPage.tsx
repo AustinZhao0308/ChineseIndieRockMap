@@ -1,10 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Copy, ExternalLink, MapPin, PenLine, QrCode, Ticket, Users } from "lucide-react";
 import BandModal from "../components/BandModal";
 import VenueModal from "../components/VenueModal";
 import { Band, Venue } from "../data";
-import tingkaozaiPoster from "../pic/停靠在.JPG";
+import { resolvePosterUrl } from "../lib/poster";
+import { statusLabel, eventTimeZone, stopTime } from "../lib/eventArchive";
+import { copyText } from "../lib/copyText";
+import { useResource } from "../hooks/useResource";
+import { useSession } from "../hooks/useSession";
 
 type EventTicket = {
   label: string;
@@ -72,48 +76,18 @@ const fallbackColors = {
   c: "251, 204, 126"
 };
 
-const resolvePosterUrl = (url?: string) => {
-  if (!url) return tingkaozaiPoster;
-  if (url.includes("停靠在.JPG")) return tingkaozaiPoster;
-  return url;
-};
-
-const getStoredUser = () => {
-  if (typeof window === "undefined") return null;
-  const token = localStorage.getItem("adminToken");
-  if (!token) return null;
-  try {
-    const payload = token.split(".")[1] || "";
-    const normalizedPayload = payload.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(payload.length / 4) * 4, "=");
-    return JSON.parse(atob(normalizedPayload));
-  } catch (err) {
-    return null;
-  }
-};
-
-const formatStopTime = (value?: string) => {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
+const stopTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: eventTimeZone,
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     hour12: false
-  }).format(date);
-};
-
-const statusLabel = (status?: string) => {
-  const labels: Record<string, string> = {
-    on_sale: "售票中",
-    upcoming: "即将开始",
-    sold_out: "已售罄",
-    ended: "已结束",
-    cancelled: "已取消",
-    postponed: "已延期"
-  };
-  return labels[status || ""] || "演出";
+});
+const formatStopTime = (value?: string) => {
+  if (!value) return "";
+  const time = stopTime(value);
+  return Number.isNaN(time) ? value : stopTimeFormatter.format(time);
 };
 
 const ticketLabel = (ticket: EventTicket) => {
@@ -121,7 +95,7 @@ const ticketLabel = (ticket: EventTicket) => {
   return ticket.label || "购票";
 };
 
-const stopKey = (stop: EventStop, index: number) => stop.id || stop.label || `stop-${index}`;
+const stopKey = (stop: EventStop, index: number) => `${index}-${stop.id || stop.label || "stop"}`;
 
 const hasStopRecap = (stop: EventStop) => {
   return !!stop.recap_photos?.some(photo => photo.image_url) || !!stop.recap_video?.url;
@@ -151,12 +125,24 @@ const getBilibiliEmbedUrl = (url?: string) => {
 
 export default function EventPage() {
   const { slug } = useParams();
+  const { appToken } = useSession();
+  const { value, error, loading, retry } = useResource<EventDetail>(`/api/featured_events/${encodeURIComponent(slug || "")}`, appToken);
+
+  if (loading) return <div className="route-loading" role="status">正在加载演出…</div>;
+  if (!value) return <div className="grid min-h-[100svh] place-content-center gap-4 text-center">
+    <p role="alert">{error}</p>
+    <button type="button" onClick={retry} className="underline">重试</button>
+    <Link to="/events">返回演出档案</Link>
+  </div>;
+  return <EventContent event={value} />;
+}
+
+function EventContent({ event }: { event: EventDetail }) {
   const navigate = useNavigate();
   const location = useLocation();
   const posterRef = useRef<HTMLImageElement | null>(null);
-  const [event, setEvent] = useState<EventDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { user: storedUser, adminToken } = useSession();
+  const [updates, setUpdates] = useState<Record<string, Partial<Band>>>({});
   const [colors, setColors] = useState(fallbackColors);
   const [selectedBand, setSelectedBand] = useState<Band | null>(null);
   const [selectedVenue, setSelectedVenue] = useState<Venue | null>(null);
@@ -164,8 +150,7 @@ export default function EventPage() {
   const [activeRecapKey, setActiveRecapKey] = useState("");
   const [recapPhotoIndexes, setRecapPhotoIndexes] = useState<Record<string, number>>({});
 
-  const storedUser = getStoredUser();
-  const canEdit = storedUser?.role === "admin" || (storedUser?.role === "label" && Number(storedUser.accountId) === Number(event?.label_account_id));
+  const canEdit = !!adminToken && (storedUser?.role === "admin" || (storedUser?.role === "label" && Number(storedUser.accountId) === Number(event?.label_account_id)));
   const posterUrl = resolvePosterUrl(event?.image_url);
   const stops = event?.stops?.length ? event.stops : [];
   const isTour = stops.length > 1;
@@ -178,7 +163,7 @@ export default function EventPage() {
     if (event?.status !== "ended") return [];
     return stops.filter(hasStopRecap);
   }, [event?.status, stops]);
-  const activeRecapStop = recapStops.find((stop, index) => stopKey(stop, index) === activeRecapKey) || recapStops[0];
+  const activeRecapStop = recapStops.find(stop => stopKey(stop, stops.indexOf(stop)) === activeRecapKey) || recapStops[0];
   const activeRecapStopKey = activeRecapStop ? stopKey(activeRecapStop, stops.indexOf(activeRecapStop)) : "";
   const activeRecapPhotos = activeRecapStop?.recap_photos?.filter(photo => photo.image_url) || [];
   const activeRecapPhotoIndex = Math.min(recapPhotoIndexes[activeRecapStopKey] || 0, Math.max(activeRecapPhotos.length - 1, 0));
@@ -216,32 +201,10 @@ export default function EventPage() {
   }, [event, isTour]);
 
   useEffect(() => {
-    if (!recapStops.length) {
-      setActiveRecapKey("");
-      return;
-    }
-    if (!recapStops.some((stop, index) => stopKey(stop, index) === activeRecapKey)) {
-      setActiveRecapKey(stopKey(recapStops[0], stops.indexOf(recapStops[0])));
-    }
-  }, [activeRecapKey, recapStops, stops]);
-
-  useEffect(() => {
-    setLoading(true);
-    fetch(`/api/featured_events/${slug}`)
-      .then(res => {
-        if (!res.ok) throw new Error(`Event API failed: ${res.status}`);
-        return res.json();
-      })
-      .then(data => {
-        setEvent(data);
-        setError(null);
-      })
-      .catch(err => {
-        console.error(err);
-        setError(err instanceof Error ? err.message : "Failed to load event");
-      })
-      .finally(() => setLoading(false));
-  }, [slug]);
+    if (!ticketMessage) return;
+    const timer = window.setTimeout(() => setTicketMessage(""), 3200);
+    return () => window.clearTimeout(timer);
+  }, [ticketMessage]);
 
   const extractPosterColors = () => {
     const img = posterRef.current;
@@ -292,28 +255,28 @@ export default function EventPage() {
     if (!ticket.url) return;
     if (ticket.url.startsWith("weixin://")) {
       window.location.href = ticket.url;
-      try {
-        await navigator.clipboard.writeText(ticket.url);
-        setTicketMessage("已尝试打开微信，并复制了小程序链接");
-      } catch (err) {
-        setTicketMessage("已尝试打开微信；如未唤起，请手动复制链接");
-      }
-      setTimeout(() => setTicketMessage(""), 3200);
+      const copied = await copyText(ticket.url);
+      setTicketMessage(copied ? "已尝试打开微信，并复制了小程序链接" : "已尝试打开微信，请从购票页手动复制链接");
       return;
     }
     window.open(ticket.url, "_blank", "noopener,noreferrer");
   };
 
-  const copyTicket = async (ticket: EventTicket) => {
-    if (!ticket.url) return;
-    try {
-      await navigator.clipboard.writeText(ticket.url);
-      setTicketMessage("购票链接已复制");
-    } catch (err) {
-      setTicketMessage("复制失败，请手动复制链接");
-    }
-    setTimeout(() => setTicketMessage(""), 2600);
-  };
+  const ticketButtons = (tickets: EventTicket[]) => (
+    <div className="mt-6 flex flex-wrap gap-3">
+      {tickets.filter(ticket => ticket.url).map((ticket, index) => (
+        <div key={`${ticket.label}-${index}`} className="flex max-w-full overflow-hidden rounded-3xl border border-white/12 bg-white text-black">
+          <button type="button" onClick={() => handleTicket(ticket)} className="min-w-0 px-5 py-2 text-sm font-semibold hover:bg-black/5 transition-colors">
+            {ticketLabel(ticket)}
+          </button>
+          <button type="button" onClick={async () => setTicketMessage(await copyText(ticket.url) ? "购票链接已复制" : "复制失败，请手动复制链接")}
+            className="shrink-0 border-l border-black/10 px-3 hover:bg-black/5 transition-colors" aria-label="复制购票链接">
+            <Copy size={16} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
 
   const moveRecapPhoto = (direction: number) => {
     if (!activeRecapStopKey || activeRecapPhotos.length <= 1) return;
@@ -329,29 +292,9 @@ export default function EventPage() {
     navigate("/");
   };
 
-  if (loading) {
-    return (
-      <div className="min-h-[100svh] bg-[#080705] flex items-center justify-center text-[#ff6a2b] font-mono">
-        Loading Event...
-      </div>
-    );
-  }
-
-  if (error || !event) {
-    return (
-      <div className="min-h-[100svh] bg-[#080705] flex flex-col items-center justify-center gap-5 px-6 text-center">
-        <p className="text-xl text-white font-serif">没有找到这场演出</p>
-        <p className="text-sm text-gray-400">{error}</p>
-        <button onClick={handleBack} className="px-5 py-2 rounded-full bg-white text-black text-sm font-medium">
-          回到地图
-        </button>
-      </div>
-    );
-  }
-
   return (
     <div
-      className="min-h-[100svh] bg-[#080705] text-white font-sans overflow-hidden"
+      className="min-h-[100svh] bg-[#080705] text-white font-sans overflow-hidden wrap-anywhere"
       style={{
         ["--glow-a" as string]: colors.a,
         ["--glow-b" as string]: colors.b,
@@ -378,15 +321,15 @@ export default function EventPage() {
 
       <main className="relative z-10 flex flex-col">
         <section className="order-0 min-h-[100svh] px-4 pt-32 pb-8 md:min-h-screen md:px-10 md:pt-36 md:pb-16 flex items-center">
-          <div className="mx-auto w-full max-w-7xl grid gap-8 md:grid-cols-[minmax(320px,0.86fr)_minmax(420px,1.14fr)] md:items-center">
-            <div className="relative mx-auto w-full max-w-[420px] md:max-w-[520px]">
+          <div className="mx-auto w-full max-w-7xl grid grid-cols-1 gap-8 md:grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)] md:items-center">
+            <div className="relative mx-auto grid aspect-[3/4] w-full max-w-[min(420px,51svh)] place-items-center md:max-w-[min(520px,55.5svh)]">
               <div className="absolute -inset-5 rounded-[2rem] bg-[linear-gradient(135deg,rgba(var(--glow-a),0.42),rgba(var(--glow-b),0.18))] blur-2xl opacity-80" />
               <img
                 ref={posterRef}
                 src={posterUrl}
                 alt={event.title}
                 onLoad={extractPosterColors}
-                className="relative block mx-auto max-w-full max-h-[68svh] md:max-h-[74vh] rounded-[1.35rem] object-contain shadow-[0_30px_100px_rgba(0,0,0,0.65)] border border-white/12 bg-black/30"
+                className="absolute inset-0 block h-full w-full rounded-[1.35rem] object-contain shadow-[0_30px_100px_rgba(0,0,0,0.65)] border border-white/12 bg-black/30"
                 referrerPolicy="no-referrer"
               />
             </div>
@@ -396,7 +339,7 @@ export default function EventPage() {
                 <Ticket size={14} />
                 {statusLabel(event.status)}
               </div>
-              <h1 className="mt-5 max-w-3xl text-[clamp(2.2rem,7vw,5.8rem)] leading-[0.95] font-serif tracking-normal text-white">
+              <h1 className="mt-5 max-w-3xl text-[clamp(2.2rem,7vw,5.8rem)] leading-[1.18] font-serif tracking-normal text-white">
                 {event.title}
               </h1>
               <p className="mt-6 max-w-xl text-base md:text-lg leading-8 text-white/68">
@@ -425,7 +368,7 @@ export default function EventPage() {
 
         <section className="order-2 px-4 pb-10 md:px-10 md:pb-16">
           <div className="mx-auto max-w-7xl border-t border-white/10 pt-10 md:pt-14">
-            <div className="flex items-end justify-between gap-5">
+            <div className="flex flex-wrap items-end justify-between gap-5">
               <div>
                 <p className="text-sm text-white/45 font-mono uppercase tracking-wider">{isTour ? 'Stops' : 'Details'}</p>
                 <h2 className="mt-2 text-3xl md:text-5xl font-serif">{isTour ? '巡演站点' : '演出信息'}</h2>
@@ -436,7 +379,7 @@ export default function EventPage() {
             {isTour ? (
               <div className="mt-8 grid gap-5 md:grid-cols-2">
                 {stops.map((stop, index) => (
-                  <article id={`stop-${index}`} key={`${stop.label}-${index}`} className="rounded-3xl border border-white/12 bg-white/[0.07] p-5 md:p-6 backdrop-blur-2xl">
+                  <article id={`stop-${index}`} key={`${stop.label}-${index}`} className="scroll-mt-32 rounded-3xl border border-white/12 bg-white/[0.07] p-5 md:p-6 backdrop-blur-2xl">
                   <div className="flex items-start justify-between gap-4">
                     <div>
                       <p className="text-sm text-white/55">{stop.venue?.city_zh}</p>
@@ -474,20 +417,7 @@ export default function EventPage() {
                     )}
                   </div>
 
-                  {!!stop.tickets?.length && (
-                    <div className="mt-6 flex flex-wrap gap-3">
-                      {stop.tickets.map((ticket, ticketIndex) => (
-                        <div key={`${ticket.label}-${ticketIndex}`} className="flex overflow-hidden rounded-full border border-white/12 bg-white text-black">
-                          <button type="button" onClick={() => handleTicket(ticket)} className="px-5 py-2 text-sm font-semibold hover:bg-white/85 transition-colors">
-                            {ticketLabel(ticket)}
-                          </button>
-                          <button type="button" onClick={() => copyTicket(ticket)} className="border-l border-black/10 px-3 hover:bg-black/5 transition-colors" aria-label="复制购票链接">
-                            {ticket.url.startsWith("weixin://") ? <Copy size={16} /> : <ExternalLink size={16} />}
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  {!!stop.tickets?.length && ticketButtons(stop.tickets)}
                   </article>
                 ))}
               </div>
@@ -538,20 +468,7 @@ export default function EventPage() {
                   )}
                 </div>
 
-                {!!primaryStop.tickets?.length && (
-                  <div className="mt-7 flex flex-wrap gap-3">
-                    {primaryStop.tickets.map((ticket, ticketIndex) => (
-                      <div key={`${ticket.label}-${ticketIndex}`} className="flex overflow-hidden rounded-full border border-white/12 bg-white text-black">
-                        <button type="button" onClick={() => handleTicket(ticket)} className="px-5 py-2 text-sm font-semibold hover:bg-white/85 transition-colors">
-                          {ticketLabel(ticket)}
-                        </button>
-                        <button type="button" onClick={() => copyTicket(ticket)} className="border-l border-black/10 px-3 hover:bg-black/5 transition-colors" aria-label="复制购票链接">
-                          {ticket.url.startsWith("weixin://") ? <Copy size={16} /> : <ExternalLink size={16} />}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                {!!primaryStop.tickets?.length && ticketButtons(primaryStop.tickets)}
               </article>
             )}
           </div>
@@ -570,8 +487,8 @@ export default function EventPage() {
                   </p>
                   </div>
 
-                  {isTour && <div className="flex gap-2 overflow-x-auto pb-1 lg:justify-end lg:overflow-visible lg:pb-0">
-                    {recapStops.map((stop, index) => {
+                  {isTour && <div className="flex min-w-0 gap-2 overflow-x-auto pb-1 lg:flex-wrap lg:justify-end lg:pb-0">
+                    {recapStops.map((stop) => {
                       const key = stopKey(stop, stops.indexOf(stop));
                       const isActive = key === activeRecapStopKey;
                       return (
@@ -609,7 +526,7 @@ export default function EventPage() {
                           <img
                             src={activeRecapPhoto.image_url}
                             alt={activeRecapPhoto.title || `${activeRecapStop.label}回顾照片`}
-                            className="aspect-video w-full object-cover"
+                            loading="lazy" decoding="async" className="aspect-video w-full object-cover"
                             referrerPolicy="no-referrer"
                           />
                           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/78 to-transparent px-4 pb-16 pt-10 md:px-6 md:pb-16 md:pt-14">
@@ -648,7 +565,7 @@ export default function EventPage() {
                                     key={`${photo.image_url}-${index}`}
                                     type="button"
                                     onClick={() => setRecapPhotoIndexes(prev => ({ ...prev, [activeRecapStopKey]: index }))}
-                                    className={`h-2.5 rounded-full transition-all ${index === activeRecapPhotoIndex ? "w-8 bg-white shadow-[0_0_14px_rgba(255,255,255,0.5)]" : "w-2.5 bg-white/45 hover:bg-white/75"}`}
+                                    className={`h-2.5 rounded-full transition-colors ${index === activeRecapPhotoIndex ? "w-8 bg-white shadow-[0_0_14px_rgba(255,255,255,0.5)]" : "w-2.5 bg-white/45 hover:bg-white/75"}`}
                                     aria-label={`查看第 ${index + 1} 张回顾照片`}
                                   />
                                 ))}
@@ -667,7 +584,7 @@ export default function EventPage() {
                         <div className="absolute -inset-4 rounded-[2rem] bg-[linear-gradient(135deg,rgba(var(--glow-b),0.28),rgba(var(--glow-c),0.12))] blur-2xl opacity-60" />
                         <div className="relative aspect-video overflow-hidden rounded-[1.6rem] border border-white/12 bg-white/[0.06] shadow-[0_30px_90px_rgba(0,0,0,0.45)]">
                           {getBilibiliEmbedUrl(activeRecapStop.recap_video.url) ? (
-                            <iframe
+                            <iframe loading="lazy"
                               src={getBilibiliEmbedUrl(activeRecapStop.recap_video.url)}
                               title={activeRecapStop.recap_video.title || `${activeRecapStop.label} B站回顾`}
                               className="h-full w-full"
@@ -714,12 +631,12 @@ export default function EventPage() {
                   className="group text-left rounded-3xl border border-white/12 bg-white/[0.07] p-4 backdrop-blur-2xl hover:bg-white/[0.11] transition-colors"
                 >
                   <div className="flex items-center gap-4">
-                    <img
-                      src={band.imageUrl || `https://picsum.photos/seed/${band.id}/400/300?grayscale`}
+                    {band.imageUrl ? <img
+                      src={band.imageUrl} loading="lazy" decoding="async"
                       alt={band.name_zh}
-                      className="h-16 w-16 rounded-2xl object-cover grayscale group-hover:grayscale-0 transition"
+                      className="h-16 w-16 shrink-0 rounded-2xl object-cover grayscale group-hover:grayscale-0 transition"
                       referrerPolicy="no-referrer"
-                    />
+                    /> : <Users className="h-16 w-16 shrink-0 rounded-2xl bg-white/5 p-4 text-white/45" />}
                     <div>
                       <p className="text-lg font-medium text-white">{band.name_zh || band.name}</p>
                       <p className="mt-1 text-sm text-white/55">{band.genre}</p>
@@ -784,7 +701,11 @@ export default function EventPage() {
         )}
       </main>
 
-      <BandModal band={selectedBand} onClose={() => setSelectedBand(null)} />
+      <BandModal
+        band={selectedBand ? { ...selectedBand, ...updates[selectedBand.id] } : null}
+        onBandUpdated={(id, patch) => setUpdates(previous => ({ ...previous, [id]: patch }))}
+        onClose={() => setSelectedBand(null)}
+      />
       <VenueModal venue={selectedVenue} onClose={() => setSelectedVenue(null)} />
     </div>
   );

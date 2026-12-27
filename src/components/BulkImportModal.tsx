@@ -1,6 +1,7 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { X, Upload, Download, AlertCircle, CheckCircle2, Image as ImageIcon, Edit2, Trash2 } from 'lucide-react';
 import Papa from 'papaparse';
+import { parseMapContact, contactMethods } from '../lib/mapSubmissions';
 import ImageAssetPicker from './ImageAssetPicker';
 
 interface BulkImportModalProps {
@@ -11,6 +12,7 @@ interface BulkImportModalProps {
   locations: any[];
   token: string;
   onImportComplete: () => void;
+  onPartialImport?: () => void;
 }
 
 const fieldLabels: Record<string, { en: string; zh: string }> = {
@@ -50,72 +52,115 @@ const getFieldLabel = (field: string, activeTab?: string) => {
 
 const normalizeHeaderName = (value: string) => value.replace(/^\uFEFF/, '').trim().toLowerCase();
 
-const resolveFieldKey = (header: string) => {
-  const normalized = normalizeHeaderName(header);
-  const legacyAliases: Record<string, string> = {
-    main_title: 'name_zh',
-    subtitle: 'name'
-  };
+const headerFields = new Map([['main_title', 'name_zh'], ['subtitle', 'name']]);
+for (const [field, { en, zh }] of Object.entries(fieldLabels)) {
+  const aliases = [field, en, zh, `${en} / ${zh}`, `${en}/${zh}`];
+  if (field === 'intro') aliases.push('Event Description', '活动介绍', 'Event Description / 活动介绍', 'Event Description/活动介绍');
+  for (const alias of aliases) headerFields.set(normalizeHeaderName(alias), field);
+}
 
-  if (legacyAliases[normalized]) return legacyAliases[normalized];
-
-  for (const [field, label] of Object.entries(fieldLabels)) {
-    const aliases = [
-      field,
-      label.en,
-      label.zh,
-      `${label.en} / ${label.zh}`,
-      `${label.en}/${label.zh}`
-    ].map(normalizeHeaderName);
-
-    if (field === 'intro') {
-      aliases.push(
-        normalizeHeaderName('Event Description'),
-        normalizeHeaderName('活动介绍'),
-        normalizeHeaderName('Event Description / 活动介绍'),
-        normalizeHeaderName('Event Description/活动介绍')
-      );
-    }
-
-    if (aliases.includes(normalized)) return field;
-  }
-
-  return header;
+const resourceIds: Record<string, string> = {
+  bands: 'band_id', venues: 'venue_id', rehearsal_rooms: 'room_id', spots: 'spot_id', events: 'slug'
 };
 
-export default function BulkImportModal({ isOpen, onClose, activeTab, currentList, locations, token, onImportComplete }: BulkImportModalProps) {
+type RegionName = { en: string; zh: string };
+
+function findRegion<T extends RegionName>(options: T[], id?: string, name?: string) {
+  const byId = id && options.find(option => option.en === id.trim());
+  // Never match the first province/city through includes("") for ID-only CSVs.
+  if (!name?.trim()) return byId || undefined;
+  const clean = (value: string) => value.trim().replace(/(省|市|县|维吾尔自治区|壮族自治区|回族自治区|自治区|特别行政区|自治州|地区|盟|区)$/, '');
+  const short = clean(name);
+  let matches = options.filter(option => option.zh === name.trim());
+  if (!matches.length && short) matches = options.filter(option => clean(option.zh) === short);
+  if (!matches.length && short) {
+    matches = options.filter(option => option.zh.includes(short) || short.includes(option.zh));
+  }
+  if (id) return byId && matches.includes(byId) ? byId : undefined;
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+// A timeout after a write does not mean the server rejected it. Stop this
+// batch and let the editor verify the record before explicitly retrying.
+class ImportStopped extends Error {}
+
+async function postImport(url: string, body: BodyInit, token: string, session: AbortSignal) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const timeout = window.setTimeout(cancel, 60000);
+  session.addEventListener('abort', cancel, { once: true });
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body,
+      signal: controller.signal,
+    });
+    const data = await response.json().catch(() => null);
+    if (!data || response.status >= 500 || [401, 403, 429].includes(response.status)) {
+      throw new ImportStopped(data?.error || '未收到正常响应，请先核对后台记录。');
+    }
+    if (!response.ok) throw new Error(data.error || '提交失败。');
+    return data;
+  } catch (error) {
+    if (controller.signal.aborted || error instanceof TypeError) {
+      throw new ImportStopped('连接中断，请先核对后台记录。');
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+    session.removeEventListener('abort', cancel);
+  }
+}
+
+export default function BulkImportModal(props: BulkImportModalProps) {
+  if (!props.isOpen || !Object.hasOwn(resourceIds, props.activeTab)) return null;
+  return <ImportSession key={props.activeTab} {...props} />;
+}
+
+function ImportSession({ onClose, activeTab, currentList, locations, token, onImportComplete, onPartialImport }: BulkImportModalProps) {
   const [parsedData, setParsedData] = useState<any[]>([]);
   const [isImporting, setIsImporting] = useState(false);
   const [importProgress, setImportProgress] = useState({ total: 0, current: 0, success: 0, failed: 0 });
   const [editingRowIndex, setEditingRowIndex] = useState<number | null>(null);
   const [editFormData, setEditFormData] = useState<any>(null);
   const [imageInputType, setImageInputType] = useState<'upload' | 'url'>('upload');
-  const [contactType, setContactType] = useState<'wechat' | 'email'>('wechat');
+  const [contactType, setContactType] = useState<keyof typeof contactMethods>('wechat');
+  const [contactEdited, setContactEdited] = useState(false);
   const [contactValue, setContactValue] = useState('');
   const [isImageAssetPickerOpen, setIsImageAssetPickerOpen] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  if (!isOpen) return null;
+  const [uploading, setUploading] = useState(false);
+  const [parsing, setParsing] = useState(false);
+  const [fileError, setFileError] = useState('');
+  const [imageError, setImageError] = useState('');
+  const session = useRef<AbortController | null>(null);
+  const importing = useRef(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    session.current = controller;
+    return () => controller.abort();
+  }, []);
+  const idField = resourceIds[activeTab];
+  const nameField = activeTab === 'events' ? 'title' : 'name_zh';
+  const existing = useMemo(() => ({
+    names: new Set(currentList.map(item => item[nameField]?.trim()).filter(Boolean)),
+    ids: new Set(currentList.map(item => item[idField]).filter(Boolean)),
+  }), [currentList, nameField, idField]);
 
   const getColumnsForTab = () => {
     const common = ['name', 'name_zh', 'province_zh', 'city_zh', 'intro', 'contact_info', 'image_url'];
     switch (activeTab) {
       case 'bands': return ['band_id', 'name', 'name_zh', 'province_zh', 'city_zh', 'intro', 'contact_info', 'image_url', 'genre', 'netease_url', 'xiaohongshu_url'];
       case 'venues': return ['venue_id', ...common, 'address', 'capacity', 'ticket_url'];
-      case 'rehearsal_rooms': return ['room_id', ...common, 'equipment', 'price_info'];
-      case 'spots': return ['spot_id', ...common, 'type', 'business_hours', 'social_url'];
+      case 'rehearsal_rooms': return ['room_id', ...common, 'address', 'equipment', 'price_info'];
+      case 'spots': return ['spot_id', ...common, 'address', 'type', 'business_hours', 'social_url'];
       case 'events': return ['title', 'date_str', 'location', 'intro', 'image_url'];
       default: return common;
     }
-  };
-
-  const normalizeCsvRow = (row: any) => {
-    const normalized = Object.entries(row).reduce((acc, [header, value]) => {
-      acc[resolveFieldKey(header)] = value;
-      return acc;
-    }, {} as Record<string, any>);
-
-    return normalized;
   };
 
   const downloadTemplate = () => {
@@ -129,55 +174,61 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-
+    const signal = session.current?.signal;
+    if (!file || !signal || parsing || importing.current) return;
+    setFileError('');
+    setParsing(true);
     Papa.parse(file, {
       header: true,
-      skipEmptyLines: true,
-      complete: (results) => {
-        const data = results.data.map((row: any) => {
-          return validateRow(normalizeCsvRow(row));
-        });
-        setParsedData(data);
+      transformHeader: header => headerFields.get(normalizeHeaderName(header)) ?? header.trim(),
+      skipEmptyLines: 'greedy',
+      complete: results => {
+        if (signal.aborted) return;
+        setParsing(false);
+        const malformed = results.errors.find(error => error.code !== 'TooFewFields');
+        if (malformed || !results.data.length || Object.keys(results.meta.renamedHeaders ?? {}).length) {
+          setParsedData([]);
+          setFileError(malformed ? `请检查 CSV 格式，${malformed.message}` : '文件为空或列名重复，请核对模板。');
+          return;
+        }
+        setParsedData(validateBatch(results.data.map(row =>
+          Object.fromEntries(Object.entries(row).filter(([key]) => !key.startsWith('_')))
+        )));
+      },
+      error: () => {
+        if (signal.aborted) return;
+        setParsing(false);
+        setParsedData([]);
+        setFileError('无法读取文件，请重新选择。');
       }
     });
-    
-    // Reset file input
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    e.currentTarget.value = '';
   };
 
-  const validateRow = (row: any) => {
+  const validateRow = (source: any, known = existing) => {
+    const row = { ...source };
+    for (const key of [nameField, idField, 'name', 'province_id', 'city_id', 'province_zh', 'city_zh']) {
+      if (typeof row[key] === 'string') row[key] = row[key].trim();
+    }
     const errors: string[] = [];
     const fieldErrors: Record<string, string> = {};
     let status: 'valid' | 'error' | 'duplicate' | 'imported' = 'valid';
     
-    // Auto-generate ID if missing
-    let idField = '';
-    if (activeTab === 'bands') idField = 'band_id';
-    else if (activeTab === 'venues') idField = 'venue_id';
-    else if (activeTab === 'rehearsal_rooms') idField = 'room_id';
-    else if (activeTab === 'spots') idField = 'spot_id';
-
-    if (idField && !row[idField]) {
-      if (row.name) {
-        row[idField] = row.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-      } else if (row.name_zh) {
-        row[idField] = `id-${Math.random().toString(36).substr(2, 9)}`;
+    if (activeTab !== 'events' && !row[idField]) {
+      const slug = (row.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+      if (slug || row.name_zh) row[idField] = slug || `id-${Math.random().toString(36).slice(2, 11)}`;
+      else {
+        errors.push(`Missing required field: ${idField}`);
+        fieldErrors[idField] = 'Required';
+        status = 'error';
       }
     }
 
-    if (idField && !row[idField]) {
-      errors.push(`Missing required field: ${idField}`);
-      fieldErrors[idField] = 'Required';
-      status = 'error';
-    }
-
-    // Check required fields
-    const nameField = activeTab === 'events' ? 'title' : 'name_zh';
     if (!row[nameField]) {
       errors.push(`Missing required field: ${getFieldLabel(nameField, activeTab)}`);
       fieldErrors[nameField] = 'Required';
@@ -191,7 +242,7 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
 
     // Check tab-specific required fields
     const checkRequired = (field: string, label: string) => {
-      if (!row[field]) {
+      if (!String(row[field] ?? '').trim()) {
         errors.push(`Missing required field: ${label}`);
         fieldErrors[field] = 'Required';
         status = 'error';
@@ -218,14 +269,11 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
       checkRequired('location', getFieldLabel('location', activeTab));
     }
 
-    // Check duplicates
-    if (row[nameField]) {
-      const isDuplicate = currentList.some(item => 
-        (activeTab === 'events' ? item.title : item.name_zh) === row[nameField]
-      );
-      if (isDuplicate) {
-        errors.push(`Duplicate entry found for: ${row[nameField]}`);
-        fieldErrors[nameField] = 'Duplicate';
+    for (const [field, seen] of [[nameField, known.names], [idField, known.ids]] as const) {
+      const key = row[field];
+      if (key && seen.has(key)) {
+        errors.push(`重复的${fieldLabels[field].zh} · ${key}`);
+        fieldErrors[field] = 'Duplicate';
         status = 'duplicate';
       }
     }
@@ -233,17 +281,15 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
     // Resolve Province and City IDs
     if (activeTab !== 'events') {
       if (row.province_zh || row.province_id) {
-        const cleanProv = (row.province_zh || '').replace(/(省|市|自治区|壮族自治区|回族自治区|维吾尔自治区|特别行政区)$/, '');
-        const prov = locations.find(p => p.en === row.province_id || p.zh === cleanProv || p.zh === row.province_zh || p.zh.includes(cleanProv) || cleanProv.includes(p.zh));
-        
+        const prov = findRegion(locations, row.province_id, row.province_zh);
+
         if (prov) {
           row.province_id = prov.en;
           row.province_zh = prov.zh; // Normalize to standard name
           
           if (row.city_zh || row.city_id) {
-            const cleanCity = (row.city_zh || '').replace(/(市|区|县|自治州|盟)$/, '');
-            const city = prov.cities.find((c: any) => c.en === row.city_id || c.zh === cleanCity || c.zh === row.city_zh || c.zh.includes(cleanCity) || cleanCity.includes(c.zh));
-            
+            const city = findRegion(prov.cities, row.city_id, row.city_zh);
+
             if (city) {
               row.city_id = city.en;
               row.city_zh = city.zh; // Normalize to standard name
@@ -272,169 +318,157 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
     return { ...row, _status: status, _errors: errors, _fieldErrors: fieldErrors };
   };
 
-  const editValidation = editingRowIndex !== null && editFormData ? validateRow({...editFormData}) : null;
-  const isEditValid = editValidation?._status === 'valid';
+  function reserve(row: any, known: typeof existing) {
+    if (row[nameField]) known.names.add(row[nameField].trim());
+    if (row[idField]) known.ids.add(row[idField]);
+  }
+
+  // Already imported rows and server errors must not become valid again when
+  // the user edits or removes an unrelated row after a partial import.
+  function validateBatch(rows: any[]) {
+    const known = { names: new Set(existing.names), ids: new Set(existing.ids) };
+    for (const row of rows) if (row._status === 'imported') reserve(row, known);
+    return rows.map(row => {
+      if (row._status === 'imported' || row._failed) return row;
+      const checked = validateRow(row, known);
+      if (checked._status === 'valid') reserve(checked, known);
+      return checked;
+    });
+  }
+
+  const editIndex = useMemo(() => {
+    if (editingRowIndex == null) return existing;
+    const known = { names: new Set(existing.names), ids: new Set(existing.ids) };
+    parsedData.forEach((row, idx) => {
+      if (idx !== editingRowIndex && ['valid', 'imported'].includes(row._status)) reserve(row, known);
+    });
+    return known;
+  }, [existing, editingRowIndex, parsedData, nameField, idField]);
+
+  const editValidation = editingRowIndex !== null && editFormData ? validateRow(editFormData, editIndex) : null;
+  const isEditValid = editValidation?._status === 'valid' && !uploading;
   const fieldErrors = editValidation?._fieldErrors || {};
 
   const handleEditRow = (index: number) => {
     setEditingRowIndex(index);
-    const rowData = { ...parsedData[index] };
-    setEditFormData(rowData);
-    setImageInputType(rowData.image_url && !rowData.image_url.startsWith('/uploads/') ? 'url' : 'upload');
-
-    if (rowData.contact_info) {
-      if (rowData.contact_info.toLowerCase().startsWith('email:')) {
-        setContactType('email');
-        setContactValue(rowData.contact_info.substring(6).trim());
-      } else if (rowData.contact_info.toLowerCase().startsWith('wechat:')) {
-        setContactType('wechat');
-        setContactValue(rowData.contact_info.substring(7).trim());
-      } else {
-        setContactType('wechat');
-        setContactValue(rowData.contact_info);
-      }
-    } else {
-      setContactType('wechat');
-      setContactValue('');
-    }
+    setFileError('');
+    const row = parsedData[index];
+    setEditFormData(row);
+    setImageError('');
+    setImageInputType(row.image_url && !row.image_url.startsWith('/uploads/') ? 'url' : 'upload');
+    const normalized = String(row.contact_info || '').replace(/^(wechat|email|phone|other):\s*/i, (_, method) => method.toLowerCase() + ':');
+    const contact = parseMapContact(normalized);
+    setContactType(contact.method || 'wechat');
+    setContactValue(contact.value);
+    setContactEdited(false);
   };
 
   const handleSaveEdit = () => {
-    if (editingRowIndex === null) return;
-    const newData = [...parsedData];
-    
-    const updatedFormData = { ...editFormData };
-    if (activeTab !== 'events') {
-      if (contactValue) {
-        updatedFormData.contact_info = `${contactType === 'wechat' ? 'WeChat' : 'Email'}: ${contactValue}`;
-      } else {
-        updatedFormData.contact_info = '';
-      }
+    if (editingRowIndex === null || !isEditValid) return;
+    const edited = { ...editValidation, _failed: false };
+    if (activeTab !== 'events' && contactEdited) {
+      edited.contact_info = contactValue.trim() ? `${contactType}:${contactValue.trim()}` : '';
     }
-
-    // Re-validate the edited row
-    newData[editingRowIndex] = validateRow(updatedFormData);
-    setParsedData(newData);
+    setParsedData(validateBatch(parsedData.map((row, idx) => idx === editingRowIndex ? edited : row)));
     setEditingRowIndex(null);
     setEditFormData(null);
   };
 
   const handleDeleteRow = (index: number) => {
-    const newData = [...parsedData];
-    newData.splice(index, 1);
-    setParsedData(newData);
+    setParsedData(validateBatch(parsedData.filter((_, idx) => idx !== index)));
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-
+    const signal = session.current?.signal;
+    if (!file || !signal || uploading) return;
+    e.currentTarget.value = '';
+    setUploading(true);
+    setImageError('');
     const formData = new FormData();
     formData.append('image', file);
 
     try {
-      const res = await fetch('/api/upload', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
-        body: formData
-      });
-      const data = await res.json();
-      if (data.url) {
-        setEditFormData({ ...editFormData, image_url: data.url });
-      }
+      const data = await postImport('/api/upload', formData, token, signal);
+      if (!data.url) throw new Error('图片上传失败。');
+      if (!signal.aborted) setEditFormData((current: any) => ({ ...current, image_url: data.url }));
     } catch (err) {
-      console.error('Upload failed', err);
-      alert('Image upload failed');
+      if (!signal.aborted) setImageError((err as Error).message);
+    } finally {
+      if (!signal.aborted) setUploading(false);
     }
   };
 
   const executeImport = async () => {
-    const validRows = parsedData.filter(row => row._status === 'valid');
-    if (validRows.length === 0) {
-      alert('No valid rows to import.');
-      return;
-    }
-
+    const signal = session.current?.signal;
+    if (!signal || signal.aborted || importing.current || parsing) return;
+    const rows = validateBatch(parsedData);
+    const pending = rows.flatMap((row, index) => row._status === 'valid' ? [index] : []);
+    setParsedData(rows.slice());
+    if (!pending.length) return;
+    importing.current = true;
     setIsImporting(true);
-    setImportProgress({ total: validRows.length, current: 0, success: 0, failed: 0 });
-
-    let successCount = 0;
-    let failedCount = 0;
-    
-    const newParsedData = [...parsedData];
-
-    for (let i = 0; i < validRows.length; i++) {
-      const row = validRows[i];
-      const originalIndex = parsedData.indexOf(row);
-      
-      setImportProgress(prev => ({ ...prev, current: i + 1 }));
-
-      const endpoint = activeTab === 'bands' ? '/api/bands' : 
-                       activeTab === 'venues' ? '/api/venues' : 
-                       activeTab === 'events' ? '/api/featured_events' : 
-                       activeTab === 'rehearsal_rooms' ? '/api/rehearsal_rooms' : '/api/spots';
-
-      try {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify(row)
-        });
-
-        if (res.ok) {
-          successCount++;
-          newParsedData[originalIndex] = { ...row, _status: 'imported' };
-        } else {
-          failedCount++;
-          const errorData = await res.json().catch(() => ({}));
-          newParsedData[originalIndex] = { 
-            ...row, 
-            _status: 'error', 
-            _errors: [...(row._errors || []), `Import failed: ${errorData.error || res.statusText}`] 
-          };
-        }
-      } catch (err: any) {
-        failedCount++;
-        newParsedData[originalIndex] = { 
-          ...row, 
-          _status: 'error', 
-          _errors: [...(row._errors || []), `Network error: ${err.message}`] 
-        };
+    const endpoint = activeTab === 'events' ? '/api/featured_events' : `/api/${activeTab}`;
+    let success = 0;
+    let failed = 0;
+    let lastUpdate = performance.now();
+    setImportProgress({ total: pending.length, current: 0, success, failed });
+    for (const index of pending) {
+      if (signal.aborted) return;
+      const row = rows[index];
+      const payload = Object.fromEntries(Object.entries(row).filter(([key]) => !key.startsWith('_')));
+      if (activeTab === 'events') {
+        payload.description ??= payload.intro;
+        payload.address ??= '';
       }
-      
-      // Update state progressively so user sees it
-      setParsedData([...newParsedData]);
+      try {
+        const data = await postImport(endpoint, JSON.stringify(payload), token, signal);
+        if (!Number.isSafeInteger(data.id)) throw new ImportStopped('未收到新增编号，请核对后台后再试。');
+        success++;
+        rows[index] = { ...row, _status: 'imported' };
+      } catch (error) {
+        if (signal.aborted) return;
+        failed++;
+        rows[index] = { ...row, _status: 'error', _failed: true, _errors: [(error as Error).message] };
+        if (error instanceof ImportStopped) break;
+      }
+      if (signal.aborted) return;
+      if (performance.now() - lastUpdate >= 100) {
+        setParsedData(rows.slice());
+        setImportProgress({ total: pending.length, current: success + failed, success, failed });
+        lastUpdate = performance.now();
+      }
     }
-
-    setImportProgress(prev => ({ ...prev, success: successCount, failed: failedCount }));
+    importing.current = false;
     setIsImporting(false);
-    
-    if (successCount > 0 && failedCount === 0) {
+    setParsedData(rows);
+    if (success > 0 && rows.every(row => row._status === 'imported')) {
       onImportComplete();
-    } else if (successCount > 0) {
-      // Partial success, don't auto-close so user can see errors
-      alert(`Import completed with ${failedCount} errors. Successfully imported ${successCount} items.`);
-    } else if (failedCount > 0) {
-      alert(`Import failed for all ${failedCount} items. Please check the errors.`);
+    } else {
+      if (success) onPartialImport?.();
+      const remaining = pending.length - success - failed;
+      setFileError(`已导入 ${success} 条，待核对 ${failed} 条。${remaining ? '还有 ' + remaining + ' 条尚未提交。' : ''}已导入的不会再次提交。`);
     }
   };
 
+  const counts = useMemo(() => parsedData.reduce((totals, row) => {
+    totals[row._status]++;
+    return totals;
+  }, { valid: 0, duplicate: 0, error: 0, imported: 0 }), [parsedData]);
+
   return (
     <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-[#1a1a1a] border border-white/10 rounded-2xl w-full max-w-6xl max-h-[90vh] flex flex-col">
+      <div role="dialog" aria-label="批量导入" inert={editingRowIndex != null} className="bg-[#1a1a1a] border border-white/10 rounded-2xl w-full max-w-6xl max-h-[90dvh] flex flex-col overflow-y-auto">
         <div className="flex justify-between items-center p-6 border-b border-white/10">
-          <h2 className="text-2xl font-serif text-white">Bulk Import {activeTab.replace('_', ' ')}</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-white transition-colors">
+          <h2 className="min-w-0 break-words text-lg sm:text-2xl font-serif text-white">Bulk Import {activeTab.replaceAll('_', ' ')}</h2>
+          <button onClick={onClose} aria-label="关闭导入" disabled={isImporting} className="text-gray-400 disabled:opacity-40 hover:text-white transition-colors">
             <X size={24} />
           </button>
         </div>
 
-        <div className="p-6 flex-1 overflow-hidden flex flex-col">
+        <div className="p-4 sm:p-6 flex-1 min-h-0 flex flex-col">
           {/* Controls */}
-          <div className="flex gap-4 mb-6">
+          <div className="flex flex-wrap gap-3 mb-4">
             <button 
               onClick={downloadTemplate}
               className="flex items-center gap-2 bg-white/10 hover:bg-white/20 text-white px-4 py-2 rounded-lg transition-colors text-sm"
@@ -443,15 +477,17 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
             </button>
             <label className="flex items-center gap-2 bg-[#ff4e00] hover:bg-[#ff4e00]/90 text-white px-4 py-2 rounded-lg transition-colors cursor-pointer text-sm">
               <Upload size={16} /> Upload CSV File
-              <input type="file" accept=".csv" className="hidden" ref={fileInputRef} onChange={handleFileUpload} />
+              <input type="file" accept=".csv" className="hidden" disabled={parsing || isImporting} onChange={handleFileUpload} />
             </label>
           </div>
 
+          {parsing && <p role="status" className="mb-3 text-sm text-white/75">正在读取表格…</p>}
+          {fileError && <p role="alert" className="mb-3 text-sm text-orange-300 [overflow-wrap:anywhere]">{fileError}</p>}
           {/* Preview Table */}
           {parsedData.length > 0 && (
-            <div className="flex-1 overflow-auto border border-white/10 rounded-lg bg-black/30 custom-scrollbar relative">
-              <table className="w-full text-left text-sm text-gray-300">
-                <thead className="text-xs text-gray-400 uppercase bg-white/5 sticky top-0 z-10">
+            <div className="flex-1 min-h-28 overflow-auto border border-white/10 rounded-lg bg-black/30 custom-scrollbar relative">
+              <table className="block w-full text-left text-sm text-gray-300 md:table">
+                <thead className="hidden md:table-header-group text-xs text-gray-300 uppercase bg-[#242424] sticky top-0 z-10">
                   <tr>
                     <th className="px-4 py-3">Status / 状态</th>
                     <th className="px-4 py-3">{activeTab === 'events' ? getFieldLabel('title', activeTab) : getFieldLabel('name_zh', activeTab)}</th>
@@ -460,47 +496,41 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
                     <th className="px-4 py-3 text-right">Actions / 操作</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="block md:table-row-group">
                   {parsedData.map((row, idx) => (
-                    <tr key={idx} className="border-b border-white/5 hover:bg-white/5">
-                      <td className="px-4 py-3">
+                    <tr key={idx} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b border-white/5 p-3 md:table-row hover:bg-white/5">
+                      <td className="md:px-4 md:py-3">
                         {row._status === 'valid' && <span className="flex items-center gap-1 text-green-400"><CheckCircle2 size={14} /> Valid</span>}
                         {row._status === 'imported' && <span className="flex items-center gap-1 text-blue-400"><CheckCircle2 size={14} /> Imported</span>}
-                        {row._status === 'error' && (
-                          <div className="flex items-center gap-1 text-red-400 group relative cursor-help">
-                            <AlertCircle size={14} /> Error
-                            <div className="absolute left-0 bottom-full mb-2 hidden group-hover:block bg-black border border-red-500/30 text-red-400 p-2 rounded text-xs whitespace-nowrap z-20">
-                              {row._errors.map((e: string, i: number) => <div key={i}>{e}</div>)}
-                            </div>
-                          </div>
-                        )}
-                        {row._status === 'duplicate' && (
-                          <div className="flex items-center gap-1 text-yellow-400 group relative cursor-help">
-                            <AlertCircle size={14} /> Skip (Exists)
-                            <div className="absolute left-0 bottom-full mb-2 hidden group-hover:block bg-black border border-yellow-500/30 text-yellow-400 p-2 rounded text-xs whitespace-nowrap z-20">
-                              {row._errors.map((e: string, i: number) => <div key={i}>{e}</div>)}
-                            </div>
+                        {(row._status === 'error' || row._status === 'duplicate') && (
+                          <div className={row._status === 'error' ? 'text-red-300' : 'text-yellow-300'}>
+                            <span className="flex items-center gap-1">
+                              <AlertCircle size={14} /> {row._status === 'error' ? 'Error' : 'Skip (Exists)'}
+                            </span>
+                            {row._errors.map((message: string, index: number) => (
+                              <div key={index} className="mt-1 max-w-72 text-xs [overflow-wrap:anywhere]">{message}</div>
+                            ))}
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3 font-medium text-white">
+                      <td className="row-start-1 md:px-4 md:py-3 max-w-80 font-medium text-white [overflow-wrap:anywhere]">
                         {activeTab === 'events' ? row.title : (row.name_zh || row.name)}
                       </td>
                       {activeTab !== 'events' && (
-                        <td className="px-4 py-3">{row.province_zh} {row.city_zh}</td>
+                        <td className="row-start-2 md:px-4 md:py-3 [overflow-wrap:anywhere]">{row.province_zh || row.province_id} {row.city_zh || row.city_id}</td>
                       )}
-                      <td className="px-4 py-3">
+                      <td className="col-start-2 row-start-1 justify-self-end md:px-4 md:py-3">
                         {row.image_url ? (
-                          <img src={row.image_url} alt="preview" className="w-8 h-8 object-cover rounded" />
+                          <img loading="lazy" decoding="async" src={row.image_url} alt="preview" className="w-8 h-8 object-cover rounded" />
                         ) : (
                           <span className="text-gray-500 text-xs">No image</span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right">
-                        <button onClick={() => handleEditRow(idx)} className="text-blue-400 hover:text-blue-300 p-1 mr-2">
+                      <td className="col-start-2 row-start-2 md:px-4 md:py-3 text-right">
+                        <button disabled={isImporting || parsing || row._status === 'imported'} aria-label={`编辑第 ${idx+1} 行`} onClick={() => handleEditRow(idx)} className="text-blue-400 hover:text-blue-300 p-2 md:p-1 mr-2 disabled:opacity-35">
                           <Edit2 size={16} />
                         </button>
-                        <button onClick={() => handleDeleteRow(idx)} className="text-red-400 hover:text-red-300 p-1">
+                        <button disabled={isImporting || parsing || row._status === 'imported'} aria-label={`移除第 ${idx+1} 行`} onClick={() => handleDeleteRow(idx)} className="text-red-400 hover:text-red-300 p-2 md:p-1 disabled:opacity-35">
                           <Trash2 size={16} />
                         </button>
                       </td>
@@ -513,16 +543,17 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
 
           {/* Import Summary & Action */}
           {parsedData.length > 0 && !isImporting && (
-            <div className="mt-6 flex items-center justify-between bg-white/5 p-4 rounded-lg">
-              <div className="flex gap-6 text-sm">
+            <div className="mt-4 flex flex-wrap gap-3 items-center justify-between bg-white/5 p-3 rounded-lg">
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
                 <span className="text-white">Total: <strong>{parsedData.length}</strong></span>
-                <span className="text-green-400">Valid: <strong>{parsedData.filter(r => r._status === 'valid').length}</strong></span>
-                <span className="text-yellow-400">Skip: <strong>{parsedData.filter(r => r._status === 'duplicate').length}</strong></span>
-                <span className="text-red-400">Errors: <strong>{parsedData.filter(r => r._status === 'error').length}</strong></span>
+                <span className="text-green-400">Valid: <strong>{counts.valid}</strong></span>
+                {counts.imported > 0 && <span className="text-blue-300">Imported: <strong>{counts.imported}</strong></span>}
+                <span className="text-yellow-400">Skip: <strong>{counts.duplicate}</strong></span>
+                <span className="text-red-400">Errors: <strong>{counts.error}</strong></span>
               </div>
               <button 
                 onClick={executeImport}
-                disabled={parsedData.filter(r => r._status === 'valid').length === 0}
+                disabled={parsing || counts.valid === 0}
                 className="bg-[#ff4e00] hover:bg-[#ff4e00]/90 disabled:opacity-50 disabled:cursor-not-allowed text-white px-6 py-2 rounded-lg font-medium transition-colors"
               >
                 Import Valid Rows
@@ -536,7 +567,7 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
               <h3 className="text-lg font-medium text-white mb-2">Importing...</h3>
               <div className="w-full bg-black/50 rounded-full h-2 mb-4 overflow-hidden">
                 <div 
-                  className="bg-[#ff4e00] h-2 transition-all duration-300" 
+                  className="bg-[#ff4e00] h-2 motion-safe:transition-[width] motion-safe:duration-100"
                   style={{ width: `${(importProgress.current / importProgress.total) * 100}%` }}
                 ></div>
               </div>
@@ -557,7 +588,7 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
       {/* Edit Row Modal */}
       {editingRowIndex !== null && editFormData && (
         <div className="fixed inset-0 bg-black/90 z-[60] flex items-center justify-center p-4">
-          <div className="bg-[#1a1a1a] border border-white/10 rounded-xl w-full max-w-2xl p-6">
+          <div className="bg-[#1a1a1a] border border-white/10 rounded-xl w-full max-w-2xl max-h-[90dvh] overflow-y-auto p-4 sm:p-6">
             <h3 className="text-xl font-medium text-white mb-4">Edit Row Data</h3>
             
             <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-2 custom-scrollbar">
@@ -566,20 +597,22 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
                 <label className="block text-sm text-gray-400 mb-2">Image / 图片</label>
                 <div className="flex gap-4 mb-3">
                   <button type="button" onClick={() => setImageInputType('upload')} className={`text-sm px-3 py-1 rounded ${imageInputType === 'upload' ? 'bg-[#ff4e00] text-white' : 'bg-white/10 text-gray-400'}`}>Upload</button>
-                  <button type="button" onClick={() => setImageInputType('url')} className={`text-sm px-3 py-1 rounded ${imageInputType === 'url' ? 'bg-[#ff4e00] text-white' : 'bg-white/10 text-gray-400'}`}>URL</button>
+                  <button type="button" disabled={uploading} onClick={() => setImageInputType('url')} className={`text-sm px-3 py-1 rounded ${imageInputType === 'url' ? 'bg-[#ff4e00] text-white' : 'bg-white/10 text-gray-400'}`}>URL</button>
                 </div>
+                {uploading && <p role="status" className="text-sm text-white/75">正在上传图片…</p>}
+                {imageError && <p role="alert" className="text-sm text-orange-300">{imageError}</p>}
                 {imageInputType === 'upload' ? (
                   <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => setIsImageAssetPickerOpen(true)}
+                      disabled={uploading} onClick={() => setIsImageAssetPickerOpen(true)}
                       className="flex items-center gap-2 bg-white/10 hover:bg-white/20 text-white px-4 py-2 rounded cursor-pointer text-sm transition-colors"
                     >
                       <ImageIcon size={16} /> Choose Existing
                     </button>
                     <label className="flex items-center gap-2 bg-white/10 hover:bg-white/20 text-white px-4 py-2 rounded cursor-pointer text-sm transition-colors">
                       <ImageIcon size={16} /> Choose Image
-                      <input type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
+                      <input type="file" accept="image/*" className="hidden" disabled={uploading} onChange={handleImageUpload} />
                     </label>
                     {editFormData.image_url && <img src={editFormData.image_url} alt="preview" className="h-10 w-10 object-cover rounded" />}
                   </div>
@@ -789,7 +822,13 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
 
                 {/* Intro */}
                 <div className="col-span-2">
-                  <label className="block text-xs text-gray-500 mb-1 uppercase">{getFieldLabel('intro', activeTab)}</label>
+                    {activeTab === 'events' && (editFormData.slug || fieldErrors.slug) && <label className="block text-xs text-gray-400 mb-2">
+                      {getFieldLabel('slug')}
+                      <input type="text" value={editFormData.slug || ''} onChange={e => setEditFormData({ ...editFormData, slug: e.target.value })}
+                        className="mt-1 w-full rounded border border-white/10 bg-black/50 px-3 py-2 text-sm text-white" />
+                      {fieldErrors.slug && <span className="text-red-300">{fieldErrors.slug}</span>}
+                    </label>}
+                    <label className="block text-xs text-gray-500 mb-1 uppercase">{getFieldLabel('intro', activeTab)}</label>
                   <textarea value={editFormData.intro || ''} onChange={e => setEditFormData({...editFormData, intro: e.target.value})} className={`w-full bg-black/50 border ${fieldErrors.intro ? 'border-red-500 focus:border-red-500' : 'border-white/10 focus:border-[#ff4e00]'} rounded px-3 py-2 text-sm text-white focus:outline-none h-24 resize-none`} />
                   {fieldErrors.intro && <span className="text-red-500 text-xs mt-1">{fieldErrors.intro}</span>}
                 </div>
@@ -801,18 +840,17 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
                     <div className="flex gap-2">
                       <select
                         value={contactType}
-                        onChange={(e) => setContactType(e.target.value as 'wechat' | 'email')}
+                        onChange={e => { setContactType(e.target.value as keyof typeof contactMethods); setContactEdited(true); }}
                         className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm text-white w-32 focus:outline-none focus:border-[#ff4e00]"
                       >
-                        <option value="wechat">WeChat</option>
-                        <option value="email">Email</option>
+                        {Object.entries(contactMethods).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}
                       </select>
                       <input
                         type="text"
-                        placeholder={contactType === 'wechat' ? "WeChat ID" : "Email Address"}
+                        placeholder={contactMethods[contactType].placeholder}
                         value={contactValue}
-                        onChange={(e) => setContactValue(e.target.value)}
-                        className="flex-1 bg-black/50 border border-white/10 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-[#ff4e00]"
+                        onChange={e => { setContactValue(e.target.value); setContactEdited(true); }}
+                        className="flex-1 min-w-0 bg-black/50 border border-white/10 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-[#ff4e00]"
                       />
                     </div>
                   </div>
@@ -821,7 +859,7 @@ export default function BulkImportModal({ isOpen, onClose, activeTab, currentLis
             </div>
 
             <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-white/10">
-              <button onClick={() => setEditingRowIndex(null)} className="px-4 py-2 rounded text-sm font-medium text-gray-400 hover:text-white hover:bg-white/10">
+              <button disabled={uploading} onClick={() => setEditingRowIndex(null)} className="px-4 py-2 rounded text-sm font-medium text-gray-400 hover:text-white hover:bg-white/10">
                 Cancel
               </button>
               <button 

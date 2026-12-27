@@ -1,4 +1,5 @@
-import { FormEvent, useState } from "react";
+import { changeSession } from "../hooks/useSession";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, KeyRound } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
@@ -15,62 +16,69 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [mode, setMode] = useState<"login" | "register">(searchParams.get("mode") === "register" ? "register" : "login");
-  const next = searchParams.get("next") || "/";
+  const redirect = searchParams.get("next") || "/";
+  const next = /^\/(?![\\/])/.test(redirect) ? redirect : "/";
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
 
-  const requestLogin = async (path: string) => {
+  const requestLogin = async (path: string, signal: AbortSignal) => {
     const response = await fetch(path, {
-      method: "POST",
+      method: "POST", signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password })
     });
-    return { response, data: await response.json() as LoginResponse };
+    return { response, data: await response.json().catch(() => ({})) as LoginResponse };
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const admin = localStorage.getItem("adminToken");
+    const listener = localStorage.getItem("catbeerUserToken");
+    const isCurrent = () => {
+      if (controller.signal.aborted) return false;
+      if (localStorage.getItem("adminToken") === admin && localStorage.getItem("catbeerUserToken") === listener) return true;
+      setError("账号已在其他页面切换。请确认当前账号后重试。");
+      return false;
+    };
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setError("登录超时，请稍后重试。");
+      setIsSubmitting(false);
+    }, 20000);
     setError("");
     setIsSubmitting(true);
 
     try {
-      if (mode === "register") {
-        const registration = await requestLogin("/api/auth/password/register");
-        if (registration.response.ok && registration.data.token) {
-          localStorage.removeItem("adminToken");
-          localStorage.setItem("catbeerUserToken", registration.data.token);
-          window.dispatchEvent(new Event("catbeeruserchange"));
-          window.dispatchEvent(new Event("authchange"));
-          navigate(next, { replace: true });
+      const register = mode === "register";
+      const app = await requestLogin(register ? "/api/auth/password/register" : "/api/auth/password/login", controller.signal);
+      if (!isCurrent()) return;
+      if (app.response.ok && app.data.token) {
+        changeSession("catbeerUserToken", app.data.token);
+      } else if (register) {
+        setError(app.data.error || "注册失败，请稍后再试。");
+        return;
+      } else {
+        // The website may be configured with only map accounts.
+        const map = await requestLogin("/api/login", controller.signal);
+        if (!isCurrent()) return;
+        if (!map.response.ok || !map.data.token) {
+          const statuses = [app.response.status, map.response.status];
+          setError(statuses.includes(429) ? "尝试次数过多，请稍后再试。" :
+            statuses.some(status => status >= 500) ? "登录服务暂时不可用，请稍后再试。" : "用户名或密码不正确，请重试。");
           return;
         }
-        setError(registration.data.error || "注册失败，请稍后再试。");
-        return;
+        changeSession("adminToken", map.data.token);
       }
-
-      const appLogin = await requestLogin("/api/auth/password/login");
-      if (appLogin.response.ok && appLogin.data.token) {
-        localStorage.removeItem("adminToken");
-        localStorage.setItem("catbeerUserToken", appLogin.data.token);
-        window.dispatchEvent(new Event("catbeeruserchange"));
-        window.dispatchEvent(new Event("authchange"));
-        navigate(next, { replace: true });
-        return;
-      }
-
-      const mapLogin = await requestLogin("/api/login");
-      if (mapLogin.response.ok && mapLogin.data.token) {
-        localStorage.removeItem("catbeerUserToken");
-        localStorage.setItem("adminToken", mapLogin.data.token);
-        window.dispatchEvent(new Event("catbeeruserchange"));
-        window.dispatchEvent(new Event("authchange"));
-        navigate(next, { replace: true });
-        return;
-      }
-
-      setError("用户名或密码不正确，请重试。");
+      navigate(next, { replace: true });
     } catch {
-      setError("网络连接失败，请稍后再试。");
+      if (!controller.signal.aborted) setError("网络连接失败，请稍后再试。");
     } finally {
-      setIsSubmitting(false);
+      window.clearTimeout(timeout);
+      pending.current = null;
+      if (!controller.signal.aborted) setIsSubmitting(false);
     }
   };
 
@@ -124,7 +132,7 @@ export default function LoginPage() {
             </button>
           </form>
           <button
-            type="button"
+            type="button" disabled={isSubmitting}
             onClick={() => { setMode(mode === "login" ? "register" : "login"); setError(""); }}
             className="mt-5 w-full text-center text-sm text-white/55 transition-colors hover:text-white"
           >

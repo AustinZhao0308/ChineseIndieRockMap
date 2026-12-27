@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { compressImageForUpload, formatBytes, uploadLimitBytes } from "../lib/imageCompression";
+import { useSession, SessionStatus } from '../hooks/useSession';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, ClipboardCheck, Newspaper, ContactRound } from 'lucide-react';
 import BulkImportModal from '../components/BulkImportModal';
@@ -250,14 +252,6 @@ const cleanQrCodesForSave = (qrCodes: EventQrCodeForm[]) => {
 
 const adminTabs = ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots', 'releases', 'players', 'posts', 'review', 'accounts', 'app-users', 'assets', 'settings'] as const;
 type AdminTab = typeof adminTabs[number];
-type CurrentUser = {
-  role: 'admin' | 'label' | 'artist';
-  username: string;
-  displayName: string;
-  accountId?: number;
-  accountType?: string;
-  logoUrl?: string;
-};
 const labelEditorTabs: AdminTab[] = ['bands', 'events'];
 
 const adminNavGroups = [
@@ -295,10 +289,6 @@ const compactInputClass = "bg-black/50 border border-white/10 rounded-lg px-3 py
 const labelClass = "block text-xs font-medium uppercase tracking-wide text-gray-400";
 const emptyAssetSummary: ImageAssetSummary = { totalCount: 0, totalSize: 0, usedCount: 0, unusedCount: 0, unusedSize: 0 };
 const sourceImageMaxBytes = 8 * 1024 * 1024;
-const uploadImageMaxBytes = 300 * 1024;
-const compressSkipBytes = uploadImageMaxBytes;
-const compressTargetBytes = 260 * 1024;
-const compressMaxDimension = 1800;
 const unsupportedImageTypes = new Set(['image/svg+xml', 'image/gif']);
 
 const adminCopy: Record<AdminLanguage, Record<string, string>> = {
@@ -620,74 +610,6 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
   }
 };
 
-const blobFromCanvas = (canvas: HTMLCanvasElement, type: string, quality: number) => {
-  return new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
-};
-
-const getCompressedFileName = (fileName: string) => {
-  const baseName = fileName.replace(/\.[^.]+$/, '') || 'image';
-  return `${baseName}.webp`;
-};
-
-const compressImageFile = async (file: File) => {
-  if (!file.type.startsWith('image/') || file.size <= compressSkipBytes) {
-    return file;
-  }
-
-  const bitmap = await createImageBitmap(file).catch(() => null);
-  if (!bitmap) return file;
-
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    bitmap.close();
-    return file;
-  }
-
-  const initialScale = Math.min(1, compressMaxDimension / Math.max(bitmap.width, bitmap.height));
-  let width = Math.max(1, Math.round(bitmap.width * initialScale));
-  let height = Math.max(1, Math.round(bitmap.height * initialScale));
-  let bestBlob: Blob | null = null;
-  const qualities = [0.86, 0.78, 0.7, 0.62, 0.54, 0.46];
-
-  for (let resizeAttempt = 0; resizeAttempt < 4; resizeAttempt += 1) {
-    canvas.width = width;
-    canvas.height = height;
-    ctx.clearRect(0, 0, width, height);
-    ctx.drawImage(bitmap, 0, 0, width, height);
-
-    for (const quality of qualities) {
-      const blob = await blobFromCanvas(canvas, 'image/webp', quality);
-      if (!blob) continue;
-      if (!bestBlob || blob.size < bestBlob.size) bestBlob = blob;
-      if (blob.size <= compressSkipBytes && blob.size >= 180 * 1024) {
-        bitmap.close();
-        return new File([blob], getCompressedFileName(file.name), { type: 'image/webp', lastModified: Date.now() });
-      }
-      if (blob.size <= compressTargetBytes) {
-        bitmap.close();
-        return new File([blob], getCompressedFileName(file.name), { type: 'image/webp', lastModified: Date.now() });
-      }
-    }
-
-    const shrinkRatio = bestBlob?.size ? Math.sqrt(compressTargetBytes / bestBlob.size) : 0.82;
-    const nextScale = Math.max(0.72, Math.min(0.86, shrinkRatio * 0.96));
-    width = Math.max(1, Math.round(width * nextScale));
-    height = Math.max(1, Math.round(height * nextScale));
-  }
-
-  bitmap.close();
-  if (!bestBlob || bestBlob.size >= file.size) return file;
-  return new File([bestBlob], getCompressedFileName(file.name), { type: 'image/webp', lastModified: Date.now() });
-};
-
-const formatBytes = (bytes: number) => {
-  if (!bytes) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / Math.pow(1024, index)).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
-};
-
 function Field({ label, children, className = '' }: { label: string; children: React.ReactNode; className?: string }) {
   return (
     <label className={`block space-y-1.5 ${className}`}>
@@ -713,8 +635,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const editableTabs = labelWorkspace ? labelEditorTabs : adminTabs;
   const routeTab = editableTabs.find(tab => tab === requestedTab) ?? 'bands';
   const autoEditKeyRef = useRef('');
-  const [token, setToken] = useState(localStorage.getItem('adminToken'));
-  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  const { adminToken: token, user: currentUser } = useSession();
+  const pendingList = useRef<AbortController | null>(null);
+  const visibleTab = useRef<AdminTab | null>(null);
   const [bands, setBands] = useState<any[]>([]);
   const [venues, setVenues] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
@@ -729,6 +652,20 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const [accountEditorOpen, setAccountEditorOpen] = useState(false);
   const [savingForm, setSavingForm] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const formEpoch = useRef(0);
+  const uploadController = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    formEpoch.current++;
+    uploadController.current?.abort();
+  }, []);
+  const beginRecord = () => {
+    formEpoch.current++;
+    uploadController.current?.abort();
+    uploadController.current = null;
+    setImageAssetPicker(null);
+    setUploadingImage(false);
+    setSavingForm(false);
+  };
 
   const [locations, setLocations] = useState<any[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -756,8 +693,12 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
 
   const showMessage = (text: string, type: 'error' | 'success' = 'error') => {
     setMessage({ text, type });
-    setTimeout(() => setMessage(null), 3000);
   };
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
 
   // Form state
   const [isEditing, setIsEditing] = useState(false);
@@ -844,55 +785,28 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const cities = selectedProvince ? selectedProvince.cities : [];
 
   useEffect(() => {
-    fetch('/provincecity.json')
+    if (!canAccess) return;
+    const controller = new AbortController();
+    fetch('/provincecity.json', { signal: controller.signal })
       .then(res => res.json())
       .then(data => {
-        if (data && data['地区']) {
-          setLocations(data['地区']);
-        }
+        if (!controller.signal.aborted && Array.isArray(data?.['地区'])) setLocations(data['地区']);
       })
-      .catch(err => console.error('Failed to load locations', err));
-  }, []);
+      .catch(() => { if (!controller.signal.aborted) showMessage('地区列表加载失败，请刷新后再编辑'); });
+    return () => controller.abort();
+  }, [canAccess]);
 
   useEffect(() => {
     localStorage.setItem('adminLanguage', adminLanguage);
   }, [adminLanguage]);
 
   useEffect(() => {
-    const syncToken = () => {
-      const nextToken = localStorage.getItem('adminToken');
-      setToken(nextToken);
-      if (!nextToken) setCurrentUser(null);
-    };
-    window.addEventListener('storage', syncToken);
-    window.addEventListener('authchange', syncToken);
+    visibleTab.current = activeTab;
+    if (token && canAccess) void fetchData();
     return () => {
-      window.removeEventListener('storage', syncToken);
-      window.removeEventListener('authchange', syncToken);
+      visibleTab.current = null;
+      pendingList.current?.abort();
     };
-  }, []);
-
-  useEffect(() => {
-    if (!token) {
-      setCurrentUser(null);
-      return;
-    }
-
-    fetch('/api/me', {
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-      .then(res => {
-        if (!res.ok) throw new Error('Invalid session');
-        return res.json();
-      })
-      .then(data => {
-        setCurrentUser(data.user);
-      })
-      .catch(() => handleLogout());
-  }, [token]);
-
-  useEffect(() => {
-    if (token && canAccess) fetchData();
   }, [token, canAccess, activeTab]);
 
   useEffect(() => {
@@ -903,110 +817,76 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     });
   }, [isLabelEditor, currentUser?.accountId, isEditing]);
 
-  const fetchAdminAccounts = async () => {
-    const res = await fetch('/api/accounts', {
-      headers: { 'Authorization': `Bearer ${token}` }
-    });
-    if (res.status === 401 || res.status === 403) {
-      handleLogout();
-      showMessage('登录已过期，请重新登录', 'error');
-      return [];
-    }
-    if (!res.ok) {
-      const data = await res.json();
-      showMessage(data.error || 'Failed to load accounts');
-      return [];
-    }
-    return res.json();
+  const handleLogout = () => {
+    if (localStorage.getItem('adminToken') !== token) return;
+    localStorage.removeItem('adminToken');
+    window.dispatchEvent(new Event('authchange'));
   };
 
   const fetchData = async () => {
+    if (visibleTab.current !== activeTab) return;
+    pendingList.current?.abort();
+    if (['players', 'releases', 'review', 'posts', 'app-users', 'settings'].includes(activeTab)) {
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    pendingList.current = controller;
+    const { signal } = controller;
+
+    const read = async (path: string, authenticated = false) => {
+      const res = await fetch('/api/' + path, {
+        signal, headers: authenticated ? { Authorization: `Bearer ${token}` } : undefined
+      });
+      if (!signal.aborted && authenticated && res.status === 401) handleLogout();
+      if (!res.ok) throw new Error('读取失败，请重试');
+      const data = await res.json();
+      if (path !== 'admin/assets' && !Array.isArray(data)) throw new Error('数据格式错误');
+      return data;
+    };
+
     setLoading(true);
     try {
       if (activeTab === 'assets') {
         if (!isAdmin) return;
-        const res = await fetch('/api/admin/assets', {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-
-        if (res.status === 401 || res.status === 403) {
-          handleLogout();
-          showMessage('登录已过期，请重新登录', 'error');
-          return;
-        }
-
-        const data = await res.json();
-        if (!res.ok) {
-          showMessage(data.error || 'Failed to load image assets');
-          return;
-        }
-
+        const data = await read('admin/assets', true);
+        if (signal.aborted) return;
         setImageAssets(data.assets || []);
         setImageAssetSummary(data.summary || emptyAssetSummary);
-        return;
-      }
-
-      if (activeTab === 'players' || activeTab === 'releases' || activeTab === 'review' || activeTab === 'posts' || activeTab === 'app-users') return;
-
-      if (activeTab === 'events') {
-        const [eventsData, bandsData, venuesData, accountsData] = await Promise.all([
-          fetch('/api/featured_events').then(res => res.json()),
-          fetch('/api/bands').then(res => res.json()),
-          fetch('/api/venues').then(res => res.json()),
-          isAdmin ? fetchAdminAccounts() : Promise.resolve(currentUser?.accountId ? [{
-            id: currentUser.accountId,
-            account_type: 'label',
-            username: currentUser.username,
-            display_name: currentUser.displayName
-          }] : [])
+      } else if (activeTab === 'events' || activeTab === 'bands') {
+        const labelAccount = currentUser?.accountId ? [{
+          id: currentUser.accountId, account_type: 'label', username: currentUser.username, display_name: currentUser.displayName
+        }] : [];
+        const [bandsData, accountsData, eventsData, venuesData] = await Promise.all([
+          read('bands'), isAdmin ? read('accounts', true) : labelAccount,
+          activeTab === 'events' ? read('featured_events') : null,
+          activeTab === 'events' ? read('venues') : null
         ]);
-        setEvents(isLabelEditor ? eventsData.filter((event: any) => Number(event.label_account_id) === Number(currentUser?.accountId)) : eventsData);
-        setBands(isLabelEditor ? bandsData.filter((band: any) => Number(band.label_account_id) === Number(currentUser?.accountId)) : bandsData);
-        setVenues(venuesData);
+        if (signal.aborted) return;
+        const owned = (items: any[]) => isLabelEditor
+          ? items.filter(item => Number(item.label_account_id) === Number(currentUser?.accountId)) : items;
+        setBands(owned(bandsData));
         setAccounts(accountsData);
-        return;
+        if (eventsData && venuesData) {
+          setEvents(owned(eventsData));
+          setVenues(venuesData);
+        }
+      } else {
+        const data = await read(activeTab, activeTab === 'accounts');
+        if (signal.aborted) return;
+        if (activeTab === 'venues') setVenues(data);
+        if (activeTab === 'rehearsal_rooms') setRehearsalRooms(data);
+        if (activeTab === 'accounts') setAccounts(data);
+        if (activeTab === 'spots') setSpots(data);
       }
-
-      if (activeTab === 'bands') {
-        const [bandsData, accountsData] = await Promise.all([
-          fetch('/api/bands').then(res => res.json()),
-          isAdmin ? fetchAdminAccounts() : Promise.resolve(currentUser?.accountId ? [{
-            id: currentUser.accountId,
-            account_type: 'label',
-            username: currentUser.username,
-            display_name: currentUser.displayName
-          }] : [])
-        ]);
-        setBands(isLabelEditor ? bandsData.filter((band: any) => Number(band.label_account_id) === Number(currentUser?.accountId)) : bandsData);
-        setAccounts(accountsData);
-        return;
-      }
-
-      const endpoint = activeTab === 'venues' ? '/api/venues' : activeTab === 'rehearsal_rooms' ? '/api/rehearsal_rooms' : activeTab === 'accounts' ? '/api/accounts' : '/api/spots';
-      const res = await fetch(endpoint, activeTab === 'accounts' ? {
-        headers: { 'Authorization': `Bearer ${token}` }
-      } : undefined);
-      if (res.status === 401 || res.status === 403) {
-        handleLogout();
-        showMessage('登录已过期，请重新登录', 'error');
-        return;
-      }
-      const data = await res.json();
-      if (activeTab === 'venues') setVenues(data);
-      else if (activeTab === 'rehearsal_rooms') setRehearsalRooms(data);
-      else if (activeTab === 'accounts') setAccounts(data);
-      else if (activeTab === 'spots') setSpots(data);
-    } catch (err) {
-      console.error(err);
+    } catch (error) {
+      if (!signal.aborted) showMessage(error instanceof Error ? error.message : '读取失败，请重试');
     } finally {
-      setLoading(false);
+      if (pendingList.current === controller) {
+        pendingList.current = null;
+        if (!signal.aborted) setLoading(false);
+      }
     }
-  };
-
-  const handleLogout = () => {
-    setToken(null);
-    localStorage.removeItem('adminToken');
-    window.dispatchEvent(new Event('authchange'));
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -1039,7 +919,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     }
   };
 
-  const uploadImageFile = async (file: File, options?: { eventCategory?: 'poster' | 'qr' | 'recap'; stopId?: string }) => {
+  const uploadImageFile = async (file: File, signal: AbortSignal, options?: { eventCategory?: 'poster' | 'qr' | 'recap'; stopId?: string }) => {
     if (unsupportedImageTypes.has(file.type)) {
       showMessage(t('unsupportedImageType'), 'error');
       return null;
@@ -1050,8 +930,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       return null;
     }
 
-    const fileToUpload = await compressImageFile(file);
-    if (fileToUpload.size > uploadImageMaxBytes) {
+    const fileToUpload = await compressImageForUpload(file, uploadLimitBytes).catch(() => file);
+    if (signal.aborted || localStorage.getItem('adminToken') !== token) return null;
+    if (fileToUpload.size > uploadLimitBytes) {
       showMessage(t('compressedImageTooLarge'), 'error');
       return null;
     }
@@ -1068,12 +949,13 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       : '/api/upload';
 
     const res = await fetch(endpoint, {
-      method: 'POST',
+      method: 'POST', signal,
       headers: {
         'Authorization': `Bearer ${token}`
       },
       body: uploadData
     });
+    if (signal.aborted) return null;
 
     if (res.status === 401 || res.status === 403) {
       handleLogout();
@@ -1091,7 +973,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   };
 
   const openImageAssetPicker = (onSelect: (url: string) => void) => {
-    setImageAssetPicker({ onSelect });
+    if (!uploadingImage && !savingForm) setImageAssetPicker({ onSelect });
   };
 
   const handleDeleteUnusedAsset = async (asset: ImageAsset) => {
@@ -1126,94 +1008,50 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     }
   };
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || uploadingImage) return;
-
-    if (activeTab === 'events' && !formData.slug.trim()) {
-      showMessage('Please set event slug before uploading event images');
+  const attachImage = async (
+    input: HTMLInputElement, onSuccess: (url: string) => void,
+    eventCategory?: 'poster' | 'qr' | 'recap', stopId?: string
+  ) => {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || uploadController.current || savingForm) return;
+    if (eventCategory && !formData.slug.trim()) {
+      showMessage(adminLanguage === 'zh' ? '上传前请先填写演出链接名。' : 'Set the event slug before uploading.');
       return;
     }
-
+    const controller = new AbortController();
+    uploadController.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 60000);
     setUploadingImage(true);
     try {
-      showMessage('Uploading image...', 'success');
-      const url = await uploadImageFile(file, activeTab === 'events' ? { eventCategory: 'poster' } : undefined);
+      showMessage(adminLanguage === 'zh' ? '正在上传图片…' : 'Uploading image…', 'success');
+      const url = await uploadImageFile(file, controller.signal, { eventCategory, stopId });
+      if (uploadController.current !== controller) return;
+      if (controller.signal.aborted) throw new Error();
       if (url) {
-        setFormData(prev => ({ ...prev, image_url: url }));
-        showMessage('Image uploaded successfully', 'success');
+        onSuccess(url);
+        showMessage(adminLanguage === 'zh' ? '图片已上传' : 'Image uploaded', 'success');
       }
-    } catch (err) {
-      showMessage('Network error during upload');
+    } catch {
+      if (uploadController.current === controller) showMessage(adminLanguage === 'zh' ? '图片上传未完成，请检查网络。' : 'Upload failed. Check your connection.');
     } finally {
-      e.target.value = '';
-      setUploadingImage(false);
-    }
-  };
-
-  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    try {
-      showMessage('Uploading logo...', 'success');
-      const url = await uploadImageFile(file);
-      if (url) {
-        setFormData(prev => ({ ...prev, logo_url: url }));
-        showMessage('Logo uploaded successfully', 'success');
-      }
-    } catch (err) {
-      showMessage('Network error during upload');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
-  const handleRemoveLogo = async () => {
-    const currentUrl = formData.logo_url;
-    if (!currentUrl) return;
-
-    if (currentUrl.startsWith('/uploads/')) {
-      try {
-        await fetch('/api/upload', {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ url: currentUrl })
-        });
-      } catch (err) {
-        console.error('Failed to delete logo from server', err);
+      window.clearTimeout(timeout);
+      if (uploadController.current === controller) {
+        uploadController.current = null;
+        setUploadingImage(false);
       }
     }
-
-    setFormData(prev => ({ ...prev, logo_url: '' }));
   };
 
-  const handleRemoveImage = async () => {
-    const currentUrl = formData.image_url;
-    if (!currentUrl) return;
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) =>
+    attachImage(e.currentTarget, url => setFormData(prev => ({ ...prev, image_url: url })), activeTab === 'events' ? 'poster' : undefined);
 
-    // If it's a local upload, delete it from server
-    if (currentUrl.startsWith('/uploads/')) {
-      try {
-        await fetch('/api/upload', {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ url: currentUrl })
-        });
-      } catch (err) {
-        console.error('Failed to delete image from server', err);
-      }
-    }
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) =>
+    attachImage(e.currentTarget, url => setFormData(prev => ({ ...prev, logo_url: url })));
 
-    // Clear the form data
-    setFormData(prev => ({ ...prev, image_url: '' }));
-  };
+  // Removing an unsaved reference must not delete a file selected from the shared library.
+  const handleRemoveLogo = () => setFormData(prev => ({ ...prev, logo_url: '' }));
+  const handleRemoveImage = () => setFormData(prev => ({ ...prev, image_url: '' }));
 
   const handleProvinceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const provId = e.target.value;
@@ -1306,17 +1144,20 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   };
 
   const updateQrCode = (index: number, patch: Partial<EventQrCodeForm>) => {
-    const nextQrCodes = [...formData.qr_codes];
-    nextQrCodes[index] = { ...nextQrCodes[index], ...patch };
-    setFormData({ ...formData, qr_codes: nextQrCodes });
+    setFormData(prev => ({
+      ...prev,
+      qr_codes: prev.qr_codes.map((qr, i) => i === index ? { ...qr, ...patch } : qr)
+    }));
   };
 
   const updateRecapPhoto = (stopIndex: number, photoIndex: number, patch: Partial<EventRecapPhotoForm>) => {
-    const nextStops = [...formData.stops];
-    const photos = [...nextStops[stopIndex].recap_photos];
-    photos[photoIndex] = { ...photos[photoIndex], ...patch };
-    nextStops[stopIndex] = { ...nextStops[stopIndex], recap_photos: photos };
-    setFormData({ ...formData, stops: nextStops });
+    setFormData(prev => ({
+      ...prev,
+      stops: prev.stops.map((stop, i) => i !== stopIndex ? stop : {
+        ...stop,
+        recap_photos: stop.recap_photos.map((photo, j) => j === photoIndex ? { ...photo, ...patch } : photo)
+      })
+    }));
   };
 
   const updateRecapVideo = (stopIndex: number, patch: Partial<EventRecapVideoForm>) => {
@@ -1328,110 +1169,32 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     setFormData({ ...formData, stops: nextStops });
   };
 
-  const handleQrImageUpload = async (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleQrImageUpload = (index: number, e: React.ChangeEvent<HTMLInputElement>) =>
+    attachImage(e.currentTarget, url => updateQrCode(index, { image_url: url }), 'qr');
 
-    if (!formData.slug.trim()) {
-      showMessage('Please set event slug before uploading QR images');
-      return;
-    }
-
-    try {
-      showMessage('Uploading QR image...', 'success');
-      const url = await uploadImageFile(file, { eventCategory: 'qr' });
-      if (url) {
-        updateQrCode(index, { image_url: url });
-        showMessage('QR image uploaded successfully', 'success');
-      }
-    } catch (err) {
-      showMessage('Network error during upload');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
-  const handleRecapPhotoUpload = async (stopIndex: number, photoIndex: number, e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!formData.slug.trim()) {
-      showMessage('Please set event slug before uploading recap photos');
-      return;
-    }
-
+  const handleRecapPhotoUpload = (stopIndex: number, photoIndex: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const stop = formData.stops[stopIndex];
     const stopId = stop.id || stop.label || `stop-${stopIndex + 1}`;
-
-    try {
-      showMessage('Uploading recap photo...', 'success');
-      const url = await uploadImageFile(file, { eventCategory: 'recap', stopId });
-      if (url) {
-        updateRecapPhoto(stopIndex, photoIndex, { image_url: url });
-        showMessage('Recap photo uploaded successfully', 'success');
-      }
-    } catch (err) {
-      showMessage('Network error during upload');
-    } finally {
-      e.target.value = '';
-    }
+    return attachImage(e.currentTarget, url => updateRecapPhoto(stopIndex, photoIndex, { image_url: url }), 'recap', stopId);
   };
 
-  const removeRecapPhoto = async (stopIndex: number, photoIndex: number) => {
-    const photo = formData.stops[stopIndex].recap_photos[photoIndex];
-    if (photo?.image_url?.startsWith('/uploads/')) {
-      try {
-        await fetch('/api/upload', {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ url: photo.image_url })
-        });
-      } catch (err) {
-        console.error('Failed to delete recap photo from server', err);
-      }
-    }
-
-    const nextStops = [...formData.stops];
-    nextStops[stopIndex] = {
-      ...nextStops[stopIndex],
-      recap_photos: nextStops[stopIndex].recap_photos.filter((_, i) => i !== photoIndex)
-    };
-    setFormData({ ...formData, stops: nextStops });
+  const removeRecapPhoto = (stopIndex: number, photoIndex: number) => {
+    updateStop(stopIndex, { recap_photos: formData.stops[stopIndex].recap_photos.filter((_, i) => i !== photoIndex) });
   };
 
-  const removeQrCode = async (index: number) => {
-    const qrCode = formData.qr_codes[index];
-    if (qrCode?.image_url?.startsWith('/uploads/')) {
-      try {
-        await fetch('/api/upload', {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ url: qrCode.image_url })
-        });
-      } catch (err) {
-        console.error('Failed to delete QR image from server', err);
-      }
-    }
-
-    setFormData({
-      ...formData,
-      qr_codes: formData.qr_codes.filter((_, i) => i !== index)
-    });
+  const removeQrCode = (index: number) => {
+    setFormData(prev => ({ ...prev, qr_codes: prev.qr_codes.filter((_, i) => i !== index) }));
   };
+
+  const recordEndpoint = activeTab === 'events' ? '/api/featured_events' : '/api/' + activeTab;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingForm || uploadingImage) return;
+    if (savingForm || uploadingImage || localStorage.getItem('adminToken') !== token) return;
+    const epoch = formEpoch.current;
     setSavingForm(true);
     try {
-      const endpoint = activeTab === 'bands' ? '/api/bands' : activeTab === 'venues' ? '/api/venues' : activeTab === 'events' ? '/api/featured_events' : activeTab === 'rehearsal_rooms' ? '/api/rehearsal_rooms' : activeTab === 'accounts' ? '/api/accounts' : '/api/spots';
-      const url = isEditing ? `${endpoint}/${currentId}` : endpoint;
+      const url = isEditing ? `${recordEndpoint}/${currentId}` : recordEndpoint;
       const method = isEditing ? 'PUT' : 'POST';
       
       const payload = { ...formData } as any;
@@ -1497,7 +1260,11 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         body: JSON.stringify(payload)
       });
 
-      if (res.status === 401 || res.status === 403) {
+      if (epoch !== formEpoch.current) {
+        if (res.ok) void fetchData();
+        return;
+      }
+      if (res.status === 401) {
         handleLogout();
         showMessage('登录已过期，请重新登录', 'error');
         return;
@@ -1510,6 +1277,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         } else {
           if (!isEditing) {
             const saved = await res.json();
+            if (epoch !== formEpoch.current) return;
             setCurrentId(Number(saved.id));
             setIsEditing(true);
           }
@@ -1522,24 +1290,30 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         showMessage(adminLanguage === 'zh' ? (isEditing ? '已保存更改' : '已添加') : (isEditing ? 'Updated successfully' : 'Added successfully'), 'success');
       } else {
         const data = await res.json();
-        showMessage(data.error || 'Failed to save');
+        if (epoch === formEpoch.current) showMessage(data.error || 'Failed to save');
       }
     } catch (err) {
-      showMessage('Network error');
+      if (epoch === formEpoch.current) showMessage('Network error');
     } finally {
-      setSavingForm(false);
+      if (epoch === formEpoch.current) setSavingForm(false);
     }
   };
 
   const handleDelete = async (id: number) => {
+    if (savingForm || uploadingImage || localStorage.getItem('adminToken') !== token) return;
+    const epoch = formEpoch.current;
+    setSavingForm(true);
     try {
-      const endpoint = activeTab === 'bands' ? '/api/bands' : activeTab === 'venues' ? '/api/venues' : activeTab === 'events' ? '/api/featured_events' : activeTab === 'rehearsal_rooms' ? '/api/rehearsal_rooms' : activeTab === 'accounts' ? '/api/accounts' : '/api/spots';
-      const res = await fetch(`${endpoint}/${id}`, {
+      const res = await fetch(`${recordEndpoint}/${id}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
 
-      if (res.status === 401 || res.status === 403) {
+      if (epoch !== formEpoch.current) {
+        if (res.ok) void fetchData();
+        return;
+      }
+      if (res.status === 401) {
         handleLogout();
         showMessage('登录已过期，请重新登录', 'error');
         return;
@@ -1552,14 +1326,17 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         showMessage(adminLanguage === 'zh' ? '已删除' : 'Deleted successfully', 'success');
       } else {
         const data = await res.json().catch(() => null);
-        showMessage(data?.error || 'Failed to delete');
+        if (epoch === formEpoch.current) showMessage(data?.error || 'Failed to delete');
       }
     } catch (err) {
-      showMessage('Network error');
+      if (epoch === formEpoch.current) showMessage('Network error');
+    } finally {
+      if (epoch === formEpoch.current) setSavingForm(false);
     }
   };
 
   const handleEdit = (item: any) => {
+    beginRecord();
     setIsEditing(true);
     setCurrentId(item.id);
     
@@ -1641,6 +1418,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   };
 
   const resetForm = (tab: AdminTab = activeTab) => {
+    beginRecord();
     setIsEditing(false);
     setCurrentId(null);
     setBandHub({ id: null, slug: '', savedSlug: '', links: [], linksEdited: false });
@@ -1697,17 +1475,15 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     setSearchQuery(target.title || target.slug || '');
   }, [canAccess, activeTab, routeTab, requestedEdit, events]);
 
+  const labelOptions = useMemo(() => accounts
+    .filter(account => account.account_type === 'label')
+    .sort((a, b) => (a.display_name || '').localeCompare(b.display_name || '', 'zh-Hans-CN')), [accounts]);
+
   if (!token) {
     return <Navigate to={`/login?next=${encodeURIComponent(`${location.pathname}${location.search}`)}`} replace />;
   }
 
-  if (!currentUser) {
-    return (
-      <div className="min-h-[100dvh] bg-[#0a0502] flex items-center justify-center text-[#ff4e00] font-mono">
-        Loading Account...
-      </div>
-    );
-  }
+  if (!currentUser) return <SessionStatus />;
 
   if (!canAccess) {
     return <Navigate to={isLabelEditor && !labelWorkspace ? `/label-workspace${location.search}` : '/'} replace />;
@@ -1717,9 +1493,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const activeNavItem = adminNavGroups.flatMap(group => [...group.items]).find(item => item.tab === activeTab);
   const currentList = activeTab === 'bands' ? bands : activeTab === 'venues' ? venues : activeTab === 'events' ? events : activeTab === 'rehearsal_rooms' ? rehearsalRooms : activeTab === 'accounts' ? accounts : activeTab === 'spots' ? spots : [];
 
-  const filteredList = currentList.filter(item => {
-    if (!searchQuery) return true;
-    const query = searchQuery.trim().toLowerCase();
+  const query = searchQuery.trim().toLowerCase();
+  const filteredList = !query ? currentList : currentList.filter(item => {
     if (activeTab === 'bands') return [item.name, item.name_zh, item.province_zh, item.city_zh, item.genre]
       .some(value => String(value ?? '').toLowerCase().includes(query));
     if (activeTab === 'events') {
@@ -1740,23 +1515,19 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     }
   });
 
-  const filteredAssets = imageAssets.filter(asset => {
+  const filteredAssets = activeTab !== 'assets' ? [] : imageAssets.filter(asset => {
     if (assetFilter === 'unused' && asset.used) return false;
-    if (!searchQuery) return true;
-    const query = searchQuery.toLowerCase();
+    if (!query) return true;
     return asset.path.toLowerCase().includes(query) ||
       asset.url.toLowerCase().includes(query) ||
       asset.references.some(ref => ref.title.toLowerCase().includes(query) || ref.type.toLowerCase().includes(query));
   });
 
-  const labelOptions = accounts
-    .filter(account => account.account_type === 'label')
-    .sort((a, b) => (a.display_name || '').localeCompare(b.display_name || '', 'zh-Hans-CN'));
   const visibleLabelOptions = isLabelEditor && currentUser?.accountId
     ? labelOptions.filter(account => Number(account.id) === Number(currentUser.accountId))
     : labelOptions;
   const mainLineupBandIds = Array.from(new Set(formData.lineup.flatMap(day => day.bandIds || [])));
-  const filteredLineupBands = bands.filter(band => {
+  const filteredLineupBands = activeTab !== 'events' ? [] : bands.filter(band => {
     if (mainLineupBandIds.includes(band.band_id)) return false;
     const query = lineupBandQuery.trim().toLowerCase();
     if (!query) return true;
@@ -1812,6 +1583,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   );
   const eventStops = formData.stops.length ? formData.stops : [createEmptyStop(0, 'single')];
   const setEventMode = (mode: EventMode) => {
+    if (mode === 'single' && formData.stops.length > 1 && !window.confirm(adminLanguage === 'zh'
+      ? '改为单场只保留第一站。确定移除其他场次吗？'
+      : 'Switching to a single show keeps only the first stop. Remove the other stops?')) return;
     setEventModeState(mode);
     if (mode === 'single') {
       const firstStop = formData.stops[0] || createEmptyStop(0, 'single');
@@ -2030,11 +1804,11 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                   {filteredAssets.map(asset => (
                     <div key={asset.url} className={`grid grid-cols-1 lg:grid-cols-[96px_minmax(0,1fr)_220px] gap-4 rounded-lg border p-4 bg-black/30 ${asset.used ? 'border-white/5' : 'border-yellow-500/30'}`}>
                       <a href={asset.url} target="_blank" rel="noreferrer" className="block h-24 w-24 overflow-hidden rounded-lg border border-white/10 bg-black/50">
-                        <img src={asset.url} alt={asset.filename} className="h-full w-full object-cover" />
+                        <img loading="lazy" decoding="async" src={asset.url} alt={asset.filename} className="h-full w-full object-cover" />
                       </a>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2 mb-2">
-                          <span className="font-medium text-white truncate">{asset.filename}</span>
+                          <span className="font-medium text-white wrap-anywhere">{asset.filename}</span>
                           <span className={`text-[10px] px-2 py-0.5 rounded-full ${asset.used ? 'bg-green-500/10 text-green-400' : 'bg-yellow-500/10 text-yellow-400'}`}>
                             {asset.used ? 'Used' : 'Unused'}
                           </span>
@@ -2042,7 +1816,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                         <div className="text-xs text-gray-500 font-mono break-all">{asset.url}</div>
                         <div className="mt-3 flex flex-wrap gap-2">
                           {asset.references.length > 0 ? asset.references.map((ref, index) => (
-                            <span key={`${ref.field}-${index}`} className="text-xs bg-white/5 text-gray-300 px-2 py-1 rounded">
+                            <span key={`${ref.field}-${index}`} className="wrap-anywhere text-xs bg-white/5 text-gray-300 px-2 py-1 rounded">
                               {ref.type}: {ref.title}
                             </span>
                           )) : (
@@ -2205,8 +1979,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                                 handleEdit(item);
                                 recordFormRef.current?.scrollIntoView({ block: 'start' });
                               }}>
-                              <span className="block truncate text-sm font-semibold">{title}</span>
-                              <span className="mt-0.5 block truncate text-xs text-white/55">{details.filter(Boolean).join(' · ')}</span>
+                              <span className="block wrap-anywhere text-sm font-semibold">{title}</span>
+                              <span className="mt-0.5 block wrap-anywhere text-xs text-white/55">{details.filter(Boolean).join(' · ')}</span>
                               {item.is_active && <span className="mt-0.5 block text-xs text-orange-300">{t('featuredRecord')}</span>}
                             </button>
                             <button type="button" disabled={savingForm || uploadingImage} aria-label={`${t('delete')} ${title}`} onClick={() => setConfirmDeleteId(item.id)}
@@ -2251,7 +2025,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                 </button>
               )}
             </div>
-            <form onSubmit={handleSubmit} className={`space-y-5 ${isAccountTab ? 'px-4 pt-4 sm:px-5' : ''}`}>
+            <form inert={savingForm} aria-busy={savingForm || uploadingImage} onSubmit={handleSubmit} className={`space-y-5 ${isAccountTab ? 'px-4 pt-4 sm:px-5' : ''}`}>
               {activeTab === 'bands' ? <>
                 <RecordEditSection id="band-basics" title="基础资料">
                   <div className="grid gap-4 sm:grid-cols-2">
@@ -2304,7 +2078,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           <button type="button" aria-pressed={imageInputType === 'url'} onClick={() => setImageInputType(value => value === 'url' ? 'upload' : 'url')}
                             className="rounded-md border border-white/10 px-2.5 py-1.5 text-xs text-white/70 hover:bg-white/5 aria-pressed:bg-white/10">用网址</button>
                         </div>
-                        {imageInputType === 'url' && <input aria-label="封面图片网址" inputMode="url" placeholder="https://…" value={formData.image_url}
+                        {imageInputType === 'url' && <input aria-label="封面图片网址" inputMode="url" placeholder="https://…" disabled={uploadingImage} value={formData.image_url}
                           onChange={event => setFormData({ ...formData, image_url: event.target.value })} className={compactInputClass} />}
                         <p className="text-xs leading-5 text-white/55">上传的图片会自动压缩至 300 KB 以内。</p>
                         {formData.image_url && <button type="button" onClick={() => setFormData(prev => ({ ...prev, image_url: '' }))}
@@ -2415,7 +2189,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               {activeTab === 'events' ? (
                 <>
                   <Field label={t('slug')}>
-                    <input required placeholder="e.g. tingkaozai-night-decides-acoustic-live" value={formData.slug} onChange={e => setFormData({...formData, slug: e.target.value})} className={inputClass} />
+                    <input required placeholder="e.g. tingkaozai-night-decides-acoustic-live" disabled={uploadingImage} value={formData.slug} onChange={e => setFormData({...formData, slug: e.target.value})} className={inputClass} />
                   </Field>
                   <Field label={t('eventTitle')}>
                     <input required placeholder={t('eventTitle')} value={formData.title} onChange={e => setFormData({...formData, title: e.target.value})} className={inputClass} />
@@ -2463,14 +2237,14 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       <div className="flex gap-2 rounded-lg border border-white/10 bg-black/50 p-1">
                         <button
                           type="button"
-                          onClick={() => setEventMode('single')}
+                          disabled={uploadingImage} onClick={() => setEventMode('single')}
                           className={`rounded-md px-3 py-1.5 text-xs transition-colors ${eventMode === 'single' ? 'bg-[#ff4e00] text-white' : 'text-gray-400 hover:text-white'}`}
                         >
                           {t('singleEvent')}
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEventMode('tour')}
+                          disabled={uploadingImage} onClick={() => setEventMode('tour')}
                           className={`rounded-md px-3 py-1.5 text-xs transition-colors ${eventMode === 'tour' ? 'bg-[#ff4e00] text-white' : 'text-gray-400 hover:text-white'}`}
                         >
                           {t('tourEvent')}
@@ -2537,7 +2311,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                     <div className="flex items-center justify-between">
                       <span className={labelClass}>{t('logo')}</span>
                       {formData.logo_url && (
-                        <button type="button" onClick={handleRemoveLogo} className="text-xs text-red-400 hover:text-red-300">
+                        <button type="button" disabled={uploadingImage} onClick={handleRemoveLogo} className="text-xs text-red-400 hover:text-red-300">
                           Remove
                         </button>
                       )}
@@ -2550,9 +2324,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       >
                         {t('chooseExisting')}
                       </button>
-                      <input type="file" accept="image/*" onChange={handleLogoUpload} className={`${inputClass} file:mr-4 file:py-1 file:px-3 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
+                      <input type="file" accept="image/*" disabled={uploadingImage} onChange={handleLogoUpload} className={`${inputClass} file:mr-4 file:py-1 file:px-3 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
                     </div>
-                    <input placeholder={t('pasteLogoUrl')} value={formData.logo_url} onChange={e => setFormData({...formData, logo_url: e.target.value})} className={inputClass} />
+                    <input placeholder={t('pasteLogoUrl')} disabled={uploadingImage} value={formData.logo_url} onChange={e => setFormData({...formData, logo_url: e.target.value})} className={inputClass} />
                     {formData.logo_url && (
                       <img src={formData.logo_url} alt="Logo preview" className="h-20 w-20 rounded-xl border border-white/10 bg-white object-contain p-2" />
                     )}
@@ -2697,9 +2471,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       {eventMode === 'tour' && (
                         <div className="flex justify-between items-center gap-2">
                           <input value={stop.label} onChange={e => updateStop(stopIndex, { label: e.target.value })} className="bg-transparent border-b border-white/10 px-1 py-1 text-sm text-[#ff4e00] font-mono focus:outline-none focus:border-[#ff4e00] flex-1" placeholder={`${t('stopName')}，e.g. 宁波站`} />
-                          <button type="button" onClick={() => {
+                          <button type="button" disabled={uploadingImage || formData.stops.length <= 1} className="text-gray-500 hover:text-red-400 disabled:opacity-30" onClick={() => {
                             setFormData({...formData, stops: formData.stops.filter((_, i) => i !== stopIndex)});
-                          }} className="text-gray-500 hover:text-red-400"><X size={14}/></button>
+                          }}><X size={14}/></button>
                         </div>
                       )}
 
@@ -2735,7 +2509,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                             <option key={v.venue_id} value={v.venue_id}>{v.name_zh || v.name}</option>
                           ))}
                         </select>
-                        <div className="bg-black/30 border border-white/10 rounded px-3 py-2 text-xs text-gray-400 truncate">
+                        <div className="bg-black/30 border border-white/10 rounded px-3 py-2 text-xs text-gray-400 wrap-anywhere">
                           {(() => {
                             const venue = venues.find(v => v.venue_id === stop.venue_id);
                             return venue ? `${venue.name_zh || venue.name} · ${venue.city_zh || ''}` : t('venueHint');
@@ -2881,11 +2655,11 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           <div key={photoIndex} className="space-y-2 rounded-lg border border-white/5 bg-black/30 p-3">
                             <div className="grid grid-cols-[1fr_auto] gap-2 items-center">
                               <input placeholder={t('photoTitle')} value={photo.title} onChange={e => updateRecapPhoto(stopIndex, photoIndex, { title: e.target.value })} className={compactInputClass} />
-                              <button type="button" onClick={() => removeRecapPhoto(stopIndex, photoIndex)} className="text-gray-500 hover:text-red-400"><X size={14}/></button>
+                              <button type="button" disabled={uploadingImage} onClick={() => removeRecapPhoto(stopIndex, photoIndex)} className="text-gray-500 hover:text-red-400"><X size={14}/></button>
                             </div>
                             <input placeholder={t('caption')} value={photo.caption} onChange={e => updateRecapPhoto(stopIndex, photoIndex, { caption: e.target.value })} className={compactInputClass} />
                             <div className="grid grid-cols-1 @[35rem]/editor:grid-cols-[1fr_auto] gap-2">
-                              <input placeholder={t('photoImageUrl')} value={photo.image_url} onChange={e => updateRecapPhoto(stopIndex, photoIndex, { image_url: e.target.value })} className={compactInputClass} />
+                              <input placeholder={t('photoImageUrl')} disabled={uploadingImage} value={photo.image_url} onChange={e => updateRecapPhoto(stopIndex, photoIndex, { image_url: e.target.value })} className={compactInputClass} />
                               <div className="flex flex-col sm:flex-row gap-2">
                                 <button
                                   type="button"
@@ -2894,7 +2668,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                                 >
                                   {t('chooseExisting')}
                                 </button>
-                                <input type="file" accept="image/*" onChange={e => handleRecapPhotoUpload(stopIndex, photoIndex, e)} className={`${compactInputClass} @[35rem]/editor:w-44 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
+                                <input type="file" accept="image/*" disabled={uploadingImage} onChange={e => handleRecapPhotoUpload(stopIndex, photoIndex, e)} className={`${compactInputClass} @[35rem]/editor:w-44 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
                               </div>
                             </div>
                             {photo.image_url && (
@@ -2931,13 +2705,13 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           onChange={e => updateQrCode(qrIndex, { title: e.target.value })}
                           className="bg-transparent border-b border-white/10 px-1 py-1 text-sm text-[#ff4e00] font-mono focus:outline-none focus:border-[#ff4e00] flex-1"
                         />
-                        <button type="button" onClick={() => removeQrCode(qrIndex)} className="text-gray-500 hover:text-red-400"><X size={14}/></button>
+                        <button type="button" disabled={uploadingImage} onClick={() => removeQrCode(qrIndex)} className="text-gray-500 hover:text-red-400"><X size={14}/></button>
                       </div>
 
                       <div className="grid grid-cols-1 @[35rem]/editor:grid-cols-[1fr_auto] gap-2">
                         <input
                           placeholder={t('qrImageUrl')}
-                          value={qrCode.image_url}
+                          disabled={uploadingImage} value={qrCode.image_url}
                           onChange={e => updateQrCode(qrIndex, { image_url: e.target.value })}
                           className={compactInputClass}
                         />
@@ -2952,7 +2726,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           <input
                             type="file"
                             accept="image/*"
-                            onChange={e => handleQrImageUpload(qrIndex, e)}
+                            disabled={uploadingImage} onChange={e => handleQrImageUpload(qrIndex, e)}
                             className={`${compactInputClass} @[35rem]/editor:w-44 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`}
                           />
                         </div>
@@ -2974,7 +2748,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                 <RecordEditSection id="event-json" title={t('eventJson')}>
                   <div className="flex flex-wrap justify-end gap-2">
                       <button type="button" onClick={refreshEventJson} className="text-xs bg-white/10 hover:bg-white/15 text-gray-200 rounded px-3 py-1 transition-colors">{t('generate')}</button>
-                      <button type="button" onClick={applyEventJson} className="text-xs bg-[#ff4e00] hover:bg-[#ff6a2b] text-white rounded px-3 py-1 transition-colors">{t('apply')}</button>
+                      <button type="button" disabled={uploadingImage} onClick={applyEventJson} className="text-xs bg-[#ff4e00] hover:bg-[#ff6a2b] text-white rounded px-3 py-1 transition-colors">{t('apply')}</button>
                   </div>
                   <textarea
                     aria-label={t('eventJson')}
@@ -3017,10 +2791,10 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       >
                         {t('chooseExisting')}
                       </button>
-                      <input type="file" accept="image/*" onChange={handleImageUpload} className={`${inputClass} file:mr-4 file:py-1 file:px-3 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
+                      <input type="file" accept="image/*" disabled={uploadingImage} onChange={handleImageUpload} className={`${inputClass} file:mr-4 file:py-1 file:px-3 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
                     </div>
                   ) : (
-                    <input placeholder={t('imageUrlPlaceholder')} value={formData.image_url} onChange={e => setFormData({...formData, image_url: e.target.value})} className={inputClass} />
+                    <input placeholder={t('imageUrlPlaceholder')} disabled={uploadingImage} value={formData.image_url} onChange={e => setFormData({...formData, image_url: e.target.value})} className={inputClass} />
                   )}
                 </div>
                 {formData.image_url && (
@@ -3028,7 +2802,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                     <img src={formData.image_url} alt="Preview" className="h-20 w-auto rounded border border-white/10 object-cover" />
                     <button
                       type="button"
-                      onClick={handleRemoveImage}
+                      disabled={uploadingImage} onClick={handleRemoveImage}
                       className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 hover:bg-red-600 shadow-lg transition-colors"
                       title="Remove Image"
                     >
@@ -3093,6 +2867,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         currentList={currentList}
         locations={locations}
         token={token}
+        onPartialImport={fetchData}
         onImportComplete={() => {
           setIsBulkImportOpen(false);
           fetchData();

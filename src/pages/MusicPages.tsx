@@ -1,26 +1,13 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { copyText } from "../lib/copyText";
+import { useResource } from "../hooks/useResource";
+import { useLayoutEffect, useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Music2, Play } from "lucide-react";
-import { catalogRequest, detectCatalogPlatform, linkPlatforms, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
+import { detectCatalogPlatform, linkPlatforms, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
 import "./ReleaseShare.css";
 
-const page = "min-h-screen bg-[#0d0c0c] px-5 pb-20 pt-24 text-white sm:px-8 md:pt-28";
+const page = "min-h-screen wrap-anywhere bg-[#0d0c0c] px-5 pb-20 pt-24 text-white sm:px-8 md:pt-28";
 const content = "mx-auto max-w-5xl";
-
-function useCatalogPage<T>(url: string | null, token = "") {
-  const [state, setState] = useState<{ url: string; value?: T; error?: string } | null>(null);
-  useEffect(() => {
-    if (!url) return;
-    const controller = new AbortController();
-    catalogRequest<T>(url, { signal: controller.signal, ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}) }).then(value => {
-      if (!controller.signal.aborted) setState({ url, value });
-    }).catch(error => {
-      if (!controller.signal.aborted) setState({ url, error: error.message });
-    });
-    return () => controller.abort();
-  }, [url, token]);
-  return state?.url === url ? state : null;
-}
 
 function usePageTitle(title?: string) {
   useEffect(() => {
@@ -34,7 +21,7 @@ function usePageTitle(title?: string) {
 function Cover({ src, name, className = "" }: { src?: string | null; name: string; className?: string }) {
   const [failed, setFailed] = useState(false);
   return src && !failed
-    ? <img src={src} alt={name} className={`bg-[#201a17] object-cover ${className}`} onError={() => setFailed(true)} />
+    ? <img src={src} alt={name} decoding="async" className={`bg-[#201a17] object-cover ${className}`} onError={() => setFailed(true)} />
     : <div className={`grid place-items-center bg-[radial-gradient(circle_at_30%_20%,#48281c,#181413_65%)] text-orange-200/55 ${className}`} aria-label={name}>
       <Disc3 size={42} strokeWidth={1.2} aria-hidden />
     </div>;
@@ -44,10 +31,8 @@ function ShareButton({ canonicalPath }: { canonicalPath: string }) {
   const [label, setLabel] = useState("复制链接");
   return <button type="button" className="inline-flex shrink-0 items-center gap-2 rounded-full border border-white/15 px-4 py-2 text-sm text-white/75 hover:bg-white/5"
     onClick={async () => {
-      try {
-        await navigator.clipboard.writeText(new URL(canonicalPath, window.location.origin).href);
-        setLabel("已复制");
-      } catch { setLabel("复制失败，请从地址栏复制"); }
+      const copied = await copyText(new URL(canonicalPath, window.location.origin).href);
+      setLabel(copied ? "已复制" : "复制失败，请从地址栏复制");
     }}>
     {label === "已复制" ? <Check size={16} /> : <Link2 size={16} />}{label}
   </button>;
@@ -61,7 +46,7 @@ function PlatformLinks({ links }: { links: CatalogLink[] }) {
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white/[0.07] text-orange-200">
           {link.platform === "player" ? <Play size={16} aria-hidden /> : <Music2 size={16} aria-hidden />}
         </span>
-        <span className="flex-1 font-medium">{link.label || (link.platform === "player" ? "打开互动播放器" : linkPlatforms[link.platform])}</span>
+        <span className="min-w-0 flex-1 font-medium">{link.label || (link.platform === "player" ? "打开互动播放器" : linkPlatforms[link.platform])}</span>
         <ArrowUpRight size={17} aria-hidden className="text-white/50 group-hover:text-white" />
       </a>
     </li>)}
@@ -145,7 +130,7 @@ function ReleaseDescription({ description }: { description: string }) {
   const [expanded, setExpanded] = useState(false);
   const [hasMore, setHasMore] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = body.current;
     if (!element || expanded) return;
     const measure = () => setHasMore(element.scrollHeight > element.clientHeight + 1);
@@ -174,7 +159,7 @@ export function ReleaseLandingPage({ preview = false }: { preview?: boolean }) {
   const { search } = useLocation();
   const query = new URLSearchParams(search).get("embed") === "ios" ? "?embed=ios" : "";
   const endpoint = preview ? "/api/admin/music-catalog/releases/" : "/api/releases/";
-  const state = useCatalogPage<ReleasePageData>(slug ? endpoint + encodeURIComponent(slug) : null, preview ? localStorage.getItem("adminToken") || "" : "");
+  const state = useResource<ReleasePageData>(slug ? endpoint + encodeURIComponent(slug) : null, preview ? localStorage.getItem("adminToken") || "" : "");
   usePageTitle(state?.value && `${state.value.release.title} · ${state.value.band.name_zh}`);
   if (!state?.value) return (
     <main className="release-share release-status">
@@ -225,7 +210,7 @@ export function BandLandingPage() {
   const { slug } = useParams();
   const { search } = useLocation();
   const query = new URLSearchParams(search).get("embed") === "ios" ? "?embed=ios" : "";
-  const state = useCatalogPage<BandPageData>(slug ? `/api/band-hubs/${encodeURIComponent(slug)}` : null);
+  const state = useResource<BandPageData>(slug ? `/api/band-hubs/${encodeURIComponent(slug)}` : null);
   usePageTitle(state?.value?.band.name_zh);
   if (!state?.value) return <StatusPage error={state?.error} />;
   const { band, links, releases } = state.value;
@@ -255,7 +240,7 @@ export function BandLandingPage() {
 }
 
 export function BandWorks({ bandId }: { bandId: number }) {
-  const state = useCatalogPage<BandPageData>(`/api/band-hubs/${bandId}`);
+  const state = useResource<BandPageData>(`/api/band-hubs/${bandId}`);
   const band = state?.value?.band;
   const releases = state?.value?.releases ?? [];
   return <section className="space-y-3 border-t border-white/10 pt-5">

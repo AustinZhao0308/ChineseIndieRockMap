@@ -1,26 +1,15 @@
-import { useEffect, useState } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { useResource } from "../hooks/useResource";
+import { useSession } from "../hooks/useSession";
+import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, CalendarDays, ExternalLink, MapPin, Pencil, Tag } from "lucide-react";
-import { Post, contentTypeMeta, formatPostDate, postStatus, statusMeta, tokenHeaders } from "../lib/content";
+import { Post, contentTypeMeta, formatPostDate, postStatus, statusMeta } from "../lib/content";
 
 export default function ContentPreviewPage() {
   const { id } = useParams();
-  const [post, setPost] = useState<Post | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (!id) return;
-    fetch(`/api/admin/posts/${id}`, { headers: tokenHeaders() })
-      .then(async response => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "无法加载预览");
-        setPost(data.post);
-      })
-      .catch(loadError => setError(loadError instanceof Error ? loadError.message : "无法加载预览"));
-  }, [id]);
-
-  if (!localStorage.getItem("adminToken")) return <Navigate to="/login?next=/admin/posts" replace />;
-  if (error) return <main className="grid min-h-[100dvh] place-items-center bg-[#0a0502] px-5 text-sm text-red-200">{error}</main>;
+  const { adminToken } = useSession();
+  const { value, error, retry } = useResource<{ post: Post }>(id ? `/api/admin/posts/${id}` : null, adminToken);
+  const post = value?.post;
+  if (error) return <main className="grid min-h-[100dvh] place-items-center bg-[#0a0502] px-5 text-sm text-red-200">{error} <button onClick={retry}>重试</button></main>;
   if (!post) return <main className="grid min-h-[100dvh] place-items-center bg-[#0a0502] text-sm text-white/42">正在生成预览...</main>;
 
   const status = statusMeta[postStatus(post)];
@@ -28,7 +17,7 @@ export default function ContentPreviewPage() {
   const hasRichBody = /<\/?[a-z][^>]*>/i.test(post.body);
 
   return (
-    <main className="min-h-[100dvh] bg-[#0a0502] pb-16 pt-[calc(5.2rem+env(safe-area-inset-top))] text-white sm:px-8 md:pt-28">
+    <main className="min-h-[100dvh] wrap-anywhere bg-[#0a0502] pb-16 pt-[calc(5.2rem+env(safe-area-inset-top))] text-white sm:px-8 md:pt-28">
       <div className="mx-auto max-w-5xl px-5 sm:px-0">
         <header className="flex items-center justify-between border-b border-white/[0.09] pb-5"><Link to={`/admin/posts/${post.id}/edit`} className="inline-flex items-center gap-2 text-sm text-white/52 transition-colors hover:text-white"><ArrowLeft size={16} />返回编辑</Link><Link to={`/admin/posts/${post.id}/edit`} className="inline-flex items-center gap-2 border border-white/10 px-3 py-2 text-xs text-white/70 transition-colors hover:bg-white/[0.07]"><Pencil size={14} />继续编辑</Link></header>
         <div className="mt-10 grid gap-12 lg:grid-cols-[minmax(0,1fr)_220px]">

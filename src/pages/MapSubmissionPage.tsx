@@ -1,38 +1,45 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { ChevronRight, Inbox, Image as ImageIcon, RefreshCw } from "lucide-react";
+import { useResource } from "../hooks/useResource";
 import { compressImageForUpload } from "../lib/imageCompression";
 import {
-  contactMethods, fieldsFor, isSubmissionKind, mapEntrySnapshot, normalizeShareLink, parseMapContact, submissionLabels,
+  contactMethods, fieldsFor, isSubmissionKind, mapEntrySnapshot, normalizeShareLink, parseMapContact, submissionLabels, validateSubmission,
   type Region, type SubmissionField, type SubmissionFields, type SubmissionKind,
 } from "../lib/mapSubmissions";
 
 const endpoints = { band: "bands", venue: "venues", room: "rehearsal_rooms", spot: "spots" };
-const control = "mt-1.5 block w-full rounded-md border border-white/15 bg-[#191311] px-3 py-2 text-white outline-none focus:border-[#ff6840]";
+const control = "mt-1.5 block w-full min-w-0 max-w-full rounded-md border border-white/15 bg-[#191311] px-3 py-2 text-white outline-none focus:border-[#ff6840]";
 const action = "rounded-md bg-[#ff4e00] px-4 py-2 font-semibold text-white disabled:opacity-50";
 const panel = "rounded-xl border border-white/10 bg-[#17110f] p-5 sm:p-7";
 const layout = "mx-auto max-w-3xl px-4 pb-16 pt-24 text-white";
 
 async function jsonRequest<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, options);
-  const data = await response.json().catch(() => null);
-  if (!response.ok || data == null) throw new Error(data?.error || "请求失败，请稍后重试。");
-  return data as T;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const timeout = window.setTimeout(cancel, options?.method === "POST" ? 60000 : 20000);
+  options?.signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || data == null) throw new Error(data?.error || "请求失败，请稍后重试。");
+    return data as T;
+  } catch (error) {
+    if (controller.signal.aborted || error instanceof TypeError) {
+      throw new Error(options?.method === "POST" ? "连接中断，提交状态未确认，请先核对记录。" : "连接中断，请稍后重试。");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+    options?.signal?.removeEventListener("abort", cancel);
+  }
 }
 
 function useRegions() {
-  const [regions, setRegions] = useState<Region[]>([]);
-  const [regionError, setRegionError] = useState("");
-  useEffect(() => {
-    const controller = new AbortController();
-    jsonRequest<{ 地区: Region[] }>("/provincecity.json", { signal: controller.signal })
-      .then(data => setRegions(data.地区))
-      .catch(() => {
-        if (!controller.signal.aborted) setRegionError("无法加载省市列表，请刷新页面重试。");
-      });
-    return () => controller.abort();
-  }, []);
-  return { regions, regionError };
+  const { value, loading, retry } = useResource<{ 地区: Region[] }>("/provincecity.json");
+  const regions = Array.isArray(value?.地区) ? value.地区 : [];
+  const regionError = !loading && !regions.length ? "无法加载省市列表。" : "";
+  return { regions, regionError, retryRegions: retry };
 }
 
 function LinkField({ field, value, onChange, keepImage, original }: {
@@ -49,10 +56,11 @@ function LinkField({ field, value, onChange, keepImage, original }: {
       onChange(normalizeShareLink(raw, field.link));
       setError("");
     } catch (err) {
+      onChange(raw);
       setError((err as Error).message);
     }
   }
-  return <div className="sm:col-span-2">
+  return <div className="min-w-0 sm:col-span-2">
     <label className="block">{field.label} <span className="text-sm text-white/55">（选填）</span>
       <input className={control} value={value} type="text" inputMode="url" autoCapitalize="none" spellCheck={false}
         maxLength={field.max} placeholder={field.key === "image_url" && keepImage ? "留空保留原图" : "https://…"}
@@ -67,7 +75,7 @@ function LinkField({ field, value, onChange, keepImage, original }: {
 
 function ContactFields({ value, onChange, original }: { value: string; onChange: (value: string) => void; original?: string }) {
   const contact = parseMapContact(value);
-  return <fieldset className="space-y-2 sm:col-span-2">
+  return <fieldset className="min-w-0 space-y-2 sm:col-span-2">
     <legend>公开联系方式 <span className="text-sm text-white/55">（选填）</span></legend>
     <p className="text-sm text-white/55">审核通过后会在地图上显示，请填写可公开的账号或号码。</p>
     <div className="grid gap-3 sm:grid-cols-2">
@@ -135,44 +143,41 @@ function Fields({ kind, values, regions, onChange, original }: {
 type ExistingEntry = { id: number; name_zh: string; name: string; city_zh: string } & Record<string, unknown>;
 
 export default function MapSubmissionPage({ isCorrection = false }: { isCorrection?: boolean }) {
-  const { regions, regionError } = useRegions();
+  const { regions, regionError, retryRegions } = useRegions();
   const [kind, setKind] = useState<SubmissionKind>("band");
   const [values, setValues] = useState<SubmissionFields>({});
-  const [entries, setEntries] = useState<ExistingEntry[]>([]);
+  const directory = useResource<ExistingEntry[]>(isCorrection ? `/api/${endpoints[kind]}` : null);
+  const entries = Array.isArray(directory.value) ? directory.value : [];
+  const entriesError = isCorrection && !directory.loading && !Array.isArray(directory.value);
   const [targetId, setTargetId] = useState<number | null>(null);
   const [original, setOriginal] = useState<SubmissionFields | null>(null);
   const [query, setQuery] = useState("");
-  const [loadingEntries, setLoadingEntries] = useState(false);
-  const [entriesError, setEntriesError] = useState("");
   const [image, setImage] = useState<File | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [receipt, setReceipt] = useState<number | null>(null);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
 
-  useEffect(() => {
-    if (!isCorrection) return;
-    const controller = new AbortController();
-    setLoadingEntries(true);
-    setEntriesError("");
-    jsonRequest<ExistingEntry[]>(`/api/${endpoints[kind]}`, { signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) setEntries(data); })
-      .catch(() => { if (!controller.signal.aborted) setEntriesError("无法加载条目，请刷新页面重试。"); })
-      .finally(() => { if (!controller.signal.aborted) setLoadingEntries(false); });
-    return () => controller.abort();
-  }, [kind, isCorrection]);
+  const entryOptions = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const visible = !needle ? entries : entries.filter(entry => entry.id === targetId ||
+      `${entry.name_zh} ${entry.name} ${entry.city_zh}`.toLowerCase().includes(needle));
+    return visible.map(entry => (
+      <option key={entry.id} value={entry.id}>{entry.name_zh || entry.name} · {entry.city_zh}</option>
+    ));
+  }, [entries, query, targetId]);
+  const selectedTarget = useMemo(() => entries.find(entry => entry.id === targetId), [entries, targetId]);
 
   function resetForm() {
-    setTargetId(null);
-    setOriginal(null);
-    setValues({});
-    setEntries([]);
+    chooseTarget(0);
     setQuery("");
-    setImage(null);
-    setError("");
+    setReceipt(null);
   }
 
   function chooseTarget(id: number) {
     setImage(null);
+    setError("");
     const entry = entries.find(item => item.id === id);
     setTargetId(entry?.id ?? null);
     const snapshot = entry ? mapEntrySnapshot(kind, entry) : null;
@@ -182,10 +187,13 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (saving) return;
+    if (pending.current || (isCorrection && !targetId)) return;
+    const controller = new AbortController();
+    pending.current = controller;
     setSaving(true);
     setError("");
     try {
+      validateSubmission(kind, values, regions, original);
       const form = new FormData();
       form.append("submission", JSON.stringify({ kind, values, targetId, original }));
       if (image) {
@@ -195,24 +203,25 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
         }
         form.append("image", compressed);
       }
-      const result = await jsonRequest<{ id: number }>("/api/map-submissions", { method: "POST", body: form });
-      setReceipt(result.id);
+      if (controller.signal.aborted) return;
+      const result = await jsonRequest<{ id: number }>("/api/map-submissions", { method: "POST", body: form, signal: controller.signal });
+      if (!Number.isSafeInteger(result.id)) throw new Error("没有收到提交编号，请先核对提交状态。");
+      if (!controller.signal.aborted) setReceipt(result.id);
     } catch (err) {
-      setError((err as Error).message);
+      if (!controller.signal.aborted) setError((err as Error).message);
     } finally {
-      setSaving(false);
+      pending.current = null;
+      if (!controller.signal.aborted) setSaving(false);
     }
   }
 
   if (receipt != null) return <main className={layout}><section className={panel}>
     <h1 className="text-2xl font-semibold">资料已提交</h1>
     <p className="my-4 text-white/70">编号 #{receipt}。当前状态为待审核。通过后，资料会更新到地图。</p>
-    <button className={action} onClick={() => { setTargetId(null); setOriginal(null); setValues({}); setImage(null); setQuery(""); setError(""); setReceipt(null); }}>继续提交</button>
+    <button className={action} onClick={resetForm}>继续提交</button>
   </section></main>;
 
-  const visibleEntries = entries.filter(entry => entry.id === targetId ||
-    `${entry.name_zh} ${entry.name} ${entry.city_zh}`.toLowerCase().includes(query.trim().toLowerCase()));
-  const showFields = !isCorrection || targetId != null;
+  const showFields = !isCorrection || selectedTarget != null;
 
   return <main className={layout}>
     <Link to="/" className="text-sm text-white/65 hover:text-white">← 返回地图</Link>
@@ -222,7 +231,7 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
       {isCorrection ? "想新增一个条目？去地图报名" : "资料已收录？去提交勘误"}
     </Link>
     <form className={panel} onSubmit={submit}>
-      <fieldset disabled={saving} className="space-y-5">
+      <fieldset disabled={saving} className="min-w-0 space-y-5">
         <div className="grid gap-4 sm:grid-cols-2">
           <label>类别<select className={control} value={kind} onChange={e => {
             if (!isSubmissionKind(e.target.value)) return;
@@ -231,13 +240,16 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
           }}>{Object.entries(submissionLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
         </div>
         {isCorrection && <div className="space-y-3">
-          <label>搜索已收录条目<input className={control} value={query} onChange={e => setQuery(e.target.value)} placeholder="名称或城市" /></label>
-          <label>要修改的条目<select required className={control} value={targetId || ""} onChange={e => chooseTarget(Number(e.target.value))}>
-            <option value="">{loadingEntries ? "正在加载…" : visibleEntries.length === 0 ? "没有找到条目" : "请选择"}</option>
-            {visibleEntries.map(entry => <option key={entry.id} value={entry.id}>{entry.name_zh || entry.name} · {entry.city_zh}</option>)}
+          <label className="block">搜索已收录条目<input className={control} value={query} onChange={e => setQuery(e.target.value)} placeholder="名称或城市" /></label>
+          <label className="block">要修改的条目<select required className={control} value={targetId || ""} onChange={e => chooseTarget(Number(e.target.value))}>
+            <option value="">{directory.loading ? "正在加载…" : entryOptions.length === 0 ? "没有找到条目" : "请选择"}</option>
+            {entryOptions}
           </select></label>
-          {entriesError && <p role="alert" className="text-orange-300">{entriesError}</p>}
-          {!entriesError && !loadingEntries && visibleEntries.length === 0 && (
+          {selectedTarget && <p className="text-sm text-white/75 [overflow-wrap:anywhere]">
+            正在修改 {selectedTarget.name_zh || selectedTarget.name} · {selectedTarget.city_zh}
+          </p>}
+          {entriesError && <p role="alert" className="text-orange-300">无法读取条目。<button type="button" className="underline" onClick={directory.retry}>重试</button></p>}
+          {!entriesError && !directory.loading && entryOptions.length === 0 && (
             <p className="text-sm text-white/60">可换个名称或城市搜索。尚未收录的资料请走地图报名。</p>
           )}
         </div>}
@@ -254,7 +266,9 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
             <span className="mt-1 block text-sm text-white/55">JPG、PNG 或 WebP，原图最大 12MB。上传前会自动压缩到 300KB 以内，上传图片优先于图片链接。</span>
           </label>
         </>}
-        {(error || regionError) && <p role="alert" className="text-orange-300">{error || regionError}</p>}
+        {(error || regionError) && <p role="alert" className="text-orange-300">{error || regionError}
+          {regionError && <button type="button" className="ml-2 underline" onClick={retryRegions}>重新加载省市</button>}
+        </p>}
         <button className={action} disabled={!showFields || !regions.length || saving}>{saving ? "正在处理并提交…" : "提交审核"}</button>
       </fieldset>
     </form>
@@ -269,11 +283,12 @@ type Submission = {
 };
 const statuses: Record<Status, string> = { pending: "待审核", approved: "已通过", rejected: "已驳回" };
 
-function ReviewCard({ item, token, regions, onReviewed }: {
+function ReviewCard({ item, token, regions, onReviewed, busy, setBusy }: {
+  busy: boolean; setBusy: (next: boolean) => void;
   item: Submission; token: string; regions: Region[]; onReviewed: (id: number, decision: "approve" | "reject") => void;
 }) {
   const [values, setValues] = useState<SubmissionFields>(item.payload);
-  const [busy, setBusy] = useState(false);
+  const reviewing = useRef(false);
   const [error, setError] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [showImage, setShowImage] = useState(false);
@@ -286,6 +301,11 @@ function ReviewCard({ item, token, regions, onReviewed }: {
     if (!showImage) return;
     const controller = new AbortController();
     let url = "";
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setShowImage(false);
+      setError("读取图片超时，请重试。");
+    }, 20000);
     fetch(`/api/admin/map-submissions/${item.id}/image`, { signal: controller.signal, headers: { Authorization: `Bearer ${token}` } })
       .then(response => {
         if (!response.ok) throw new Error("无法读取提交图片。");
@@ -296,15 +316,22 @@ function ReviewCard({ item, token, regions, onReviewed }: {
         url = URL.createObjectURL(blob);
         setImageUrl(url);
       })
-      .catch(() => { if (!controller.signal.aborted) setError("无法读取提交图片。"); });
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setShowImage(false);
+        setError("无法读取提交图片，请重试。");
+      })
+      .finally(() => window.clearTimeout(timeout));
     return () => {
+      window.clearTimeout(timeout);
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
   }, [item.id, showImage, token]);
 
   async function review(decision: "approve" | "reject") {
-    if (busy) return;
+    if (reviewing.current || busy) return;
+    reviewing.current = true;
     setBusy(true);
     setError("");
     try {
@@ -317,6 +344,7 @@ function ReviewCard({ item, token, regions, onReviewed }: {
     } catch (err) {
       setError((err as Error).message);
     } finally {
+      reviewing.current = false;
       setBusy(false);
     }
   }
@@ -364,7 +392,8 @@ function ReviewCard({ item, token, regions, onReviewed }: {
     {item.review_note && <p className="mb-4 whitespace-pre-wrap break-words text-sm text-orange-300">驳回原因：{item.review_note}</p>}
     {item.payload.submission_note && <p className="mb-4 whitespace-pre-wrap break-words text-sm text-white/75">提交说明：{item.payload.submission_note}</p>}
     {item.has_image > 0 && <div className="mb-4">
-      {!showImage && <button type="button" className="text-orange-300 underline" onClick={() => setShowImage(true)}>查看提交图片</button>}
+      {!showImage && <button type="button" className="text-orange-300 underline" onClick={() => { setError(""); setShowImage(true); }}>查看提交图片</button>}
+      {showImage && !imageUrl && <p role="status" className="text-sm text-white/65">正在读取提交图片…</p>}
       {imageUrl && <img className="max-h-72 max-w-full rounded-lg object-contain" src={imageUrl} alt="提交的地图图片" />}
       {item.status === "pending" && <label className="mt-2 flex items-center gap-2 text-sm">
         <input type="checkbox" checked={includeImage} disabled={busy || isConfirming} onChange={event => setIncludeImage(event.target.checked)} />
@@ -385,7 +414,7 @@ function ReviewCard({ item, token, regions, onReviewed }: {
       event.preventDefault();
       if (!isRejecting && !busy) setIsConfirming(true);
     }}>
-      <fieldset disabled={busy || isConfirming || item.status !== "pending"} className="space-y-4">
+      <fieldset disabled={busy || isConfirming || item.status !== "pending"} className="min-w-0 space-y-4">
         <Fields kind={item.kind} values={values} regions={regions} onChange={setValues} original={original && mapEntrySnapshot(item.kind, original)} />
         <div className="flex items-center gap-4 border-t border-white/10 pt-4">
           <button className={action} disabled={!regions.length || isRejecting}>通过并上线</button>
@@ -405,7 +434,7 @@ function ReviewCard({ item, token, regions, onReviewed }: {
     {item.status === "pending" && isRejecting && <form className="mt-4 space-y-3 rounded-md border border-orange-400/25 p-4"
       onSubmit={event => { event.preventDefault(); void review("reject"); }}>
       <label className="block">驳回原因
-        <textarea className={control} value={reason} onChange={event => setReason(event.target.value)} maxLength={500} rows={3} required />
+        <textarea disabled={busy} className={control} value={reason} onChange={event => setReason(event.target.value)} maxLength={500} rows={3} required />
       </label>
       <button className={action} disabled={busy || !reason.trim()}>确认驳回</button>
     </form>}
@@ -425,9 +454,10 @@ function formatSubmittedAt(value: string) {
 
 export function MapSubmissionReviewPanel() {
   const token = localStorage.getItem("adminToken") || "";
-  const { regions, regionError } = useRegions();
+  const { regions, regionError, retryRegions } = useRegions();
   const [status, setStatus] = useState<Status>("pending");
   const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const detail = useRef<HTMLDivElement>(null);
@@ -440,7 +470,10 @@ export function MapSubmissionReviewPanel() {
     jsonRequest<{ items: Submission[]; next: number | null }>(
       `/api/admin/map-submissions?status=${status}${before ? `&before=${before}` : ""}`,
       { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal },
-    ).then(result => { if (!controller.signal.aborted) setData(result); }).catch(err => { if (!controller.signal.aborted) setError(err.message); });
+    ).then(result => {
+      if (!Array.isArray(result.items)) throw new Error("无法读取审核记录，请重试。");
+      if (!controller.signal.aborted) setData(result);
+    }).catch(err => { if (!controller.signal.aborted) setError(err.message); });
     return () => controller.abort();
   }, [status, before, token, refreshKey]);
 
@@ -465,13 +498,15 @@ export function MapSubmissionReviewPanel() {
         <p className="mt-2 text-sm text-white/55">处理新增报名和已有条目的勘误。</p>
       </div>
       <button type="button" className="inline-flex items-center gap-2 rounded-md border border-white/15 px-3 py-2 text-sm text-white/75 hover:bg-white/5"
-        onClick={() => loadQueue(status, before)}><RefreshCw size={15} aria-hidden />刷新队列</button>
+        disabled={busy} onClick={() => loadQueue(status, before)}><RefreshCw size={15} aria-hidden />刷新队列</button>
     </header>
-    {(error || regionError) && <p role="alert" className="mb-4 text-orange-300">{error || regionError}</p>}
+    {(error || regionError) && <p role="alert" className="mb-4 text-orange-300">{error || regionError}
+      {regionError && <button type="button" className="ml-2 underline" onClick={retryRegions}>重新加载省市</button>}
+    </p>}
     {notice && <p role="status" className="mb-4 rounded-md border border-emerald-400/20 bg-emerald-400/5 px-4 py-2 text-sm text-emerald-300">{notice}</p>}
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(18rem,23rem)_minmax(0,1fr)]">
-      <section aria-label="审核队列" className="overflow-hidden rounded-xl border border-white/10 bg-[#17110f] lg:sticky lg:top-20">
-        <div className="flex gap-1 border-b border-white/10 px-3 pt-2">
+      <fieldset disabled={busy} aria-label="审核队列" className="min-w-0 overflow-hidden rounded-xl border border-white/10 bg-[#17110f] lg:sticky lg:top-20">
+        <div className="flex flex-wrap gap-1 border-b border-white/10 px-3 pt-2">
           {(Object.keys(statuses) as Status[]).map(key => <button key={key} type="button" aria-pressed={key === status}
             className={`border-b-2 px-3 py-2.5 text-sm ${key === status ? "border-orange-500 font-semibold text-orange-300" : "border-transparent text-white/65 hover:text-white"}`}
             onClick={() => { if (status !== key || before) loadQueue(key, null); }}>
@@ -496,7 +531,7 @@ export function MapSubmissionReviewPanel() {
                   if (window.matchMedia("(max-width: 1023px)").matches) detail.current?.scrollIntoView({ block: "start" });
                 }}>
                 <span className="min-w-0">
-                  <span className="block truncate text-sm font-semibold" title={item.payload.name_zh}>{item.payload.name_zh}</span>
+                  <span className="block text-sm font-semibold [overflow-wrap:anywhere]" title={item.payload.name_zh}>{item.payload.name_zh}</span>
                   <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-white/60">
                     <span className="text-orange-300">{item.target_id == null ? "新增" : "勘误"}{submissionLabels[item.kind]}</span>
                     <span>{item.payload.city_zh}</span>
@@ -516,9 +551,9 @@ export function MapSubmissionReviewPanel() {
           {before != null && <button type="button" onClick={() => loadQueue(status, null)}>返回第一页</button>}
           {data?.next != null && <button type="button" className="ml-auto" onClick={() => loadQueue(status, data.next)}>下一页</button>}
         </div>}
-      </section>
+      </fieldset>
       <div ref={detail} className="min-w-0 scroll-mt-24">
-        {selected && <ReviewCard key={selected.id} item={selected} token={token} regions={regions}
+        {selected && <ReviewCard key={selected.id} item={selected} token={token} regions={regions} busy={busy} setBusy={setBusy}
           onReviewed={(id, decision) => {
             setNotice(decision === "approve" ? `#${id} 已通过，地图已更新。` : `#${id} 已驳回。`);
             setData(current => current && ({ ...current, items: current.items.filter(row => row.id !== id) }));
