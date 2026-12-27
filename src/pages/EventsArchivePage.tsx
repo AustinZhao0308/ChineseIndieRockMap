@@ -1,6 +1,6 @@
 import { useDeferredValue, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, CalendarDays, MapPin, Search, Tags } from "lucide-react";
+import { ArrowLeft, CalendarDays, ChevronDown, MapPin, Search, Tags } from "lucide-react";
 import { normalizeSearch, useCatalogSearch } from "../hooks/useCatalogSearch";
 import EventPoster from "../components/EventPoster";
 import { useResource } from "../hooks/useResource";
@@ -32,6 +32,7 @@ export default function EventsArchivePage() {
     return Array.from(labels.values()).sort((a, b) => a.display_name.localeCompare(b.display_name, "zh-Hans-CN"));
   }, [events]);
 
+  const activeLabel = labelOptions.find(label => String(label.id) === labelId);
   const yearOptions = useMemo(() => Array.from(new Set(index.flatMap(item => item.years))).sort(sortYearDesc), [index]);
   const filteredEvents = useMemo(() => index.filter(item =>
     (status === "all" || item.status === status) &&
@@ -98,7 +99,7 @@ export default function EventsArchivePage() {
       <main className="relative z-10 px-5 pb-16 pt-6 sm:px-6 md:px-10 md:pt-7 lg:px-12 xl:px-14">
         <div className="mx-auto max-w-[1500px]">
           <section className="rounded-sm border border-white/[0.08] bg-black/20 p-3 shadow-[inset_0_0_80px_rgba(0,0,0,0.25)] md:p-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,0.7fr))]">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.25fr)_repeat(2,minmax(0,0.65fr))_minmax(0,0.95fr)]">
               <label className="relative block">
                 <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/35" size={16} />
                 <input
@@ -120,16 +121,20 @@ export default function EventsArchivePage() {
                   <option key={option} value={option}>{option}</option>
                 ))}
               </select>
-              <select aria-label="厂牌" value={labelId} onChange={event => update({ label: event.target.value === "all" ? "" : event.target.value })} className="h-11 w-full min-w-0 rounded-lg border border-white/10 bg-black/45 px-3 text-base md:text-sm text-white outline-none focus:border-[#ff4e00]/70">
-                <option value="all">全部厂牌</option>
-                {labelOptions.map(label => (
-                  <option key={label.id} value={label.id}>{label.display_name}</option>
-                ))}
-              </select>
+              <label className="relative flex min-h-11 min-w-0 items-center rounded-lg border border-white/10 bg-black/45 py-2 pl-3 pr-8 text-base text-white focus-within:border-[#ff4e00]/70 md:text-sm">
+                {/* Keep the native picker. Its selected text cannot wrap, so render it once in the same space. */}
+                <span aria-hidden="true" className="min-w-0 wrap-anywhere">{labelId === "all" ? "全部厂牌" : activeLabel?.display_name || "厂牌不可用"}</span>
+                <ChevronDown size={14} aria-hidden className="pointer-events-none absolute right-2" />
+                <select aria-label="厂牌" value={labelId} onChange={event => update({ label: event.target.value === "all" ? "" : event.target.value })}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0">
+                  <option value="all">全部厂牌</option>
+                  {labelId !== "all" && !activeLabel && <option disabled value={labelId}>厂牌不可用</option>}
+                  {labelOptions.map(label => (
+                    <option key={label.id} value={label.id}>{label.display_name}</option>
+                  ))}
+                </select>
+              </label>
             </div>
-            {labelId !== "all" && (
-              <p className="mt-3 text-sm text-white/75">{labelOptions.find(label => String(label.id) === labelId)?.display_name}</p>
-            )}
           </section>
 
           <section className="relative mt-6 rounded-sm border border-white/[0.06] bg-black/[0.08] px-3 py-6 shadow-[inset_0_0_80px_rgba(0,0,0,0.34)] md:px-6 md:py-7">
