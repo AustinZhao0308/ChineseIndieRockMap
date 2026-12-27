@@ -1,3 +1,4 @@
+import ProgressiveRows from "../components/ProgressiveRows";
 import { useSession } from "../hooks/useSession";
 import { useRef, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -54,12 +55,13 @@ export default function ContentAdminPage() {
 
   const visiblePosts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
+    if (!normalizedQuery && statusFilter === "all" && typeFilter === "all") return posts;
     return posts.filter(post => {
-      const derivedStatus = postStatus(post);
-      const matchesStatus = statusFilter === "all" || derivedStatus === statusFilter;
-      const matchesType = typeFilter === "all" || post.contentType === typeFilter;
+      if (statusFilter !== "all" && postStatus(post) !== statusFilter) return false;
+      if (typeFilter !== "all" && post.contentType !== typeFilter) return false;
+      if (!normalizedQuery) return true;
       const haystack = [post.title, post.summary, post.sourceName, post.city, ...post.tags].filter(Boolean).join(" ").toLowerCase();
-      return matchesStatus && matchesType && (!normalizedQuery || haystack.includes(normalizedQuery));
+      return haystack.includes(normalizedQuery);
     });
   }, [posts, query, statusFilter, typeFilter]);
 
@@ -148,8 +150,9 @@ export default function ContentAdminPage() {
           <span>封面</span><span>内容</span><span>状态</span><span>发布时间</span><span>类型</span><span />
         </div>
         {loading ? <p className="py-16 text-center text-sm text-white/38">正在载入内容库...</p> : visiblePosts.length ? (
+          <ProgressiveRows key={statusFilter + ":" + typeFilter + ":" + query} items={visiblePosts}>{(rows, more) => (
           <div>
-            {visiblePosts.map(post => {
+            {rows.map(post => {
               const currentStatus = postStatus(post);
               const status = statusMeta[currentStatus];
               return (
@@ -180,7 +183,9 @@ export default function ContentAdminPage() {
                 </article>
               );
             })}
+            {more}
           </div>
+          )}</ProgressiveRows>
         ) : (
           <div className="border-b border-white/[0.08] py-20 text-center">
             <p className="text-base text-white/66">没有找到对应内容</p>
@@ -188,7 +193,7 @@ export default function ContentAdminPage() {
           </div>
         )}
       </section>
-      {!loading && <p className="mt-5 flex items-center gap-1 text-xs text-white/30">正在显示 {visiblePosts.length} / {posts.length} 条 <ChevronRight size={13} /></p>}
+      {!loading && <p className="mt-5 flex items-center gap-1 text-xs text-white/30">匹配 {visiblePosts.length} / {posts.length} 条 <ChevronRight size={13} /></p>}
     </div>
   );
 }

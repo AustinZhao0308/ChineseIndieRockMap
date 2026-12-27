@@ -3,17 +3,37 @@ import { useSession, SessionStatus } from '../hooks/useSession';
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, ClipboardCheck, Newspaper, ContactRound } from 'lucide-react';
-import BulkImportModal from '../components/BulkImportModal';
+import { loadPage } from '../components/loadPage';
+import ProgressiveRows from '../components/ProgressiveRows';
 import ImageAssetPicker from '../components/ImageAssetPicker';
-import AlbumPlayersAdminPanel from '../components/AlbumPlayersAdminPanel';
 import MusicLinksEditor from '../components/MusicLinksEditor';
 import { catalogRequest, type BandHub, type CatalogLink } from '../lib/releases';
 import { stopTime } from '../lib/eventArchive';
 import { contactMethods, parseMapContact } from '../lib/mapSubmissions';
-import ContentAdminPanel from './ContentAdminPage';
-import MusicCatalogAdmin from './MusicCatalogAdmin';
-import { MapSubmissionReviewPanel } from './MapSubmissionPage';
-import AdminAppUsers from './AdminAppUsers';
+
+// A failed panel download must leave navigation and the parent form available.
+class AdminPanelBoundary extends React.Component<{ children: React.ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed ? (
+      <div role="alert" className="p-4 text-sm text-orange-200">
+        无法加载此面板 <button type="button" className="underline" onClick={() => this.setState({ failed: false })}>重试</button>
+      </div>
+    ) : this.props.children;
+  }
+}
+
+function adminPanel<P extends object>(load: () => Promise<{ default: React.ComponentType<P> }>) {
+  const Panel = loadPage(load);
+  return (props: P) => <AdminPanelBoundary><Panel {...props} /></AdminPanelBoundary>;
+}
+
+const AlbumPlayersAdminPanel = adminPanel(() => import('../components/AlbumPlayersAdminPanel'));
+const ContentAdminPanel = adminPanel(() => import('./ContentAdminPage'));
+const MusicCatalogAdmin = adminPanel(() => import('./MusicCatalogAdmin'));
+const MapSubmissionReviewPanel = adminPanel(() => import('./MapSubmissionPage').then(module => ({ default: module.MapSubmissionReviewPanel })));
+const AdminAppUsers = adminPanel(() => import('./AdminAppUsers'));
 
 type EventTicketForm = {
   label: string;
@@ -295,6 +315,59 @@ const accountStateStyle: Record<string, string> = {
 
 const inputClass = "bg-black/50 border border-white/10 rounded-lg px-3 py-2.5 text-sm w-full text-white placeholder:text-gray-600 focus:outline-none focus:border-[#ff4e00]";
 const compactInputClass = "bg-black/50 border border-white/10 rounded-lg px-3 py-2 text-xs w-full text-white placeholder:text-gray-600 focus:outline-none focus:border-[#ff4e00]";
+const emptyBandIds: string[] = [];
+
+function EventBandPicker({ bands, selected, searchLabel, addLabel, query, setQuery, onAdd }: {
+  bands: { band_id: string; name: string; name_zh?: string }[];
+  selected: string[];
+  searchLabel: string;
+  addLabel: string;
+  query: string;
+  setQuery: (value: string) => void;
+  onAdd: (id: string) => void;
+}) {
+  const term = query.trim().toLowerCase();
+  // A tour has a selector for each stop. Reuse the native options across
+  // unrelated form edits, while keeping the entire catalogue searchable.
+  const { options, suggestions } = useMemo(() => {
+    const hidden = new Set(selected);
+    const matches = bands.filter(band => !hidden.has(band.band_id) &&
+      (!term || [band.band_id, band.name, band.name_zh].some(value => value?.toLowerCase().includes(term))));
+    return {
+      suggestions: term ? matches.slice(0, 8) : [],
+      options: matches.map(band => (
+        <option key={band.band_id} value={band.band_id}>{band.name_zh || band.name} ({band.band_id})</option>
+      )),
+    };
+  }, [bands, selected, term]);
+
+  const add = (id: string) => {
+    if (!id || selected.includes(id)) return;
+    onAdd(id);
+    setQuery('');
+  };
+
+  return <>
+    <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(180px,0.5fr)] gap-2">
+      <input value={query} onChange={e => setQuery(e.target.value)} placeholder={searchLabel} className={compactInputClass} />
+      <select value="" onChange={e => add(e.target.value)} className={compactInputClass}>
+        <option value="">{addLabel}</option>
+        {options}
+      </select>
+    </div>
+    {suggestions.length > 0 && (
+      <div className="flex flex-wrap gap-2">
+        {suggestions.map(band => (
+          <button key={band.band_id} type="button" onClick={() => add(band.band_id)}
+            className="text-xs rounded-full border border-white/10 bg-white/5 px-3 py-1 text-gray-300 hover:bg-white/10 hover:text-white transition-colors">
+            {band.name_zh || band.name}
+          </button>
+        ))}
+      </div>
+    )}
+  </>;
+}
+
 const labelClass = "block text-xs font-medium uppercase tracking-wide text-gray-400";
 const emptyAssetSummary: ImageAssetSummary = { totalCount: 0, totalSize: 0, usedCount: 0, unusedCount: 0, unusedSize: 0 };
 const sourceImageMaxBytes = 8 * 1024 * 1024;
@@ -673,6 +746,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     uploadController.current?.abort();
     uploadController.current = null;
     setImageAssetPicker(null);
+    setBulkImportModal(null);
     setUploadingImage(false);
     setSavingForm(false);
   };
@@ -686,7 +760,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const [changingPassword, setChangingPassword] = useState(false);
   const [passwordForm, setPasswordForm] = useState({ oldPassword: '', newPassword: '', confirmPassword: '' });
   const [searchQuery, setSearchQuery] = useState('');
-  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
+  const [BulkImportModal, setBulkImportModal] = useState<typeof import('../components/BulkImportModal').default | null>(null);
+  const [loadingImport, setLoadingImport] = useState(false);
   const [eventJsonInput, setEventJsonInput] = useState('');
   const [imageAssets, setImageAssets] = useState<ImageAsset[]>([]);
   const [imageAssetSummary, setImageAssetSummary] = useState<ImageAssetSummary>(emptyAssetSummary);
@@ -705,6 +780,18 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
 
   const showMessage = (text: string, type: 'error' | 'success' = 'error') => {
     setMessage({ text, type });
+  };
+  const openImport = async () => {
+    const epoch = formEpoch.current;
+    setLoadingImport(true);
+    try {
+      const { default: Modal } = await import('../components/BulkImportModal');
+      if (formEpoch.current === epoch && visibleTab.current === activeTab) setBulkImportModal(() => Modal);
+    } catch {
+      if (formEpoch.current === epoch) showMessage(adminLanguage === 'zh' ? '导入工具加载失败，请重试' : 'Unable to load import tool. Please retry.');
+    } finally {
+      setLoadingImport(false);
+    }
   };
   useEffect(() => {
     if (!message) return;
@@ -796,8 +883,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const selectedProvince = provinces.find(p => p.en === formData.province_id);
   const cities = selectedProvince ? selectedProvince.cities : [];
 
+  const needsRegions = canAccess && ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots'].includes(activeTab);
   useEffect(() => {
-    if (!canAccess) return;
+    if (!needsRegions || locations.length) return;
     const controller = new AbortController();
     fetch('/provincecity.json', { signal: controller.signal })
       .then(res => res.json())
@@ -806,7 +894,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       })
       .catch(() => { if (!controller.signal.aborted) showMessage('地区列表加载失败，请刷新后再编辑'); });
     return () => controller.abort();
-  }, [canAccess]);
+  }, [needsRegions, locations.length]);
 
   useEffect(() => {
     localStorage.setItem('adminLanguage', adminLanguage);
@@ -1561,15 +1649,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const visibleLabelOptions = isLabelEditor && currentUser?.accountId
     ? labelOptions.filter(account => Number(account.id) === Number(currentUser.accountId))
     : labelOptions;
-  const mainLineupBandIds = formData.lineup[lineupDay]?.bandIds ?? [];
-  const filteredLineupBands = activeTab !== 'events' ? [] : bands.filter(band => {
-    if (mainLineupBandIds.includes(band.band_id)) return false;
-    const query = lineupBandQuery.trim().toLowerCase();
-    if (!query) return true;
-    return band.band_id?.toLowerCase().includes(query) ||
-      band.name?.toLowerCase().includes(query) ||
-      band.name_zh?.toLowerCase().includes(query);
-  });
+  const mainLineupBandIds = formData.lineup[lineupDay]?.bandIds ?? emptyBandIds;
   const setMainLineupBandIds = (bandIds: string[]) => {
     setFormData({
       ...formData,
@@ -1842,8 +1922,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               ) : filteredAssets.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">No image assets found.</div>
               ) : (
+                <ProgressiveRows key={assetFilter + ':' + query} items={filteredAssets} english={adminLanguage === 'en'}>{(rows, more) => (
                 <div className="space-y-3">
-                  {filteredAssets.map(asset => (
+                  {rows.map(asset => (
                     <div key={asset.url} className={`grid grid-cols-1 lg:grid-cols-[96px_minmax(0,1fr)_220px] gap-4 rounded-lg border p-4 bg-black/30 ${asset.used ? 'border-white/5' : 'border-yellow-500/30'}`}>
                       <a href={asset.url} target="_blank" rel="noreferrer" className="block h-24 w-24 overflow-hidden rounded-lg border border-white/10 bg-black/50">
                         <img loading="lazy" decoding="async" src={asset.url} alt={asset.filename} className="h-full w-full object-cover" />
@@ -1904,7 +1985,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       </div>
                     </div>
                   ))}
+                  {more}
                 </div>
+                )}</ProgressiveRows>
               )}
             </div>
           </div>
@@ -1924,6 +2007,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                   <Plus size={16} aria-hidden="true" />{newRecordLabel}
                 </button>
               </div>
+              <ProgressiveRows key={query} items={loading ? [] : filteredList} english={adminLanguage === 'en'}>{(rows, more) => (
               <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={recordListLabel}>
                 <table className="block w-full border-collapse text-left text-sm @[48rem]:table">
                   <thead className="sr-only bg-black/20 text-xs text-white/65 @[48rem]:not-sr-only">
@@ -1936,7 +2020,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                   <tbody className="block divide-y divide-white/[0.08] @[48rem]:table-row-group">
                     {loading || !filteredList.length ? (
                       <tr><td colSpan={6} className="px-4 py-10 text-center text-white/55">{loading ? t('loading') : t('noRecords')}</td></tr>
-                    ) : filteredList.map(account => (
+                    ) : rows.map(account => (
                       <tr key={account.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-4 align-middle hover:bg-white/[0.035] @[48rem]:table-row @[48rem]:p-0">
                         <th scope="row" className="col-span-2 min-w-0 font-medium @[48rem]:px-3 @[48rem]:py-3 @[48rem]:pl-4">
                           <span className="block wrap-anywhere @[48rem]:max-w-48">{account.display_name}</span>
@@ -1976,7 +2060,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                     ))}
                   </tbody>
                 </table>
+                {more}
               </div>
+              )}</ProgressiveRows>
             </section>
           ) : (
             <aside className="order-1 overflow-hidden rounded-xl border border-white/10 bg-[#181513] @[42rem]:sticky @[42rem]:top-20 @[42rem]:col-start-1 @[42rem]:row-start-1" aria-label={recordListLabel}>
@@ -1997,8 +2083,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               </div>
               {loading ? <p role="status" className="p-4 text-sm text-white/55">{t('loading')}</p>
                 : !filteredList.length ? <p className="p-4 text-sm text-white/55">{t('noRecords')}</p>
-                : <ul className="max-h-[15rem] divide-y divide-white/[0.07] overflow-y-auto @[42rem]:max-h-[calc(100dvh-13rem)]">
-                  {filteredList.map(item => {
+                : <ProgressiveRows key={activeTab + ':' + query} items={filteredList} english={adminLanguage === 'en'}>{(rows, more) => (
+                  <ul className="max-h-[15rem] divide-y divide-white/[0.07] overflow-y-auto @[42rem]:max-h-[calc(100dvh-13rem)]">
+                  {rows.map(item => {
                     const selected = isEditing && currentId === item.id;
                     const title = activeTab === 'events' ? item.title : item.name_zh || item.name;
                     const details = activeTab === 'events'
@@ -2035,7 +2122,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       </li>
                     );
                   })}
-                </ul>}
+                    {more && <li>{more}</li>}
+                </ul>
+                  )}</ProgressiveRows>}
             </aside>
           )}
           <Editor
@@ -2062,10 +2151,10 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               {isAccountTab && <button type="button" aria-label={t('cancel')} disabled={savingForm || uploadingImage} onClick={() => setAccountEditorOpen(false)} className="rounded-md p-2 text-white/60 hover:bg-white/10 hover:text-white"><X size={18} /></button>}
               {!isEditing && activeTab !== 'accounts' && (
                 <button 
-                  onClick={() => setIsBulkImportOpen(true)}
+                  onClick={openImport} disabled={loadingImport}
                   className="flex items-center gap-1.5 text-xs bg-white/10 hover:bg-white/20 text-white px-3 py-1.5 rounded-lg transition-colors"
                 >
-                  <Upload size={14} /> {t('bulkImport')}
+                  <Upload size={14} /> {loadingImport ? t('loading') : t('bulkImport')}
                 </button>
               )}
             </div>
@@ -2470,46 +2559,12 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(180px,0.5fr)] gap-2">
-                      <input
-                        value={lineupBandQuery}
-                        onChange={e => setLineupBandQuery(e.target.value)}
-                        placeholder={t('searchBand')}
-                        className={compactInputClass}
-                      />
-                      <select
-                        value=""
-                        onChange={e => {
-                          if (!e.target.value) return;
-                          setMainLineupBandIds([...mainLineupBandIds, e.target.value]);
-                          setLineupBandQuery('');
-                        }}
-                        className={compactInputClass}
-                      >
-                        <option value="">{t('addBand')}</option>
-                        {filteredLineupBands.map(b => (
-                          <option key={b.band_id} value={b.band_id}>{b.name_zh || b.name} ({b.band_id})</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {lineupBandQuery && filteredLineupBands.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {filteredLineupBands.slice(0, 8).map(band => (
-                          <button
-                            key={band.band_id}
-                            type="button"
-                            onClick={() => {
-                              setMainLineupBandIds([...mainLineupBandIds, band.band_id]);
-                              setLineupBandQuery('');
-                            }}
-                            className="text-xs rounded-full border border-white/10 bg-white/5 px-3 py-1 text-gray-300 hover:bg-white/10 hover:text-white transition-colors"
-                          >
-                            {band.name_zh || band.name}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    <EventBandPicker
+                      bands={bands} selected={mainLineupBandIds}
+                      searchLabel={t('searchBand')} addLabel={t('addBand')}
+                      query={lineupBandQuery} setQuery={setLineupBandQuery}
+                      onAdd={id => setMainLineupBandIds([...mainLineupBandIds, id])}
+                    />
                   </div>
                 </RecordEditSection>
               )}
@@ -2595,75 +2650,15 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                             );
                           })}
                         </div>
-                        {(() => {
-                          const guestQuery = (guestBandQueries[stopIndex] || '').trim().toLowerCase();
-                          const guestOptions = bands.filter(band => {
-                            if (stop.guestBandIds.includes(band.band_id)) return false;
-                            if (!guestQuery) return true;
-                            return band.band_id?.toLowerCase().includes(guestQuery) ||
-                              band.name?.toLowerCase().includes(guestQuery) ||
-                              band.name_zh?.toLowerCase().includes(guestQuery);
-                          });
-
-                          return (
-                            <div className="space-y-2">
-                              <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(180px,0.5fr)] gap-2">
-                                <input
-                                  value={guestBandQueries[stopIndex] || ''}
-                                  onChange={e => setGuestBandQueries(prev => ({ ...prev, [stopIndex]: e.target.value }))}
-                                  placeholder={t('searchGuest')}
-                                  className={compactInputClass}
-                                />
-                                <select
-                                  value=""
-                                  onChange={e => {
-                                    if (!e.target.value) return;
-                                    const nextStops = [...formData.stops];
-                                    if (!nextStops[stopIndex].guestBandIds.includes(e.target.value)) {
-                                      nextStops[stopIndex] = {
-                                        ...nextStops[stopIndex],
-                                        guestBandIds: [...nextStops[stopIndex].guestBandIds, e.target.value]
-                                      };
-                                    }
-                                    setFormData({...formData, stops: nextStops});
-                                    setGuestBandQueries(prev => ({ ...prev, [stopIndex]: '' }));
-                                  }}
-                                  className={compactInputClass}
-                                >
-                                  <option value="">{t('addGuest')}</option>
-                                  {guestOptions.map(b => (
-                                    <option key={b.band_id} value={b.band_id}>{b.name_zh || b.name} ({b.band_id})</option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              {guestQuery && guestOptions.length > 0 && (
-                                <div className="flex flex-wrap gap-2">
-                                  {guestOptions.slice(0, 8).map(band => (
-                                    <button
-                                      key={band.band_id}
-                                      type="button"
-                                      onClick={() => {
-                                        const nextStops = [...formData.stops];
-                                        if (!nextStops[stopIndex].guestBandIds.includes(band.band_id)) {
-                                          nextStops[stopIndex] = {
-                                            ...nextStops[stopIndex],
-                                            guestBandIds: [...nextStops[stopIndex].guestBandIds, band.band_id]
-                                          };
-                                        }
-                                        setFormData({...formData, stops: nextStops});
-                                        setGuestBandQueries(prev => ({ ...prev, [stopIndex]: '' }));
-                                      }}
-                                      className="text-xs rounded-full border border-white/10 bg-white/5 px-3 py-1 text-gray-300 hover:bg-white/10 hover:text-white transition-colors"
-                                    >
-                                      {band.name_zh || band.name}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })()}
+                        <div className="space-y-2">
+                          <EventBandPicker
+                            bands={bands} selected={stop.guestBandIds}
+                            searchLabel={t('searchGuest')} addLabel={t('addGuest')}
+                            query={guestBandQueries[stopIndex] || ''}
+                            setQuery={value => setGuestBandQueries(prev => ({ ...prev, [stopIndex]: value }))}
+                            onAdd={id => updateStop(stopIndex, { guestBandIds: [...stop.guestBandIds, id] })}
+                          />
+                        </div>
                       </div>
 
                       <div className="space-y-2">
@@ -2916,20 +2911,20 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         </div>
       </div>
 
-      <BulkImportModal
-        isOpen={isBulkImportOpen}
-        onClose={() => setIsBulkImportOpen(false)}
+      {BulkImportModal && <BulkImportModal
+        isOpen
+        onClose={() => setBulkImportModal(null)}
         activeTab={activeTab}
         currentList={currentList}
         locations={locations}
         token={token}
         onPartialImport={fetchData}
         onImportComplete={() => {
-          setIsBulkImportOpen(false);
+          setBulkImportModal(null);
           fetchData();
           showMessage('Bulk import successful', 'success');
         }}
-      />
+      />}
 
       {!isAccountTab && assetPicker}
     </div>

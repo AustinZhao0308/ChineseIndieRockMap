@@ -1,3 +1,4 @@
+import ProgressiveRows from "./ProgressiveRows";
 import { formatBytes } from "../lib/imageCompression";
 import { useResource } from "../hooks/useResource";
 import { useMemo, useState } from 'react';
@@ -74,8 +75,9 @@ export default function ImageAssetPicker({ isOpen, token, onClose, onSelect }: I
           ) : filteredAssets.length === 0 ? (
             <div className="text-center py-12 text-gray-500">No uploaded images found.</div>
           ) : (
+            <ProgressiveRows key={query} items={filteredAssets}>{(rows, more) => (
             <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
-              {filteredAssets.map(asset => (
+              {rows.map(asset => (
                 <button
                   type="button"
                   key={asset.url}
@@ -100,7 +102,9 @@ export default function ImageAssetPicker({ isOpen, token, onClose, onSelect }: I
                   </div>
                 </button>
               ))}
+              {more && <div className="col-span-full">{more}</div>}
             </div>
+            )}</ProgressiveRows>
           )}
         </div>
       </div>
