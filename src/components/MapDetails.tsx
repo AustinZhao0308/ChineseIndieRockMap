@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 import { Disc, Info, Mail, MapPin, MessageCircle, Phone, X, CheckCircle2, Copy } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { useLocation } from "react-router-dom";
@@ -79,24 +79,43 @@ interface MapDetailsProps {
 
 // One scroll surface and one focus / scroll lock lifetime for all map details.
 // The original h-64 and bottom-6 markers also support existing Catbeer web views.
-export default function MapDetails({ item, onClose, title, badge, contactHint, action, works, children }: MapDetailsProps) {
-  const { search } = useLocation();
-  const embedded = new URLSearchParams(search).get("embed") === "ios";
-  const reduceMotion = useReducedMotion();
-  const titleId = useId();
+export function useDialogFocus(open: boolean) {
   const closeButton = useRef<HTMLButtonElement>(null);
-  const [failedImage, setFailedImage] = useState<string>();
-  const showImage = item.imageUrl && failedImage !== item.imageUrl && !(embedded && item.imageUrl.includes("picsum.photos/"));
-  const heading = item.name_zh || item.name;
-  useBodyScrollLock(true);
   useEffect(() => {
+    if (!open) return;
     const previous = document.activeElement;
     closeButton.current?.focus({ preventScroll: true });
     return () => {
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
     };
-  }, []);
+  }, [open]);
+  return closeButton;
+}
 
+export function handleDialogKey(event: KeyboardEvent<HTMLElement>, close: () => void) {
+  if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+    event.preventDefault();
+    close();
+  }
+  if (event.key !== "Tab") return;
+  const focusable = event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled),a[href]");
+  const first = focusable[0], last = focusable[focusable.length - 1];
+  if (event.shiftKey && event.target === first || !event.shiftKey && event.target === last) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
+}
+
+export default function MapDetails({ item, onClose, title, badge, contactHint, action, works, children }: MapDetailsProps) {
+  const { search } = useLocation();
+  const embedded = new URLSearchParams(search).get("embed") === "ios";
+  const reduceMotion = useReducedMotion();
+  const titleId = useId();
+  const closeButton = useDialogFocus(true);
+  const [failedImage, setFailedImage] = useState<string>();
+  const showImage = item.imageUrl && failedImage !== item.imageUrl && !item.imageUrl.includes("picsum.photos/");
+  const heading = item.name_zh || item.name;
+  useBodyScrollLock(true);
   return (
     <motion.div
       initial={{ opacity: 0 }}
@@ -115,16 +134,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
         animate={{ y: 0 }}
         exit={{ y: reduceMotion ? 0 : 10 }}
         transition={{ duration: reduceMotion ? 0 : 0.18, ease: "easeOut" }}
-        onKeyDown={event => {
-          if (event.key === "Escape") onClose();
-          if (event.key !== "Tab") return;
-          const focusable = event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled),a[href]");
-          const first = focusable[0], last = focusable[focusable.length - 1];
-          if (event.shiftKey && event.target === first || !event.shiftKey && event.target === last) {
-            event.preventDefault();
-            (event.shiftKey ? last : first)?.focus();
-          }
-        }}
+        onKeyDown={event => handleDialogKey(event, onClose)}
         className="relative w-full max-w-3xl max-h-[90dvh] flex flex-col bg-[#151619] rounded-2xl overflow-hidden shadow-2xl border border-white/10 [overflow-wrap:anywhere]"
       >
         <button
@@ -137,7 +147,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
           <div
             data-map-cover="" data-no-photo={showImage ? undefined : ""}
             style={{ height: "auto" }}
-            className={`relative w-full h-64 flex flex-col justify-end shrink-0 overflow-hidden ${embedded ? "" : "min-h-64 md:min-h-80"}`}
+            className={`relative w-full h-64 flex flex-col justify-end shrink-0 overflow-hidden ${embedded || !showImage ? "" : "min-h-64 md:min-h-80"}`}
           >
             {showImage && (
               <img
@@ -147,7 +157,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
               />
             )}
             {!embedded && <div className="absolute inset-0 bg-gradient-to-t from-[#151619] via-[#151619]/50 to-transparent" />}
-            <div className={embedded ? "bottom-6 px-6 pt-6" : "relative px-6 pt-20 pb-6"}>
+            <div className={embedded ? (showImage ? "bottom-6 px-6 pt-6" : "bottom-6 pl-6 pr-16 pt-6") : "relative px-6 pt-20 pb-6"}>
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div className="min-w-0 flex-[1_1_12rem]">
                   {badge}
@@ -171,15 +181,15 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
 
           <div className="p-6 md:p-8 grid grid-cols-1 md:grid-cols-3 gap-8">
             <div className={`${children ? "md:col-span-2" : "md:col-span-3"} space-y-6 min-w-0`}>
-              <div>
+              {item.intro && <div>
                 <h3 className="text-sm text-gray-500 uppercase tracking-widest mb-3 flex items-center gap-2">
                   {"genre" in item ? <Disc size={16} /> : <Info size={16} />}
                   {title}
                 </h3>
                 <p className="text-gray-300 leading-relaxed text-lg font-serif whitespace-pre-wrap">{item.intro}</p>
-              </div>
+              </div>}
               {works}
-              {"address" in item && (
+              {"address" in item && item.address && (
                 <div className="pt-6 border-t border-white/10">
                   <h3 className="text-sm text-gray-500 uppercase tracking-widest mb-4 flex items-center gap-2">
                     <MapPin size={16} /> 详细地址

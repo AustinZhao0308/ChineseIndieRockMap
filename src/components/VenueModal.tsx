@@ -18,12 +18,12 @@ export default function VenueModal({ venue, onClose }: VenueModalProps) {
           onClose={onClose}
           title="场地介绍"
           contactHint="仅供演出预定及场地合作"
-          badge={
+          badge={venue.capacity > 0 && (
             <span className="inline-block max-w-full mr-1 px-3 py-1 bg-[#ff4e00]/20 text-[#ff4e00] border border-[#ff4e00]/30 rounded-full text-xs font-medium uppercase tracking-widest mb-3">
               <Users size={12} className="inline mr-1 mb-0.5" />
               容纳 {venue.capacity} 人
             </span>
-          }
+          )}
         >
           <div>
             <h3 className="text-sm text-gray-500 uppercase tracking-widest mb-4 flex items-center gap-2">

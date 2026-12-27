@@ -4,6 +4,7 @@ import { select } from "d3-selection";
 import { zoom as d3Zoom, zoomIdentity, zoomTransform, type ZoomTransform } from "d3-zoom";
 import "d3-transition";
 import { useReducedMotion } from "motion/react";
+import { LocateFixed } from "lucide-react";
 import chinaGeoJson from "../china.json";
 import { Province } from "../data";
 
@@ -50,7 +51,9 @@ const ChinaMap: React.FC<ChinaMapProps> = ({ onProvinceClick, selectedProvinceId
   const mapRef = useRef<SVGGElement>(null);
   const colors = palettes[theme];
   const reduceMotion = useReducedMotion();
-  const zoom = useMemo(() => d3Zoom<SVGSVGElement, unknown>().scaleExtent([1, 4]).clickDistance(4), []);
+  const [moved, setMoved] = React.useState(false);
+  const zoom = useMemo(() => d3Zoom<SVGSVGElement, unknown>()
+    .scaleExtent([1, 4]).translateExtent([[0, 0], [800, 600]]).clickDistance(4), []);
 
   const counts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -76,11 +79,13 @@ const ChinaMap: React.FC<ChinaMapProps> = ({ onProvinceClick, selectedProvinceId
         lastScale = transform.k;
         markers.forEach(marker => marker.setAttribute("transform", `scale(${1 / transform.k})`));
       }
+    }).on("end.map", ({ transform }: { transform: ZoomTransform }) => {
+      setMoved(transform.k !== 1 || transform.x !== 0 || transform.y !== 0);
     });
     const selection = select(svg).call(zoom);
     return () => {
       selection.interrupt().on(".zoom", null);
-      zoom.on("zoom.map", null);
+      zoom.on(".map", null);
     };
   }, [zoom, reduceMotion]);
 
@@ -90,11 +95,31 @@ const ChinaMap: React.FC<ChinaMapProps> = ({ onProvinceClick, selectedProvinceId
     else selection.transition().duration(360).call(zoom.transform, target);
   }, [zoom, reduceMotion]);
 
+  const centerProvince = React.useCallback((center: [number, number]) => {
+    const { clientWidth: width, clientHeight: height } = svgRef.current!;
+    const scale = Math.min(width / 800, height / 600) || 1;
+    const desktop = width >= 768;
+    // Offset in screen pixels, then convert to SVG units. The panel occupies the
+    // right 400px on desktop and the lower 55% in a folded mobile view.
+    const targetX = 400 - (desktop ? 200 / scale : 0);
+    const targetY = 300 - (desktop ? 0 : height * 0.18 / scale);
+    const [x, y] = projection(center)!;
+    zoomTo(zoomIdentity.translate(targetX - x * 2.5, targetY - y * 2.5).scale(2.5));
+  }, [zoomTo]);
+
   useEffect(() => {
-    if (selectedProvinceId || !svgRef.current) return;
+    if (selectedProvinceId) {
+      const region = regions.find(region => region.name === selectedProvinceId);
+      if (!region) return;
+      const layout = window.matchMedia("(min-width: 768px)");
+      const recenter = () => centerProvince(region.center);
+      recenter();
+      layout.addEventListener("change", recenter);
+      return () => layout.removeEventListener("change", recenter);
+    }
     const { x, y, k } = zoomTransform(svgRef.current);
     if (x !== 0 || y !== 0 || k !== 1) zoomTo(zoomIdentity);
-  }, [selectedProvinceId, zoomTo]);
+  }, [selectedProvinceId, zoomTo, centerProvince]);
 
   function regionProps(name: string, center: [number, number]) {
     const count = counts.get(name) ?? 0;
@@ -103,14 +128,13 @@ const ChinaMap: React.FC<ChinaMapProps> = ({ onProvinceClick, selectedProvinceId
       : `rgb(${colors.dataStart.map((start, i) => Math.round(start + factor * (colors.dataEnd[i] - start))).join(",")})`;
     const focusProvince = () => {
       if (!count) return;
-      const desktop = window.innerWidth >= 768;
-      const [x, y] = projection([center[0] + (desktop ? 6 : 0), center[1] - (desktop ? 0 : 8)])!;
-      zoomTo(zoomIdentity.translate(400 - x * 2.5, 300 - y * 2.5).scale(2.5));
-      onProvinceClick(name);
+      if (selectedProvinceId === name) centerProvince(center);
+      else onProvinceClick(name);
     };
     return {
       "data-province": name,
       "aria-label": name,
+      "aria-expanded": count ? selectedProvinceId === name : undefined,
       role: count ? "button" : undefined,
       tabIndex: count ? 0 : undefined,
       fill,
@@ -132,7 +156,14 @@ const ChinaMap: React.FC<ChinaMapProps> = ({ onProvinceClick, selectedProvinceId
 
   return (
     <div className="w-full h-full flex items-center justify-center relative overflow-hidden" style={{ background: colors.background }}>
-      <svg ref={svgRef} viewBox="0 0 800 600" className="w-full h-full outline-none touch-none">
+      <svg ref={svgRef} viewBox="0 0 800 600" className="w-full h-full outline-none touch-none" onKeyDown={event => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (event.key === "0") zoomTo(zoomIdentity);
+        else if (["+", "=", "-"].includes(event.key)) {
+          select(svgRef.current).interrupt().call(zoom.scaleBy, event.key === "-" ? 0.75 : 4 / 3);
+        } else return;
+        event.preventDefault();
+      }}>
         <g ref={mapRef}>
           {regions.map(({ name, path, center }) => (
             <path key={name} d={path} vectorEffect="non-scaling-stroke" strokeWidth={0.5} {...regionProps(name, center)} />
@@ -157,6 +188,12 @@ const ChinaMap: React.FC<ChinaMapProps> = ({ onProvinceClick, selectedProvinceId
         </g>
       </svg>
       <div className="absolute inset-0 pointer-events-none" style={{ background: colors.atmosphere }} />
+      {moved && !selectedProvinceId && (
+        <button type="button" onClick={() => zoomTo(zoomIdentity)}
+          className="absolute top-[calc(7rem+env(safe-area-inset-top))] right-5 z-20 flex h-10 items-center gap-2 rounded-full border border-white/15 bg-[#151619]/95 px-3 text-sm text-white md:right-6 md:top-20">
+          <LocateFixed size={16} /> 复位
+        </button>
+      )}
     </div>
   );
 };

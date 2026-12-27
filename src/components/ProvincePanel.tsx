@@ -1,10 +1,12 @@
-import { memo, useEffect, useRef, useState } from "react";
-import { X, MapPin, Building2, Users, Mic2, Coffee, DollarSign, Beer, Heart } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { X, MapPin, Building2, Users, Mic2, Coffee, DollarSign, Beer, Heart, Search } from "lucide-react";
 import { motion, AnimatePresence, animate, useMotionValue, useReducedMotion } from "motion/react";
 import { Province, Band, Venue, RehearsalRoom, Spot } from "../data";
 
 interface ProvincePanelProps {
   province: Province | null;
+  unavailable: string;
+  pendingCategories: string;
   embedded: boolean;
   onClose: () => void;
   onBandClick: (band: Band) => void;
@@ -22,7 +24,7 @@ const tabs = [
   { id: "spots", title: "城市角落", en: "Spots", mobile: "音乐据点", icon: Coffee },
 ] as const;
 type Entry = Band | Venue | RehearsalRoom | Spot;
-type RowProps = Omit<ProvincePanelProps, "province" | "onClose" | "pendingCheers"> & {
+type RowProps = Omit<ProvincePanelProps, "province" | "onClose" | "pendingCheers" | "unavailable" | "pendingCategories"> & {
   item: Entry;
   pending: boolean;
 };
@@ -36,6 +38,7 @@ const imageMask = {
 const DirectoryRow = memo(function DirectoryRow({
   item, pending, embedded, onBandClick, onBandCheer, onVenueClick, onRehearsalRoomClick, onSpotClick,
 }: RowProps) {
+  const [failedImage, setFailedImage] = useState<string>();
   const open = () => {
     if ("genre" in item) onBandClick(item);
     else if ("capacity" in item) onVenueClick(item);
@@ -51,13 +54,16 @@ const DirectoryRow = memo(function DirectoryRow({
   return (
     <div
       data-map-row=""
-      onClick={open}
+      onClick={event => {
+        event.currentTarget.querySelector<HTMLButtonElement>("h4 button")?.focus({ preventScroll: true });
+        open();
+      }}
       className="group relative overflow-hidden cursor-pointer rounded-xl border border-white/5 bg-white/5 hover:bg-white/10 hover:border-white/20 motion-safe:hover:translate-x-1 motion-safe:transition-[translate,background-color,border-color] [overflow-wrap:anywhere]"
     >
-      {item.imageUrl && (
+      {item.imageUrl && !item.imageUrl.includes("picsum.photos/") && failedImage !== item.imageUrl && (
         <div className="absolute inset-y-0 right-0 w-3/5 pointer-events-none opacity-35 group-hover:opacity-60 transition-opacity" style={imageMask}>
           <img src={item.imageUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover mix-blend-luminosity"
-            referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true; }} />
+            referrerPolicy="no-referrer" onError={() => setFailedImage(item.imageUrl)} />
         </div>
       )}
       <div className="relative p-4">
@@ -96,20 +102,20 @@ const DirectoryRow = memo(function DirectoryRow({
         </div>
         {"address" in item && (
           <div className="space-y-2 mt-3">
-            <div className="flex items-start gap-2 text-xs text-gray-300 drop-shadow-md">
+            {item.address && <div className="flex items-start gap-2 text-xs text-gray-300 drop-shadow-md">
               <MapPin size={14} className="text-gray-400 mt-0.5 shrink-0" />
-              <span>{item.address}</span>
-            </div>
+              <span className="min-w-0 wrap-anywhere">{item.address}</span>
+            </div>}
             {"capacity" in item && (
               <>
-                <div className="flex items-center gap-2 text-xs text-gray-300 drop-shadow-md">
+                {item.capacity > 0 && <div className="flex items-center gap-2 text-xs text-gray-300 drop-shadow-md">
                   <Users size={14} className="text-gray-400 shrink-0" />
                   <span>可容纳 {item.capacity} 人</span>
-                </div>
-                <p className="text-xs text-gray-400 mt-3 pt-3 border-t border-white/5 leading-relaxed drop-shadow-md">{item.intro}</p>
+                </div>}
+                {item.intro && <p className="text-xs text-gray-400 mt-3 pt-3 border-t border-white/5 leading-relaxed drop-shadow-md">{item.intro}</p>}
               </>
             )}
-            {"priceInfo" in item && (
+            {"priceInfo" in item && item.priceInfo && (
               <div className="flex items-center gap-2 text-xs text-gray-300 drop-shadow-md">
                 <DollarSign size={14} className="text-gray-400 shrink-0" />
                 <span>{item.priceInfo}</span>
@@ -131,7 +137,7 @@ const DirectoryRow = memo(function DirectoryRow({
 // Keeping its height fixed avoids laying out every row on every drag frame.
 const foldedOffset = 100 * (85 - 55) / 85;
 
-function ProvinceSheet({ province, onClose, pendingCheers, ...actions }: ProvincePanelProps) {
+function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingCategories, ...actions }: ProvincePanelProps) {
   const [activeTab, setActiveTab] = useState<(typeof tabs)[number]>(() =>
     tabs.find(option => province.cities.some(city => city[option.id]?.length)) ?? tabs[0]
   );
@@ -140,9 +146,22 @@ function ProvinceSheet({ province, onClose, pendingCheers, ...actions }: Provinc
   const [mobile] = useState(() => window.matchMedia("(max-width: 767px)"));
   const y = useMotionValue(mobile.matches ? `${foldedOffset}%` : "0%");
   const sheet = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const [query, setQuery] = useState("");
   const touchStartY = useRef<number | null>(null);
   const dragged = useRef(false);
   const dragOrigin = useRef({ offset: 0, height: 1 });
+
+  useEffect(() => {
+    const previous = document.activeElement;
+    const panel = sheet.current;
+    closeButton.current?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof SVGElement && previous.isConnected && (document.activeElement === document.body || panel?.contains(document.activeElement))) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const query = mobile;
@@ -160,13 +179,40 @@ function ProvinceSheet({ province, onClose, pendingCheers, ...actions }: Provinc
 
   const tab = activeTab.id;
   const EmptyIcon = activeTab.icon;
-  const cities = province.cities.filter(city => city[tab]?.length);
+  const tabName = actions.embedded ? activeTab.mobile : activeTab.title;
+  const emptyMessage = pendingCategories.includes(activeTab.mobile) ? `正在加载${tabName}…`
+    : unavailable.includes(activeTab.mobile)
+    ? tabName + "暂时无法加载"
+    : query.trim() ? "没有匹配的结果" : "该省份暂无" + tabName + "信息";
+  const { groups, count } = useMemo(() => {
+    const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    let count = 0;
+    const groups = province.cities.flatMap(city => {
+      const rows: Entry[] = city[tab] ?? [];
+      count += rows.length;
+      const matches = terms.length ? rows.filter(item => {
+        const keywords = [city.name_zh, city.name, item.name, item.name_zh,
+          "genre" in item ? item.genre : item.address, "type" in item ? item.type : null].join(" ").toLowerCase();
+        return terms.every(term => keywords.includes(term));
+      }) : rows;
+      return matches.length ? [{ city, matches }] : [];
+    });
+    return { groups, count };
+  }, [province, tab, query]);
   return (
     <motion.div
       ref={sheet}
       data-map-panel=""
+      role="region"
+      aria-label={province.name_zh + "音乐地图"}
+      onKeyDown={event => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        if (query) setQuery("");
+        else onClose();
+      }}
       style={{ y }}
-      className="pointer-events-auto relative z-40 h-full w-full overflow-y-auto overscroll-contain rounded-t-3xl border-t border-white/10 bg-[#151619]/98 shadow-[0_-10px_40px_rgba(0,0,0,0.5)] scrollbar-hide md:rounded-none md:border-l md:border-t-0 md:shadow-2xl [overflow-wrap:anywhere]"
+      className="pointer-events-auto relative z-40 h-full w-full overflow-y-auto overscroll-contain rounded-t-3xl border-t border-white/10 bg-[#151619] scroll-pt-32 shadow-[0_-10px_40px_rgba(0,0,0,0.5)] scrollbar-hide md:rounded-none md:border-l md:border-t-0 md:shadow-2xl [overflow-wrap:anywhere]"
       onScroll={event => {
         if (mobile.matches && !expanded && event.currentTarget.scrollTop > 10) settle(true);
       }}
@@ -178,46 +224,49 @@ function ProvinceSheet({ province, onClose, pendingCheers, ...actions }: Provinc
         if (touchStartY.current !== null && event.changedTouches[0].clientY - touchStartY.current > 50) settle(false);
         touchStartY.current = null;
       }}
+      onTouchCancel={() => { touchStartY.current = null; }}
     >
       <div className="p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
-        <motion.button
-          type="button"
-          aria-label={expanded ? "收起列表" : "展开列表"}
-          aria-expanded={expanded}
-          className="block w-full touch-none py-4 -mt-3 mb-1 md:hidden"
-          onTouchStart={event => event.stopPropagation()}
-          onPointerDown={() => { dragged.current = false; }}
-          onPanStart={() => {
-            dragged.current = true;
-            y.stop();
-            dragOrigin.current = { offset: parseFloat(y.get()), height: sheet.current.clientHeight };
-          }}
-          onPan={(_, { offset }) => {
-            const next = dragOrigin.current.offset + offset.y * 100 / dragOrigin.current.height;
-            y.set(`${Math.max(0, Math.min(foldedOffset, next))}%`);
-          }}
-          onPanEnd={(_, { offset }) => settle(Math.abs(offset.y) > 36 ? offset.y < 0 : expanded)}
-          onClick={event => { if (!dragged.current || !event.detail) settle(!expanded); }}
-        >
-          <span className="block w-12 h-1.5 bg-white/20 rounded-full mx-auto cursor-pointer" />
-        </motion.button>
-        <div className="flex justify-between items-center gap-3 mb-6">
-          <div>
-            <h2 className="text-4xl font-serif text-white tracking-tight">{province.name_zh}</h2>
-            <p className="text-sm text-gray-400 uppercase tracking-widest mt-1">{province.name}</p>
+        <div className="sticky top-0 z-10 -mx-5 -mt-3 px-5 pt-3 pb-3" style={{ backgroundColor: "var(--sheet, #151619)" }}>
+          <motion.button
+            type="button"
+            aria-label={expanded ? "收起列表" : "展开列表"}
+            aria-expanded={expanded}
+            className="block w-full touch-none py-4 -mt-3 mb-1 md:hidden"
+            onTouchStart={event => event.stopPropagation()}
+            onPointerDown={() => { dragged.current = false; }}
+            onPanStart={() => {
+              dragged.current = true;
+              y.stop();
+              dragOrigin.current = { offset: parseFloat(y.get()), height: sheet.current.clientHeight };
+            }}
+            onPan={(_, { offset }) => {
+              const next = dragOrigin.current.offset + offset.y * 100 / dragOrigin.current.height;
+              y.set(`${Math.max(0, Math.min(foldedOffset, next))}%`);
+            }}
+            onPanEnd={(_, { offset }) => settle(Math.abs(offset.y) > 36 ? offset.y < 0 : expanded)}
+            onClick={event => { if (!dragged.current || !event.detail) settle(!expanded); }}
+          >
+            <span className="block w-12 h-1.5 bg-white/20 rounded-full mx-auto cursor-pointer" />
+          </motion.button>
+          <div className="flex justify-between items-center gap-3">
+            <div>
+              <h2 className="text-4xl font-serif text-white tracking-tight">{province.name_zh}</h2>
+              <p className="text-sm text-gray-400 uppercase tracking-widest mt-1">{province.name}</p>
+            </div>
+            <button ref={closeButton} type="button" aria-label="关闭列表" onClick={onClose}
+              className="p-2 rounded-full hover:bg-white/10 transition-colors text-gray-400 hover:text-white">
+              <X size={24} />
+            </button>
           </div>
-          <button type="button" aria-label="关闭列表" onClick={onClose}
-            className="p-2 rounded-full hover:bg-white/10 transition-colors text-gray-400 hover:text-white">
-            <X size={24} />
-          </button>
         </div>
 
-        <div className="mb-8 flex justify-between gap-2 border-b border-white/10 overflow-x-auto scrollbar-hide">
+        <div className="mb-4 mt-2 flex justify-between gap-2 border-b border-white/10 overflow-x-auto scrollbar-hide">
           {tabs.map(option => (
             <button
               key={option.id}
               type="button"
-              onClick={() => setActiveTab(option)}
+              onClick={() => { setActiveTab(option); setQuery(""); }}
               aria-pressed={tab === option.id}
               className={`min-w-0 pb-3 text-sm font-medium border-b-2 transition-colors ${
                 tab === option.id ? 'text-[#ff4e00] border-[#ff4e00]' : 'text-gray-400 border-transparent hover:text-gray-300'
@@ -230,8 +279,17 @@ function ProvinceSheet({ province, onClose, pendingCheers, ...actions }: Provinc
           ))}
         </div>
 
+        {(count > 8 || query) && (
+          <label className="mb-5 flex items-center gap-2 rounded-xl border border-current/20 px-3 focus-within:border-[#ff4e00]">
+            <Search size={16} className="shrink-0 opacity-60" />
+            <input type="search" aria-label="搜索当前列表" placeholder={"搜索" + tabName + "或城市"}
+              value={query} onChange={event => setQuery(event.target.value)}
+              onFocus={() => { if (mobile.matches && !expanded) settle(true); }}
+              className="min-w-0 flex-1 py-2 text-base outline-none" />
+          </label>
+        )}
         <div className="space-y-8">
-          {cities.map(city => (
+          {groups.map(({ city, matches }) => (
             <div key={city.name_zh} className="relative">
               <div className="flex flex-wrap items-center gap-2 mb-4 text-[#ff4e00]">
                 <MapPin size={18} />
@@ -239,16 +297,16 @@ function ProvinceSheet({ province, onClose, pendingCheers, ...actions }: Provinc
                 <span className="text-xs text-gray-500 uppercase tracking-wider">{city.name}</span>
               </div>
               <div className="space-y-3 pl-6 border-l border-white/10 ml-[9px]">
-                {city[tab].map((item: Entry) => (
+                {matches.map(item => (
                   <DirectoryRow key={`${tab}:${item.dbId ?? item.id}`} item={item} pending={tab === "bands" && pendingCheers.has(item.dbId)} {...actions} />
                 ))}
               </div>
             </div>
           ))}
-          {!cities.length && (
+          {!groups.length && (
             <div className="text-center py-12">
               <EmptyIcon size={32} className="mx-auto text-gray-600 mb-4" />
-              <p className="text-gray-400 text-sm">该省份暂无{actions.embedded ? activeTab.mobile : activeTab.title}信息</p>
+              <p role="status" className="text-gray-400 text-sm">{emptyMessage}</p>
             </div>
           )}
         </div>

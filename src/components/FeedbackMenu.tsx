@@ -9,6 +9,7 @@ export default function FeedbackMenu({ showSubmissionLink = true }: { showSubmis
   const [isOpen, setIsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
 
   // Close menu when clicking outside
   useEffect(() => {
@@ -18,8 +19,18 @@ export default function FeedbackMenu({ showSubmissionLink = true }: { showSubmis
         setIsOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsOpen(false);
+        buttonRef.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('pointerdown', handleClickOutside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', handleClickOutside);
+      document.removeEventListener('keydown', escape);
+    };
   }, [isOpen]);
 
   useEffect(() => {
@@ -111,6 +122,7 @@ export default function FeedbackMenu({ showSubmissionLink = true }: { showSubmis
       </AnimatePresence>
 
       <button
+        ref={buttonRef}
         type="button"
         aria-label={showSubmissionLink ? "地图反馈与提交" : "地图反馈"}
         aria-expanded={isOpen}
