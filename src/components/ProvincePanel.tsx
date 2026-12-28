@@ -143,7 +143,8 @@ const DirectoryRow = memo(function DirectoryRow({
 // The 85dvh scroller moves as one layer, leaving 55dvh visible when folded.
 // Keeping its height fixed avoids laying out every row on every drag frame.
 const foldedOffset = 100 * (85 - 55) / 85;
-const batchSize = 24;
+const desktopBatch = 24;
+const mobileBatch = 8;
 
 function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingCategories, ...actions }: ProvincePanelProps) {
   const [activeTab, setActiveTab] = useState<(typeof tabs)[number]>(() =>
@@ -157,6 +158,7 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
   const closeButton = useRef<HTMLButtonElement>(null);
   const observeImage = useNearbyImages(true);
   const [query, setSearch] = useState("");
+  const batchSize = mobile.matches ? mobileBatch : desktopBatch;
   const [limit, setLimit] = useState(batchSize);
   const more = useRef<HTMLButtonElement>(null);
   const focusNext = useRef<number | null>(null);
@@ -228,10 +230,10 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
       if (entry.isIntersecting && entry.target === more.current && document.activeElement !== more.current) {
         setLimit(limit + batchSize);
       }
-    }, { root: sheet.current, rootMargin: "800px 0px" });
+    }, { root: sheet.current, rootMargin: batchSize === mobileBatch ? "300px 0px" : "800px 0px" });
     observer.observe(more.current);
     return () => observer.disconnect();
-  }, [limit, total, tab, query]);
+  }, [limit, total, tab, query, batchSize]);
 
   useLayoutEffect(() => {
     if (focusNext.current == null) return;
@@ -367,15 +369,22 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
 
 function ProvincePanel(props: ProvincePanelProps) {
   const reduceMotion = useReducedMotion();
-  const offscreen = window.innerWidth < 768 ? { y: "100%" } : { x: "100%" };
+  const mobile = window.innerWidth < 768;
+  // Warm the small province-name subset on the map, before the first tap.
+  useEffect(() => {
+    if (mobile) document.fonts?.load('36px "Map Province Serif"').catch(() => {});
+  }, [mobile]);
+  // The inner sheet already translates down by foldedOffset. Only slide the
+  // visible portion into view. Exit must also clear a fully expanded sheet.
+  const start = mobile ? { transform: `translate3d(0, ${100 - foldedOffset}%, 0)` } : { x: "100%" };
   return (
     <AnimatePresence>
       {props.province && (
         <motion.div
-          initial={offscreen}
-          animate={{ x: 0, y: 0 }}
-          exit={offscreen}
-          transition={{ duration: reduceMotion ? 0 : 0.24, ease: "easeOut" }}
+          initial={reduceMotion ? false : start}
+          animate={mobile ? { transform: "translate3d(0, 0%, 0)" } : { x: 0 }}
+          exit={mobile ? { transform: "translate3d(0, 100%, 0)" } : { x: "100%" }}
+          transition={{ duration: reduceMotion ? 0 : 0.24, ease: mobile ? [0.25, 0.55, 0.25, 1] : "easeOut" }}
           className="absolute bottom-0 right-0 z-40 w-full h-[85dvh] md:top-[3.65rem] md:h-auto md:w-[400px] pointer-events-none"
         >
           <ProvinceSheet key={props.province.name_zh} {...props} />
