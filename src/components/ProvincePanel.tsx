@@ -1,6 +1,6 @@
 import { categories, thumbnail } from "../lib/mapDirectory";
 import { useNearbyImages } from "../hooks/useNearbyImages";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type PointerEvent, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X, MapPin, Building2, Users, Mic2, Coffee, DollarSign, Beer, Heart, Search } from "lucide-react";
 import { motion, AnimatePresence, animate, useMotionValue, useReducedMotion } from "motion/react";
 import { Province, Band, Venue, RehearsalRoom, Spot } from "../data";
@@ -168,7 +168,9 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
   };
   const touchStartY = useRef<number | null>(null);
   const dragged = useRef(false);
-  const dragOrigin = useRef({ offset: 0, height: 1 });
+  const drag = useRef<{
+    id: number; startY: number; startX: number; offset: number; height: number; scroll: number; overrun: number; handle: boolean;
+  } | null>(null);
 
   useEffect(() => {
     const previous = document.activeElement;
@@ -191,8 +193,52 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
   function settle(open: boolean) {
     setExpanded(open);
     const target = open || !mobile.matches ? "0%" : `${foldedOffset}%`;
-    if (reduceMotion) y.jump(target);
-    else animate(y, target, { duration: 0.22, ease: "easeOut" });
+    const remaining = Math.abs(parseFloat(target) - parseFloat(y.get())) / foldedOffset;
+    if (reduceMotion || remaining < .01) y.jump(target);
+    else animate(y, target, { duration: .1 + .12 * remaining, ease: "easeOut" });
+  }
+
+  // While folded, spend the gesture on lifting the sheet first. Only the
+  // distance beyond the upper stop scrolls rows. Expanded lists scroll natively.
+  function startDrag(event: PointerEvent<HTMLDivElement>) {
+    if (!event.isPrimary || event.button !== 0) return;
+    dragged.current = false;
+    if (!mobile.matches) return;
+    const handle = !!(event.target as Element).closest("[data-sheet-handle]");
+    if (expanded && !handle) return;
+    drag.current = {
+      id: event.pointerId, startY: event.clientY, startX: event.clientX, handle,
+      height: event.currentTarget.clientHeight, offset: 0, scroll: event.currentTarget.scrollTop, overrun: 0
+    };
+  }
+
+  function moveDrag(event: PointerEvent<HTMLDivElement>) {
+    const origin = drag.current;
+    if (!origin || origin.id !== event.pointerId) return;
+    const dy = event.clientY - origin.startY;
+    if (!dragged.current) {
+      if (Math.abs(dy) < 6 || Math.abs(dy) < Math.abs(event.clientX - origin.startX)) return;
+      dragged.current = true;
+      y.stop();
+      origin.offset = parseFloat(y.get());
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }
+    const next = origin.offset + dy * 100 / origin.height;
+    y.set(`${Math.max(0, Math.min(foldedOffset, next))}%`);
+    const overrun = Math.max(0, -next * origin.height / 100);
+    if (!origin.handle && overrun !== origin.overrun) {
+      origin.overrun = overrun;
+      event.currentTarget.scrollTop = origin.scroll + overrun;
+    }
+  }
+
+  function endDrag(event: PointerEvent<HTMLDivElement>) {
+    const origin = drag.current;
+    if (!origin || origin.id !== event.pointerId) return;
+    drag.current = null;
+    if (!dragged.current) return;
+    const dy = event.clientY - origin.startY;
+    settle(event.type === "pointercancel" || Math.abs(dy) < 36 ? expanded : dy < 0);
   }
 
   const tab = activeTab.id;
@@ -253,9 +299,19 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
         else onClose();
       }}
       style={{ y }}
-      className="pointer-events-auto relative z-40 h-full w-full overflow-y-auto overscroll-contain rounded-t-3xl border-t border-white/10 bg-[#151619] scroll-pt-32 shadow-[0_-10px_40px_rgba(0,0,0,0.5)] scrollbar-hide md:rounded-none md:border-l md:border-t-0 md:shadow-2xl [overflow-wrap:anywhere]"
+      onPointerDown={startDrag}
+      onPointerMove={moveDrag}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onClickCapture={event => {
+        if (dragged.current && event.detail) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+      className={`${expanded ? "" : "max-md:[touch-action:pan-x_pinch-zoom]"} pointer-events-auto relative z-40 h-full w-full overflow-y-auto overscroll-contain rounded-t-3xl border-t border-white/10 bg-[#151619] scroll-pt-32 shadow-[0_-10px_40px_rgba(0,0,0,0.5)] scrollbar-hide md:rounded-none md:border-l md:border-t-0 md:shadow-2xl [overflow-wrap:anywhere]`}
       onScroll={event => {
-        if (mobile.matches && !expanded && event.currentTarget.scrollTop > 10) settle(true);
+        if (mobile.matches && !expanded && !drag.current && event.currentTarget.scrollTop > 10) settle(true);
       }}
       onTouchStart={event => {
         touchStartY.current = mobile.matches && expanded && event.currentTarget.scrollTop <= 0
@@ -269,27 +325,17 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
     >
       <div className="p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
         <div className="sticky top-0 z-10 -mx-5 -mt-3 px-5 pt-3 pb-3" style={{ backgroundColor: "var(--sheet, #151619)" }}>
-          <motion.button
+          <button
             type="button"
             aria-label={expanded ? "收起列表" : "展开列表"}
             aria-expanded={expanded}
             className="block w-full touch-none py-4 -mt-3 mb-1 md:hidden"
             onTouchStart={event => event.stopPropagation()}
-            onPointerDown={() => { dragged.current = false; }}
-            onPanStart={() => {
-              dragged.current = true;
-              y.stop();
-              dragOrigin.current = { offset: parseFloat(y.get()), height: sheet.current.clientHeight };
-            }}
-            onPan={(_, { offset }) => {
-              const next = dragOrigin.current.offset + offset.y * 100 / dragOrigin.current.height;
-              y.set(`${Math.max(0, Math.min(foldedOffset, next))}%`);
-            }}
-            onPanEnd={(_, { offset }) => settle(Math.abs(offset.y) > 36 ? offset.y < 0 : expanded)}
-            onClick={event => { if (!dragged.current || !event.detail) settle(!expanded); }}
+            data-sheet-handle=""
+            onClick={() => settle(!expanded)}
           >
             <span className="block w-12 h-1.5 bg-white/20 rounded-full mx-auto cursor-pointer" />
-          </motion.button>
+          </button>
           <div className="flex justify-between items-center gap-3">
             <div>
               <h2 className="province-heading text-4xl font-serif text-white tracking-tight">{province.name_zh}</h2>
