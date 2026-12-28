@@ -78,7 +78,7 @@ function ArtistShows({ events, retry }: { events: ArchiveEvent[]; retry?: () => 
       <span className="min-w-0 flex-1">
         <small>{[getEventYear(event), getEventDateLabel(event), statusLabel(getEventStatus(event))].filter(Boolean).join(" · ")}</small>
         <strong>{event.title}</strong>
-        <span className="text-sm text-black/65">{getEventPlaceLabel(event)}</span>
+        <span className="text-sm text-white/60">{getEventPlaceLabel(event)}</span>
       </span>
       <ArrowUpRight size={20} className="shrink-0"/>
     </Link>)}
@@ -284,19 +284,24 @@ export function BandLandingPage() {
           {!!links.length && <PlatformLinks links={links}/>}
         </div>
       </header>
-      {!!releases.length && <section className="artist-records">
-        <h2>发行作品</h2>
-        <div className="flex flex-wrap gap-5">
-          {releases.map(release => <Link key={release.id} to={`/releases/${release.slug}${query}`} className="w-[calc(50%-10px)] max-w-52 hover:underline">
-            <Cover src={release.cover_url} name={release.title} className="aspect-square w-full"/>
-            <strong className="block mt-3">{release.title}</strong>
-            <span className="text-sm text-black/65">{[releaseKinds[release.kind], release.release_date?.slice(0,4)].filter(Boolean).join(" · ")}</span>
-          </Link>)}
-        </div>
-      </section>}
       <div className="artist-info">
-        {band.intro && <section><h2>乐队介绍</h2><p>{band.intro}</p></section>}
-        <ArtistShows events={shows} retry={archive.error ? archive.retry : undefined}/>
+        {band.intro?.trim() && <section><h2>乐队介绍</h2><p>{band.intro}</p></section>}
+        {(releases.length > 0 || shows.length > 0 || archive.error) && <aside aria-label="作品与演出">
+          {!!releases.length && <section className="artist-records">
+            <h2>发行作品</h2>
+            <div className="artist-release-list">
+              {releases.map(release => <Link key={release.id} to={`/releases/${release.slug}${query}`}>
+                <Cover src={release.cover_url} name={release.title} className="w-full aspect-square rounded-md"/>
+                <span>
+                  <strong className="block mb-1">{release.title}</strong>
+                  <span className="text-sm text-white/60">{[releaseKinds[release.kind], release.release_date?.slice(0,4)].filter(Boolean).join(" · ")}</span>
+                </span>
+                <ArrowUpRight size={18} aria-hidden/>
+              </Link>)}
+            </div>
+          </section>}
+          <ArtistShows events={shows} retry={archive.error ? archive.retry : undefined}/>
+        </aside>}
       </div>
     </article>
   </main>;
