@@ -1,3 +1,4 @@
+import { AnimatePresence } from "motion/react";
 import MapSearch from "../components/MapSearch";
 import { detailKey, findDetail, drawBand } from "../lib/mapDirectory";
 import { getEventStatus } from "../lib/eventArchive";
@@ -193,8 +194,10 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
           </p>}
         </div>
       )}
-      {searching && <MapSearch data={provinceData} onSelect={({ province, kind, item }) => select({ province, kind, id: item.dbId ?? item.id })}
-        close={close} covered={!!selectedItem} pending={pending} unavailable={unavailable} />}
+      <AnimatePresence>
+        {searching && <MapSearch data={provinceData} onSelect={({ province, kind, item }) => select({ province, kind, id: item.dbId ?? item.id })}
+          close={close} covered={!!selectedItem} pending={pending} unavailable={unavailable} />}
+      </AnimatePresence>
       {key && !selectedItem && !pending && !unavailable && (
         <button onClick={close} className="absolute left-1/2 top-1/3 -translate-x-1/2 z-[58] rounded-xl bg-zinc-800 text-white p-4">未找到这条资料 · 返回地图</button>
       )}
