@@ -2,7 +2,7 @@ import { MapActions, RelatedShows, ShareDetail } from "./MapActions";
 import { useEffect, useId, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 import { Disc, Info, Mail, MapPin, MessageCircle, Phone, X, CheckCircle2, Copy } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import type { Band, RehearsalRoom, Spot, Venue } from "../data";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { copyText } from "../lib/copyText";
@@ -208,8 +208,6 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
                   </div>
                 </div>
               )}
-              {main && !embedded && !!item.dbId && <Link className="block text-sm underline underline-offset-4 text-white/60 hover:text-orange-200"
-                to={`/corrections?kind=${"genre" in main ? "band" : "venue"}&id=${item.dbId}`}>补充或纠正资料</Link>}
               {item.contactInfo && <Contact key={item.contactInfo} info={item.contactInfo} hint={contactHint} />}
             </div>
             {children && <div className="min-w-0 space-y-6 border-t md:border-t-0 md:border-l border-white/10 pt-6 md:pt-0 md:pl-8">

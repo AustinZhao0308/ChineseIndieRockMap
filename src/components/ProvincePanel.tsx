@@ -290,7 +290,7 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
           </motion.button>
           <div className="flex justify-between items-center gap-3">
             <div>
-              <h2 className="text-4xl font-serif text-white tracking-tight">{province.name_zh}</h2>
+              <h2 className="province-heading text-4xl font-serif text-white tracking-tight">{province.name_zh}</h2>
               <p className="text-sm text-gray-400 uppercase tracking-widest mt-1">{province.name}</p>
             </div>
             <button ref={closeButton} type="button" aria-label="关闭列表" onClick={onClose}
