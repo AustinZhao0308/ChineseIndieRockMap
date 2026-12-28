@@ -187,7 +187,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
             <div className={`${children ? "md:col-span-2" : "md:col-span-3"} space-y-6 min-w-0`}>
               {main && <MapActions item={main}/>}
               {works}
-              {main && !embedded && <RelatedShows item={main}/>}
+              {main && !embedded && <RelatedShows kind={"genre" in main ? "band" : "venue"} id={main.id}/>}
               {item.intro && <div>
                 <h3 className="text-sm text-white/60 uppercase tracking-widest mb-3 flex items-center gap-2">
                   {"genre" in item ? <Disc size={16} /> : <Info size={16} />}

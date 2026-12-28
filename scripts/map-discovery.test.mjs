@@ -49,3 +49,11 @@ test("only flat local raster uploads use thumbnails", () => {
   assert.equal(thumbnail("/uploads/image-1.jpg"), "/map-thumbs/image-1.jpg");
   for (const url of ["/uploads/../example.jpg", "https://example.org/a.png", "/uploads/example.svg"]) assert.equal(thumbnail(url), url);
 });
+
+test("map shares always use the public HTTPS site and retain the stable record key", async () => {
+  const { mapShareUrl } = await import("../src/lib/shareUrl.ts");
+  assert.equal(mapShareUrl("bands", 28, "The Farmers"), "https://indierockmap.top/bands/28?name=the-farmers");
+  const venue = new URL(mapShareUrl("venues", 54, "宁波 & MOSSES"));
+  assert.equal(venue.searchParams.get("name"), "宁波-mosses");
+  assert.equal(venue.searchParams.get("map"), "venues.54");
+});
