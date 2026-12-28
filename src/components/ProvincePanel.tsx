@@ -70,11 +70,12 @@ const DirectoryRow = memo(function DirectoryRow({
       )}
       <div className="relative p-4">
         <div className="flex justify-between items-start gap-2">
-          <div className="min-w-0 flex-1">
-            <h4 className="text-lg font-medium text-white drop-shadow-md">
-              <button type="button" className="cursor-pointer text-left">{title}</button>
+          {/* Avoid filtered text layers inside the moving WebKit scroll view. */}
+          <div className="min-w-0 flex-1 text-shadow-sm">
+            <h4 className="text-lg font-medium text-white">
+              <button type="button" className="block max-w-full cursor-pointer text-left wrap-anywhere text-shadow-sm">{title}</button>
             </h4>
-            {item.name && item.name !== title && <p className="text-xs text-gray-400 mt-1 drop-shadow-md">{item.name}</p>}
+            {item.name && item.name !== title && <p className="text-xs text-gray-400 mt-1">{item.name}</p>}
           </div>
           {band ? (
             <button
@@ -103,22 +104,22 @@ const DirectoryRow = memo(function DirectoryRow({
           )}
         </div>
         {"address" in item && (
-          <div className="space-y-2 mt-3">
-            {item.address && <div className="flex items-start gap-2 text-xs text-gray-300 drop-shadow-md">
+          <div className="space-y-2 mt-3 text-shadow-sm">
+            {item.address && <div className="flex items-start gap-2 text-xs text-gray-300">
               <MapPin size={14} className="text-gray-400 mt-0.5 shrink-0" />
               <span className="min-w-0 wrap-anywhere">{item.address}</span>
             </div>}
             {"capacity" in item && (
               <>
-                {item.capacity > 0 && <div className="flex items-center gap-2 text-xs text-gray-300 drop-shadow-md">
+                {item.capacity > 0 && <div className="flex items-center gap-2 text-xs text-gray-300">
                   <Users size={14} className="text-gray-400 shrink-0" />
                   <span>可容纳 {item.capacity} 人</span>
                 </div>}
-                {item.intro && <p className="text-xs text-gray-400 mt-3 pt-3 border-t border-white/5 leading-relaxed drop-shadow-md">{item.intro}</p>}
+                {item.intro && <p className="text-xs text-gray-400 mt-3 pt-3 border-t border-white/5 leading-relaxed">{item.intro}</p>}
               </>
             )}
             {"priceInfo" in item && item.priceInfo && (
-              <div className="flex items-center gap-2 text-xs text-gray-300 drop-shadow-md">
+              <div className="flex items-center gap-2 text-xs text-gray-300">
                 <DollarSign size={14} className="text-gray-400 shrink-0" />
                 <span>{item.priceInfo}</span>
               </div>
