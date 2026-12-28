@@ -266,9 +266,9 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
               <span className="block w-12 h-1.5 bg-white/20 rounded-full mx-auto cursor-pointer" />
             </button>
             <div className="flex justify-between items-center gap-3">
-              <div>
-                <h2 className="province-heading text-4xl font-serif text-white tracking-tight">{province.name_zh}</h2>
-                <p className="text-sm text-gray-400 uppercase tracking-widest mt-1">{province.name}</p>
+              <div className={actions.embedded ? undefined : "flex flex-wrap items-baseline gap-x-3"}>
+                <h2 className="province-heading text-[32px] leading-10 font-serif text-white tracking-tight">{province.name_zh}</h2>
+                <p className="text-xs text-gray-400 uppercase tracking-widest mt-1">{province.name}</p>
               </div>
               <button ref={closeButton} type="button" aria-label="关闭列表" onClick={onClose}
                 className="p-2 rounded-full hover:bg-white/10 transition-colors text-gray-400 hover:text-white">
@@ -277,19 +277,36 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
             </div>
           </div>
 
-          <div className="mb-4 mt-2 flex justify-between gap-2 border-b border-white/10 overflow-x-auto scrollbar-hide">
+          <div role="group" aria-label="地图分类"
+            className={`mb-4 border-b border-white/10 ${actions.embedded
+              ? "mt-2 flex justify-between gap-2 overflow-x-auto scrollbar-hide"
+              : "relative grid grid-cols-4"}`}
+          >
+            {!actions.embedded && (
+              <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 -bottom-px h-0.5 overflow-hidden">
+                <span
+                  className="block h-full w-full after:block after:h-full after:w-1/4 after:bg-[#ff6828] motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out"
+                  style={{ transform: `translateX(${tabs.indexOf(activeTab) * 25}%)` }}
+                />
+              </span>
+            )}
             {tabs.map(option => (
               <button
                 key={option.id}
                 type="button"
                 onClick={() => { setActiveTab(option); setQuery(""); }}
                 aria-pressed={tab === option.id}
-                className={`min-w-0 pb-3 text-sm font-medium border-b-2 transition-colors ${
-                  tab === option.id ? 'text-[#ff4e00] border-[#ff4e00]' : 'text-gray-400 border-transparent hover:text-gray-300'
-                }`}
+                className={`min-w-0 font-medium transition-colors ${actions.embedded
+                  ? `pb-3 text-sm border-b-2 ${tab === option.id ? "text-[#ff4e00] border-[#ff4e00]" : "text-gray-400 border-transparent"}`
+                  : "min-h-[57px] pb-1.5 text-[15px] text-[#a4a5ad] hover:text-white aria-pressed:font-semibold aria-pressed:text-[#ff6828]"}`}
               >
                 {actions.embedded ? option.mobile : (
-                  <>{option.title} <span className="block mt-1 text-[10px] uppercase tracking-wider">{option.en}</span></>
+                  <>
+                    {option.title}
+                    <span lang="en" className="block mt-1 text-[9px] leading-3 font-medium uppercase tracking-[.075em] max-[360px]:tracking-normal">
+                      {option.en}
+                    </span>
+                  </>
                 )}
               </button>
             ))}
