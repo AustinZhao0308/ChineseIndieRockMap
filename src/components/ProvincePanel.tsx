@@ -1,4 +1,4 @@
-import { thumbnail } from "../lib/mapDirectory";
+import { categories, thumbnail } from "../lib/mapDirectory";
 import { useNearbyImages } from "../hooks/useNearbyImages";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X, MapPin, Building2, Users, Mic2, Coffee, DollarSign, Beer, Heart, Search } from "lucide-react";
@@ -23,7 +23,7 @@ const tabs = [
   { id: "bands", title: "乐队", en: "Bands", mobile: "乐队", icon: Users },
   { id: "venues", title: "场地", en: "Venues", mobile: "场地", icon: Building2 },
   { id: "rehearsalRooms", title: "排练房", en: "Rehearsal", mobile: "排练室", icon: Mic2 },
-  { id: "spots", title: "城市角落", en: "Spots", mobile: "音乐据点", icon: Coffee },
+  { id: "spots", title: categories.spots, en: "Spots", mobile: categories.spots, icon: Coffee },
 ] as const;
 type Entry = Band | Venue | RehearsalRoom | Spot;
 type RowProps = Omit<ProvincePanelProps, "province" | "onClose" | "pendingCheers" | "unavailable" | "pendingCategories"> & {

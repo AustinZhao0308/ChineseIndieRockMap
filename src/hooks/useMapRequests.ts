@@ -1,3 +1,4 @@
+import { categories } from "../lib/mapDirectory";
 import { useMemo } from "react";
 import type { buildDirectory } from "../lib/provinceDirectory";
 import type { ArchiveEvent } from "../lib/eventArchive";
@@ -29,7 +30,7 @@ export function useMapRequests(embedded: boolean) {
   const bands = useMapRows("乐队", "/api/bands", appToken);
   const venues = useMapRows("场地", "/api/venues");
   const rooms = useMapRows("排练室", "/api/rehearsal_rooms");
-  const spots = useMapRows("音乐据点", "/api/spots");
+  const spots = useMapRows(categories.spots, "/api/spots");
   const { value: featuredEvent } = useResource<ArchiveEvent>(embedded ? null : "/api/featured_events/active");
   return { bands, venues, rooms, spots, featuredEvent };
 }

@@ -1,7 +1,7 @@
 import type { Province, Band, Venue, Spot, RehearsalRoom } from "../data";
 import { normalizeShareLink } from "./mapSubmissions";
 
-export const categories = { bands: "乐队", venues: "场地", rehearsalRooms: "排练室", spots: "音乐据点" };
+export const categories = { bands: "乐队", venues: "场地", rehearsalRooms: "排练室", spots: "城市角落" };
 export type Kind = keyof typeof categories;
 export type Entry = Band | Venue | Spot | RehearsalRoom;
 export type Hit = { province: string; kind: Kind; item: Entry };
