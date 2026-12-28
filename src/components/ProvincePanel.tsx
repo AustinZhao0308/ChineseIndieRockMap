@@ -1,8 +1,8 @@
 import { categories, thumbnail } from "../lib/mapDirectory";
 import { useNearbyImages } from "../hooks/useNearbyImages";
-import { type PointerEvent, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X, MapPin, Building2, Users, Mic2, Coffee, DollarSign, Beer, Heart, Search } from "lucide-react";
-import { motion, AnimatePresence, animate, useMotionValue, useReducedMotion } from "motion/react";
+import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 import { Province, Band, Venue, RehearsalRoom, Spot } from "../data";
 
 interface ProvincePanelProps {
@@ -140,9 +140,9 @@ const DirectoryRow = memo(function DirectoryRow({
   );
 });
 
-// The 85dvh scroller moves as one layer, leaving 55dvh visible when folded.
-// Keeping its height fixed avoids laying out every row on every drag frame.
-const foldedOffset = 100 * (85 - 55) / 85;
+// One scrollport: the first 30dvh lifts the panel from 55 to 85dvh.
+// The panel is an oversized snap area, so rows scroll freely past that point.
+const visibleFraction = 55 / 85;
 const desktopBatch = 24;
 const mobileBatch = 8;
 
@@ -153,7 +153,7 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
   const [expanded, setExpanded] = useState(false);
   const reduceMotion = useReducedMotion();
   const [mobile] = useState(() => window.matchMedia("(max-width: 767px)"));
-  const y = useMotionValue(mobile.matches ? `${foldedOffset}%` : "0%");
+  const spacer = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const observeImage = useNearbyImages(true);
@@ -166,11 +166,6 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
     setSearch(value);
     setLimit(batchSize);
   };
-  const touchStartY = useRef<number | null>(null);
-  const dragged = useRef(false);
-  const drag = useRef<{
-    id: number; startY: number; startX: number; offset: number; height: number; scroll: number; overrun: number; handle: boolean;
-  } | null>(null);
 
   useEffect(() => {
     const previous = document.activeElement;
@@ -183,62 +178,11 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
     };
   }, []);
 
-  useEffect(() => {
-    const query = mobile;
-    const sync = () => y.jump(!query.matches || expanded ? "0%" : `${foldedOffset}%`);
-    query.addEventListener("change", sync);
-    return () => query.removeEventListener("change", sync);
-  }, [expanded, mobile, y]);
-
   function settle(open: boolean) {
-    setExpanded(open);
-    const target = open || !mobile.matches ? "0%" : `${foldedOffset}%`;
-    const remaining = Math.abs(parseFloat(target) - parseFloat(y.get())) / foldedOffset;
-    if (reduceMotion || remaining < .01) y.jump(target);
-    else animate(y, target, { duration: .1 + .12 * remaining, ease: "easeOut" });
-  }
-
-  // While folded, spend the gesture on lifting the sheet first. Only the
-  // distance beyond the upper stop scrolls rows. Expanded lists scroll natively.
-  function startDrag(event: PointerEvent<HTMLDivElement>) {
-    if (!event.isPrimary || event.button !== 0) return;
-    dragged.current = false;
-    if (!mobile.matches) return;
-    const handle = !!(event.target as Element).closest("[data-sheet-handle]");
-    if (expanded && !handle) return;
-    drag.current = {
-      id: event.pointerId, startY: event.clientY, startX: event.clientX, handle,
-      height: event.currentTarget.clientHeight, offset: 0, scroll: event.currentTarget.scrollTop, overrun: 0
-    };
-  }
-
-  function moveDrag(event: PointerEvent<HTMLDivElement>) {
-    const origin = drag.current;
-    if (!origin || origin.id !== event.pointerId) return;
-    const dy = event.clientY - origin.startY;
-    if (!dragged.current) {
-      if (Math.abs(dy) < 6 || Math.abs(dy) < Math.abs(event.clientX - origin.startX)) return;
-      dragged.current = true;
-      y.stop();
-      origin.offset = parseFloat(y.get());
-      event.currentTarget.setPointerCapture(event.pointerId);
-    }
-    const next = origin.offset + dy * 100 / origin.height;
-    y.set(`${Math.max(0, Math.min(foldedOffset, next))}%`);
-    const overrun = Math.max(0, -next * origin.height / 100);
-    if (!origin.handle && overrun !== origin.overrun) {
-      origin.overrun = overrun;
-      event.currentTarget.scrollTop = origin.scroll + overrun;
-    }
-  }
-
-  function endDrag(event: PointerEvent<HTMLDivElement>) {
-    const origin = drag.current;
-    if (!origin || origin.id !== event.pointerId) return;
-    drag.current = null;
-    if (!dragged.current) return;
-    const dy = event.clientY - origin.startY;
-    settle(event.type === "pointercancel" || Math.abs(dy) < 36 ? expanded : dy < 0);
+    sheet.current?.scrollTo({
+      top: open ? spacer.current?.offsetHeight ?? 0 : 0,
+      behavior: reduceMotion ? "instant" : "smooth",
+    });
   }
 
   const tab = activeTab.id;
@@ -287,9 +231,9 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
     focusNext.current = null;
   }, [limit]);
   return (
-    <motion.div
+    <div
       ref={sheet}
-      data-map-panel=""
+      data-sheet-scroll=""
       role="region"
       aria-label={province.name_zh + "音乐地图"}
       onKeyDown={event => {
@@ -298,118 +242,103 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
         if (query) setQuery("");
         else onClose();
       }}
-      style={{ y }}
-      onPointerDown={startDrag}
-      onPointerMove={moveDrag}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-      onClickCapture={event => {
-        if (dragged.current && event.detail) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-      }}
-      className={`${expanded ? "" : "max-md:[touch-action:pan-x_pinch-zoom]"} pointer-events-auto relative z-40 h-full w-full overflow-y-auto overscroll-contain rounded-t-3xl border-t border-white/10 bg-[#151619] scroll-pt-32 shadow-[0_-10px_40px_rgba(0,0,0,0.5)] scrollbar-hide md:rounded-none md:border-l md:border-t-0 md:shadow-2xl [overflow-wrap:anywhere]`}
+      // WebKit needs a hittable scrollport. Clip the empty part only at rest
+      // so touches above the folded sheet still reach the map beneath it.
+      className={`pointer-events-auto relative h-full w-full overflow-y-auto overscroll-y-none scrollbar-hide [overflow-anchor:none] max-md:rounded-t-3xl max-md:snap-y max-md:snap-proximity md:scroll-pt-32 md:shadow-2xl ${expanded ? "" : "max-md:[clip-path:inset(30dvh_0_0)]"}`}
       onScroll={event => {
-        if (mobile.matches && !expanded && !drag.current && event.currentTarget.scrollTop > 10) settle(true);
+        if (!mobile.matches) return;
+        const open = event.currentTarget.scrollTop > 0;
+        if (open !== expanded) setExpanded(open);
       }}
-      onTouchStart={event => {
-        touchStartY.current = mobile.matches && expanded && event.currentTarget.scrollTop <= 0
-          && event.touches.length === 1 ? event.touches[0].clientY : null;
-      }}
-      onTouchEnd={event => {
-        if (touchStartY.current !== null && event.changedTouches[0].clientY - touchStartY.current > 50) settle(false);
-        touchStartY.current = null;
-      }}
-      onTouchCancel={() => { touchStartY.current = null; }}
     >
-      <div className="p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
-        <div className="sticky top-0 z-10 -mx-5 -mt-3 px-5 pt-3 pb-3" style={{ backgroundColor: "var(--sheet, #151619)" }}>
-          <button
-            type="button"
-            aria-label={expanded ? "收起列表" : "展开列表"}
-            aria-expanded={expanded}
-            className="block w-full touch-none py-4 -mt-3 mb-1 md:hidden"
-            onTouchStart={event => event.stopPropagation()}
-            data-sheet-handle=""
-            onClick={() => settle(!expanded)}
-          >
-            <span className="block w-12 h-1.5 bg-white/20 rounded-full mx-auto cursor-pointer" />
-          </button>
-          <div className="flex justify-between items-center gap-3">
-            <div>
-              <h2 className="province-heading text-4xl font-serif text-white tracking-tight">{province.name_zh}</h2>
-              <p className="text-sm text-gray-400 uppercase tracking-widest mt-1">{province.name}</p>
-            </div>
-            <button ref={closeButton} type="button" aria-label="关闭列表" onClick={onClose}
-              className="p-2 rounded-full hover:bg-white/10 transition-colors text-gray-400 hover:text-white">
-              <X size={24} />
+      <div ref={spacer} aria-hidden="true" className="h-[30dvh] snap-start md:hidden" />
+      <div data-map-panel="" className="relative z-40 min-h-full w-full snap-start rounded-t-3xl border-t border-white/10 bg-[#151619] md:rounded-none md:border-l md:border-t-0 [overflow-wrap:anywhere]">
+        <div className="p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+          <div className="sticky top-0 z-10 -mx-5 -mt-3 px-5 pt-3 pb-3" style={{ backgroundColor: "var(--sheet, #151619)" }}>
+            <button
+              type="button"
+              aria-label={expanded ? "收起列表" : "展开列表"}
+              aria-expanded={expanded}
+              className="block w-full py-4 -mt-3 mb-1 md:hidden"
+              data-sheet-handle=""
+              onClick={() => settle(!expanded)}
+            >
+              <span className="block w-12 h-1.5 bg-white/20 rounded-full mx-auto cursor-pointer" />
             </button>
+            <div className="flex justify-between items-center gap-3">
+              <div>
+                <h2 className="province-heading text-4xl font-serif text-white tracking-tight">{province.name_zh}</h2>
+                <p className="text-sm text-gray-400 uppercase tracking-widest mt-1">{province.name}</p>
+              </div>
+              <button ref={closeButton} type="button" aria-label="关闭列表" onClick={onClose}
+                className="p-2 rounded-full hover:bg-white/10 transition-colors text-gray-400 hover:text-white">
+                <X size={24} />
+              </button>
+            </div>
+          </div>
+
+          <div className="mb-4 mt-2 flex justify-between gap-2 border-b border-white/10 overflow-x-auto scrollbar-hide">
+            {tabs.map(option => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => { setActiveTab(option); setQuery(""); }}
+                aria-pressed={tab === option.id}
+                className={`min-w-0 pb-3 text-sm font-medium border-b-2 transition-colors ${
+                  tab === option.id ? 'text-[#ff4e00] border-[#ff4e00]' : 'text-gray-400 border-transparent hover:text-gray-300'
+                }`}
+              >
+                {actions.embedded ? option.mobile : (
+                  <>{option.title} <span className="block mt-1 text-[10px] uppercase tracking-wider">{option.en}</span></>
+                )}
+              </button>
+            ))}
+          </div>
+
+          {(count > 8 || query) && (
+            <label className="mb-5 flex items-center gap-2 rounded-xl border border-current/20 px-3 focus-within:border-[#ff4e00]">
+              <Search size={16} className="shrink-0 opacity-60" />
+              <input type="search" aria-label="搜索当前列表" placeholder={"搜索" + tabName + "或城市"}
+                value={query} onChange={event => setQuery(event.target.value)}
+                onFocus={() => { if (mobile.matches && !expanded) settle(true); }}
+                className="min-w-0 flex-1 py-2 text-base outline-none" />
+            </label>
+          )}
+          <div className="space-y-8">
+            {groups.map(({ city, matches, offset }) => offset < limit && (
+              <div key={city.name_zh} className="relative">
+                <div className="flex flex-wrap items-center gap-2 mb-4 text-[#ff4e00]">
+                  <MapPin size={18} />
+                  <h3 className="text-xl font-medium text-white">{city.name_zh}</h3>
+                  <span className="text-xs text-gray-500 uppercase tracking-wider">{city.name}</span>
+                </div>
+                <div className="space-y-3 pl-6 border-l border-white/10 ml-[9px]">
+                  {matches.slice(0, limit - offset).map(item => (
+                    <DirectoryRow key={`${tab}:${item.dbId ?? item.id}`} item={item} observeImage={observeImage}
+                      pending={tab === "bands" && pendingCheers.has(item.dbId)} {...actions} />
+                  ))}
+                </div>
+              </div>
+            ))}
+            {total > limit && (
+              <button type="button" className="w-full py-3 text-sm text-gray-400" ref={more}
+                onClick={() => {
+                  focusNext.current = limit;
+                  setLimit(limit + batchSize);
+                }}>
+                继续加载（剩余 {total - limit} 条）
+              </button>
+            )}
+            {!groups.length && (
+              <div className="text-center py-12">
+                <EmptyIcon size={32} className="mx-auto text-gray-600 mb-4" />
+                <p role="status" className="text-gray-400 text-sm">{emptyMessage}</p>
+              </div>
+            )}
           </div>
         </div>
-
-        <div className="mb-4 mt-2 flex justify-between gap-2 border-b border-white/10 overflow-x-auto scrollbar-hide">
-          {tabs.map(option => (
-            <button
-              key={option.id}
-              type="button"
-              onClick={() => { setActiveTab(option); setQuery(""); }}
-              aria-pressed={tab === option.id}
-              className={`min-w-0 pb-3 text-sm font-medium border-b-2 transition-colors ${
-                tab === option.id ? 'text-[#ff4e00] border-[#ff4e00]' : 'text-gray-400 border-transparent hover:text-gray-300'
-              }`}
-            >
-              {actions.embedded ? option.mobile : (
-                <>{option.title} <span className="block mt-1 text-[10px] uppercase tracking-wider">{option.en}</span></>
-              )}
-            </button>
-          ))}
-        </div>
-
-        {(count > 8 || query) && (
-          <label className="mb-5 flex items-center gap-2 rounded-xl border border-current/20 px-3 focus-within:border-[#ff4e00]">
-            <Search size={16} className="shrink-0 opacity-60" />
-            <input type="search" aria-label="搜索当前列表" placeholder={"搜索" + tabName + "或城市"}
-              value={query} onChange={event => setQuery(event.target.value)}
-              onFocus={() => { if (mobile.matches && !expanded) settle(true); }}
-              className="min-w-0 flex-1 py-2 text-base outline-none" />
-          </label>
-        )}
-        <div className="space-y-8">
-          {groups.map(({ city, matches, offset }) => offset < limit && (
-            <div key={city.name_zh} className="relative">
-              <div className="flex flex-wrap items-center gap-2 mb-4 text-[#ff4e00]">
-                <MapPin size={18} />
-                <h3 className="text-xl font-medium text-white">{city.name_zh}</h3>
-                <span className="text-xs text-gray-500 uppercase tracking-wider">{city.name}</span>
-              </div>
-              <div className="space-y-3 pl-6 border-l border-white/10 ml-[9px]">
-                {matches.slice(0, limit - offset).map(item => (
-                  <DirectoryRow key={`${tab}:${item.dbId ?? item.id}`} item={item} observeImage={observeImage}
-                    pending={tab === "bands" && pendingCheers.has(item.dbId)} {...actions} />
-                ))}
-              </div>
-            </div>
-          ))}
-          {total > limit && (
-            <button type="button" className="w-full py-3 text-sm text-gray-400" ref={more}
-              onClick={() => {
-                focusNext.current = limit;
-                setLimit(limit + batchSize);
-              }}>
-              继续加载（剩余 {total - limit} 条）
-            </button>
-          )}
-          {!groups.length && (
-            <div className="text-center py-12">
-              <EmptyIcon size={32} className="mx-auto text-gray-600 mb-4" />
-              <p role="status" className="text-gray-400 text-sm">{emptyMessage}</p>
-            </div>
-          )}
-        </div>
-        {!expanded && <div className="h-[30dvh] md:hidden" aria-hidden="true" />}
       </div>
-    </motion.div>
+    </div>
   );
 }
 
@@ -420,9 +349,8 @@ function ProvincePanel(props: ProvincePanelProps) {
   useEffect(() => {
     if (mobile) document.fonts?.load('36px "Map Province Serif"').catch(() => {});
   }, [mobile]);
-  // The inner sheet already translates down by foldedOffset. Only slide the
-  // visible portion into view. Exit must also clear a fully expanded sheet.
-  const start = mobile ? { transform: `translate3d(0, ${100 - foldedOffset}%, 0)` } : { x: "100%" };
+  // Only slide the visible portion into view. Exit also clears an expanded sheet.
+  const start = mobile ? { transform: `translate3d(0, ${100 * visibleFraction}%, 0)` } : { x: "100%" };
   return (
     <AnimatePresence>
       {props.province && (
