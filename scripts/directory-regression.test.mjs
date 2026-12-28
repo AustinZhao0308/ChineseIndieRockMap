@@ -23,6 +23,23 @@ test("directory groups all four kinds, normalizes locations and leaves seed data
   assert.deepEqual(provinceData, seed);
 });
 
+test("city bands rank by cheers then display name, including confirmed likes and unlikes", () => {
+  const rows = [
+    ["ten", "band 10", 2], ["two", "", 2], ["z", "浙江", 3],
+    ["a", "安徽", 3], ["zero", "Alpha"], ["top", "Zoo", 10],
+  ].map(([band_id, name_zh, cheerCount], id) => ({
+    ...city, id, band_id, name_zh, name: band_id === "two" ? "Band 2" : "Alias", cheerCount
+  }));
+  const ids = data => data.浙江.cities.find(c => c.name_zh === "杭州").bands.map(b => b.id);
+  const initial = buildDirectory(rows, [], [], []);
+  const expected = ["top", "a", "z", "two", "ten", "zero"];
+  assert.deepEqual(ids(initial), expected);
+  const moved = patchBand(initial, "z", { cheerCount: 4, viewerHasCheered: true });
+  assert.deepEqual(ids(moved), ["top", "z", "a", "two", "ten", "zero"]);
+  assert.deepEqual(ids(patchBand(moved, "z", { cheerCount: 3, viewerHasCheered: false })), expected);
+  assert.deepEqual(ids(initial), expected);
+});
+
 test("liking one band does not copy other provinces, rows or venue lists", () => {
   const before = buildDirectory([band, { ...band, band_id: "other" },
     { ...band, city_zh: "宁波市", city_id: "Ningbo", band_id: "new" }], [], [], []);

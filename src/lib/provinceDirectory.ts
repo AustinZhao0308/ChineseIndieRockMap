@@ -4,6 +4,13 @@ type Directory = Record<string, Province>;
 type RecordLocation = { province_zh: string; province_id: string; city_zh: string; city_id: string };
 type Row = RecordLocation & Record<string, any>;
 
+const bandNames = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+
+function compareBands(a: Band, b: Band) {
+  return (b.cheerCount ?? 0) - (a.cheerCount ?? 0)
+    || bandNames.compare((a.name_zh || a.name).trim(), (b.name_zh || b.name).trim());
+}
+
 const normalizeName = (name: string) =>
   name?.trim().replace(/(省|市|维吾尔自治区|壮族自治区|回族自治区|自治区|特别行政区|自治州|地区|盟)$/, "") || name;
 
@@ -55,6 +62,10 @@ export function buildDirectory(bands: Row[], venues: Row[], rehearsalRooms: Row[
       cheerCount: Number(b.cheerCount || 0),
       viewerHasCheered: Boolean(b.viewerHasCheered)
     });
+  }
+  // Rank the complete city list before search and pagination.
+  for (const group of cities.values()) {
+    for (const city of group.values()) city.bands.sort(compareBands);
   }
   for (const v of venues) {
     const city = cityFor(v);
@@ -121,6 +132,7 @@ export function patchBand(data: Directory, bandId: string, updates: BandUpdate):
       if (j < 0) continue;
       const bands = city.bands.slice();
       bands[j] = { ...bands[j], ...updates };
+      bands.sort(compareBands);
       const cities = province.cities.slice();
       cities[i] = { ...city, bands };
       return { ...data, [key]: { ...province, cities } };
