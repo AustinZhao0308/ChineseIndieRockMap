@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
-import { ChevronRight, Inbox, Image as ImageIcon, RefreshCw } from "lucide-react";
+import { ChevronRight, Inbox, Image as ImageIcon, RefreshCw, Search, X } from "lucide-react";
 import { useResource } from "../hooks/useResource";
 import { compressImageForUpload } from "../lib/imageCompression";
 import {
@@ -142,6 +142,119 @@ function Fields({ kind, values, regions, onChange, original }: {
 
 type ExistingEntry = { id: number; name_zh: string; name: string; city_zh: string } & Record<string, unknown>;
 
+function CorrectionSearch({ entries, selected, loading, choose }: {
+  entries: ExistingEntry[]; selected?: ExistingEntry; loading: boolean; choose: (id: number) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const matches = useMemo(() => {
+    const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    if (!terms.length) return entries;
+    return entries.filter(entry => {
+      const text = [entry.name_zh, entry.name, entry.city_zh].join(" ").toLowerCase();
+      return terms.every(term => text.includes(term));
+    });
+  }, [entries, query]);
+
+  function close() {
+    setOpen(false);
+    setActive(-1);
+    if (selected) setQuery("");
+  }
+
+  function select(entry: ExistingEntry) {
+    if (selected?.id !== entry.id) choose(entry.id);
+    setQuery("");
+    input.current?.blur();
+  }
+
+  useEffect(() => {
+    if (open && list.current) {
+      if (active < 0) list.current.scrollTop = 0;
+      else list.current.children[active]?.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, active, matches]);
+
+  // A software keyboard can obscure the options even when the input is visible.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!open || !viewport) return;
+    const reveal = () => {
+      const bottom = input.current?.getBoundingClientRect().bottom;
+      if (!bottom) return;
+      const overflow = bottom + Math.min(160, viewport.height / 3) - viewport.offsetTop - viewport.height;
+      if (overflow > 0) window.scrollBy(0, overflow);
+    };
+    reveal();
+    viewport.addEventListener("resize", reveal);
+    return () => viewport.removeEventListener("resize", reveal);
+  }, [open]);
+
+  return <div className="relative">
+    <label htmlFor="entry-search">搜索已收录条目</label>
+    <div className="relative mt-1.5">
+      <Search aria-hidden size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/50" />
+      <input id="entry-search" ref={input} role="combobox" autoComplete="off" autoCapitalize="none" spellCheck={false}
+        aria-autocomplete="list" aria-expanded={open} aria-controls={open ? "entry-options" : undefined}
+        aria-activedescendant={open && active >= 0 ? "entry-" + active : undefined}
+        placeholder="输入名称或城市" enterKeyHint="search"
+        className={control + " min-h-11 pl-10 pr-11 text-base"}
+        value={!open && selected ? [selected.name_zh || selected.name, selected.city_zh].filter(Boolean).join(" · ") : query}
+        onFocus={() => setOpen(true)}
+        onClick={() => setOpen(true)}
+        onBlur={close}
+        onChange={event => { setQuery(event.target.value); setOpen(true); setActive(-1); }}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            if (active >= 0 && matches[active]) select(matches[active]);
+            else if (query.trim() && matches.length === 1) select(matches[0]);
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.currentTarget.blur();
+          } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setOpen(true);
+            if (!matches.length) return;
+            const last = matches.length - 1;
+            setActive(event.key === "ArrowDown" ? Math.min(active + 1, last) : active <= 0 ? last : active - 1);
+          }
+        }} />
+      {open && query && <button type="button" tabIndex={-1} aria-label="清空搜索"
+        className="absolute inset-y-0 right-0 grid w-11 place-items-center text-white/60 hover:text-white"
+        onMouseDown={event => event.preventDefault()} onClick={() => { setQuery(""); setActive(-1); input.current?.focus(); }}>
+        <X size={17} />
+      </button>}
+    </div>
+    {open && <div className="absolute inset-x-0 top-full z-20 mt-2 overflow-hidden rounded-xl border border-white/15 bg-[#241c18] shadow-2xl">
+      <ul id="entry-options" role="listbox" aria-label="搜索结果"
+        ref={list} className="max-h-[min(32dvh,18rem)] overflow-y-auto overscroll-contain divide-y divide-white/10"
+        onMouseDown={event => event.preventDefault()}>
+        {matches.map((entry, index) => (
+          <li key={entry.id} id={"entry-" + index} role="option" aria-selected={active === index}
+            className="flex min-h-14 cursor-pointer items-center gap-3 px-3 py-2 hover:bg-white/5 aria-selected:bg-orange-400/15"
+            onClick={() => select(entry)}>
+            <span className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">
+              {entry.name_zh || entry.name}
+              {entry.name && entry.name_zh && entry.name !== entry.name_zh &&
+                <span className="block text-sm font-normal text-white/60">{entry.name}</span>}
+            </span>
+            <span className="max-w-[35%] text-sm text-white/65">{entry.city_zh}</span>
+            <ChevronRight aria-hidden size={16} className="shrink-0 text-orange-300" />
+          </li>
+        ))}
+      </ul>
+      {!matches.length && <p role="status" className="p-4 text-sm text-white/70">
+        {loading ? "正在加载…" : "没有找到条目，试试其他名称或城市。"}
+      </p>}
+    </div>}
+  </div>;
+}
+
 export default function MapSubmissionPage({ isCorrection = false }: { isCorrection?: boolean }) {
   const { regions, regionError, retryRegions } = useRegions();
   const [params] = useSearchParams();
@@ -154,7 +267,6 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
   const entriesError = isCorrection && !directory.loading && !Array.isArray(directory.value);
   const [targetId, setTargetId] = useState<number | null>(null);
   const [original, setOriginal] = useState<SubmissionFields | null>(null);
-  const [query, setQuery] = useState("");
   const [image, setImage] = useState<File | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -162,19 +274,10 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
 
-  const entryOptions = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const visible = !needle ? entries : entries.filter(entry => entry.id === targetId ||
-      `${entry.name_zh} ${entry.name} ${entry.city_zh}`.toLowerCase().includes(needle));
-    return visible.map(entry => (
-      <option key={entry.id} value={entry.id}>{entry.name_zh || entry.name} · {entry.city_zh}</option>
-    ));
-  }, [entries, query, targetId]);
   const selectedTarget = useMemo(() => entries.find(entry => entry.id === targetId), [entries, targetId]);
 
   function resetForm() {
     chooseTarget(0);
-    setQuery("");
     setReceipt(null);
   }
 
@@ -239,7 +342,7 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
   return <main className={layout}>
     <Link to="/" className="text-sm text-white/65 hover:text-white">← 返回地图</Link>
     <h1 className="my-4 text-3xl font-semibold">{isCorrection ? "地图勘误" : "地图报名"}</h1>
-    <p className="mb-2 text-white/70">{isCorrection ? "先选中已收录的条目，再修改需要更正的字段。审核通过前，地图上的原资料保持不变。" : "提交尚未收录的乐队、场地、排练房或角落。管理员核对后会决定是否收录。"} </p>
+    <p className="mb-2 text-white/70">{isCorrection ? "搜索并选中要修改的条目。审核通过后，地图上的资料才会更新。" : "提交尚未收录的乐队、场地、排练房或角落。管理员核对后会决定是否收录。"} </p>
     <Link to={isCorrection ? "/submit" : "/corrections"} className="mb-6 inline-block text-sm text-orange-300 underline">
       {isCorrection ? "想新增一个条目？去地图报名" : "资料已收录？去提交勘误"}
     </Link>
@@ -254,18 +357,9 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
           }}>{Object.entries(submissionLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
         </div>
         {isCorrection && <div className="space-y-3">
-          <label className="block">搜索已收录条目<input className={control} value={query} onChange={e => setQuery(e.target.value)} placeholder="名称或城市" /></label>
-          <label className="block">要修改的条目<select required className={control} value={targetId || ""} onChange={e => chooseTarget(Number(e.target.value))}>
-            <option value="">{directory.loading ? "正在加载…" : entryOptions.length === 0 ? "没有找到条目" : "请选择"}</option>
-            {entryOptions}
-          </select></label>
-          {selectedTarget && <p className="text-sm text-white/75 [overflow-wrap:anywhere]">
-            正在修改 {selectedTarget.name_zh || selectedTarget.name} · {selectedTarget.city_zh}
-          </p>}
+          {!entriesError && <CorrectionSearch key={kind} entries={entries} selected={selectedTarget}
+            loading={directory.loading} choose={chooseTarget} />}
           {entriesError && <p role="alert" className="text-orange-300">无法读取条目。<button type="button" className="underline" onClick={directory.retry}>重试</button></p>}
-          {!entriesError && !directory.loading && entryOptions.length === 0 && (
-            <p className="text-sm text-white/60">可换个名称或城市搜索。尚未收录的资料请走地图报名。</p>
-          )}
         </div>}
         {showFields && <>
           <Fields key={`${kind}:${targetId ?? "new"}`} kind={kind} values={values} regions={regions} onChange={setValues} original={original} />
@@ -283,7 +377,7 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
         {(error || regionError) && <p role="alert" className="text-orange-300">{error || regionError}
           {regionError && <button type="button" className="ml-2 underline" onClick={retryRegions}>重新加载省市</button>}
         </p>}
-        <button className={action} disabled={!showFields || !regions.length || saving}>{saving ? "正在处理并提交…" : "提交审核"}</button>
+        {showFields && <button className={action} disabled={!regions.length || saving}>{saving ? "正在处理并提交…" : "提交审核"}</button>}
       </fieldset>
     </form>
   </main>;
