@@ -18,7 +18,7 @@ export function useNearbyImages(inPanel = false) {
         instance.unobserve(target);
       }
     }, {
-      root: inPanel ? image.closest("[data-map-panel]") : null,
+      root: inPanel ? image.closest("[data-sheet-scroll]") : null,
       rootMargin: inPanel ? "280px 0px" : "120px 0px",
     });
     const instance = observer.current;
