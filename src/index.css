@@ -189,3 +189,18 @@ html[data-map-theme="light"], html[data-map-theme="light"] body {
     scrollbar-width: none;
   }
 }
+
+/* Noto Serif SC Regular, subset to the 34 zh names in provincecity.json.
+   License: public/fonts/NotoSerifSC-OFL.txt. Keep desktop typography intact. */
+@font-face {
+  font-family: "Map Province Serif";
+  src: url("./assets/noto-serif-sc-provinces.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@media (width < 48rem) {
+  .province-heading {
+    font-family: "Map Province Serif", var(--font-serif);
+  }
+}
