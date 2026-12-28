@@ -6,7 +6,7 @@ export type LabelSummary = {
   status: string;
 };
 
-type ArchiveBand = { name?: string; name_zh?: string };
+type ArchiveBand = { band_id?: string; name?: string; name_zh?: string };
 type ArchiveStop = {
   venue_id?: string | number;
   guestBands?: ArchiveBand[];
@@ -157,4 +157,14 @@ export function eventSearchText(event: ArchiveEvent) {
     ...(event.stops ?? []).flatMap(stop => [stop.label, stop.venue?.name, stop.venue?.name_zh, stop.venue?.city_zh,
       ...(stop.guestBands ?? []).flatMap(artist => [artist.name, artist.name_zh])])
   ].filter(Boolean).join(" ").toLowerCase();
+}
+
+// A guest may play only one night of a tour. Keep the full lineup's dates,
+// but scope a venue or guest appearance to its own stops.
+export function relatedEvent(event: ArchiveEvent, kind: "band" | "venue", id: string) {
+  if (!id) return null;
+  if (kind === "band" && event.lineup?.some(group => group.bands?.some(b => b.band_id === id))) return event;
+  const stops = event.stops?.filter(stop => kind === "venue" ? stop.venue_id === id
+    : stop.guestBands?.some(b => b.band_id === id));
+  return stops?.length ? { ...event, stops, date_str: "" } : null;
 }

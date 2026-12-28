@@ -448,3 +448,25 @@ test('only fingerprinted build outputs are immutable, never a fallback response 
     assert.doesNotMatch(await headers(url), /immutable/);
   }
 });
+
+test('anonymous map compression preserves JSON and auth isolation', async () => {
+  const get = headers => fetch(api + '/bands', { headers });
+  const identity = await get({ 'Accept-Encoding': 'identity' });
+  const gzip = await get({ 'Accept-Encoding': 'gzip' });
+  assert.equal(gzip.headers.get('content-encoding'), 'gzip');
+  assert.match(gzip.headers.get('vary'), /Accept-Encoding/i);
+  assert.deepEqual(await gzip.json(), await identity.json());
+  const privateList = await get({ 'Accept-Encoding': 'gzip', Authorization: 'Bearer ' + viewer });
+  assert.equal(privateList.headers.get('content-encoding'), null);
+  assert.match(privateList.headers.get('cache-control'), /no-store/);
+});
+
+test('map thumbnail conversion falls back to the original on invalid image data', async () => {
+  const base = new URL('/map-thumbs/', api);
+  writeFileSync(path.join(uploads, 'test-invalid.jpg'), 'invalid');
+  const fallback = await fetch(new URL('test-invalid.jpg', base), { redirect: 'manual' });
+  assert.equal(fallback.status, 302);
+  assert.equal(fallback.headers.get('location'), '/uploads/test-invalid.jpg');
+  assert.equal((await fetch(new URL('missing.jpg', base))).status, 404);
+  assert.equal((await fetch(new URL('invalid.svg', base))).status, 404);
+});

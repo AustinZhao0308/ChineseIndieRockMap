@@ -1,7 +1,8 @@
+import { MapActions, RelatedShows, ShareDetail } from "./MapActions";
 import { useEffect, useId, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 import { Disc, Info, Mail, MapPin, MessageCircle, Phone, X, CheckCircle2, Copy } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import type { Band, RehearsalRoom, Spot, Venue } from "../data";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { copyText } from "../lib/copyText";
@@ -24,7 +25,7 @@ function Contact({ info, hint }: { info: string; hint: string }) {
 
   return (
     <div className="pt-6 border-t border-white/10">
-      <h3 className="text-sm text-gray-500 uppercase tracking-widest mb-4 flex items-center gap-2">
+      <h3 className="text-sm text-white/60 uppercase tracking-widest mb-4 flex items-center gap-2">
         <Icon size={20} /> 联系方式
       </h3>
       <div className="bg-white/5 rounded-xl p-4 border border-white/10 flex flex-wrap items-center justify-between gap-3">
@@ -70,11 +71,11 @@ interface MapDetailsProps {
   item: Band | Venue | RehearsalRoom | Spot;
   onClose: () => void;
   title: string;
-  badge: ReactNode;
+  badge?: ReactNode;
   contactHint: string;
   action?: ReactNode;
   works?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
 }
 
 // One scroll surface and one focus / scroll lock lifetime for all map details.
@@ -98,7 +99,7 @@ export function handleDialogKey(event: KeyboardEvent<HTMLElement>, close: () => 
     close();
   }
   if (event.key !== "Tab") return;
-  const focusable = event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled),a[href]");
+  const focusable = event.currentTarget.querySelectorAll<HTMLElement>("input:not(:disabled),button:not(:disabled),a[href]");
   const first = focusable[0], last = focusable[focusable.length - 1];
   if (event.shiftKey && event.target === first || !event.shiftKey && event.target === last) {
     event.preventDefault();
@@ -114,6 +115,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
   const closeButton = useDialogFocus(true);
   const [failedImage, setFailedImage] = useState<string>();
   const showImage = item.imageUrl && failedImage !== item.imageUrl && !item.imageUrl.includes("picsum.photos/");
+  const main = "genre" in item || "capacity" in item ? item : null;
   const heading = item.name_zh || item.name;
   useBodyScrollLock(true);
   return (
@@ -143,11 +145,12 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
         >
           <X size={24} />
         </button>
+        {main && !!item.dbId && !embedded && <ShareDetail item={main}/>}
         <div className="overflow-y-auto overscroll-contain flex-1 custom-scrollbar">
           <div
             data-map-cover="" data-no-photo={showImage ? undefined : ""}
             style={{ height: "auto" }}
-            className={`relative w-full h-64 flex flex-col justify-end shrink-0 overflow-hidden ${embedded || !showImage ? "" : "min-h-64 md:min-h-80"}`}
+            className={`relative w-full h-64 flex flex-col justify-end shrink-0 overflow-hidden ${embedded || !showImage ? "" : "min-h-52 md:min-h-64"}`}
           >
             {showImage && (
               <img
@@ -157,11 +160,11 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
               />
             )}
             {!embedded && <div className="absolute inset-0 bg-gradient-to-t from-[#151619] via-[#151619]/50 to-transparent" />}
-            <div className={embedded ? (showImage ? "bottom-6 px-6 pt-6" : "bottom-6 pl-6 pr-16 pt-6") : "relative px-6 pt-20 pb-6"}>
+            <div className={embedded ? (showImage ? "bottom-6 px-6 pt-6" : "bottom-6 pl-6 pr-16 pt-6") : "relative px-5 md:px-8 pt-20 pb-2"}>
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div className="min-w-0 flex-[1_1_12rem]">
-                  {badge}
-                  <span className="inline-block max-w-full px-3 py-1 bg-white/10 text-gray-300 border border-white/20 rounded-full text-xs font-medium tracking-widest mb-3">
+                  {!("genre" in item) && badge}
+                  <span className="inline-block max-w-full px-3 py-1 bg-black/45 text-gray-300 border border-white/20 rounded-full text-xs font-medium tracking-widest mb-3">
                     {item.city_zh}
                   </span>
                   {"label" in item && item.label && (
@@ -169,40 +172,44 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
                       厂牌 {item.label.display_name}
                     </a>
                   )}
-                  <h2 id={titleId} className="text-3xl md:text-5xl font-serif text-white tracking-tight mb-1">{heading}</h2>
+                  <h2 id={titleId} className="text-3xl md:text-5xl font-semibold text-white tracking-tight mb-1">{heading}</h2>
                   {item.name && item.name !== heading && (
-                    <p className="text-lg text-gray-300 font-mono tracking-wider">{item.name}</p>
+                    <p className="text-sm text-gray-300">{item.name}</p>
                   )}
                 </div>
                 {action}
               </div>
+              {"genre" in item && item.genre && <p className="mt-2 text-sm leading-5 text-orange-200">{item.genre}</p>}
             </div>
           </div>
 
-          <div className="p-6 md:p-8 grid grid-cols-1 md:grid-cols-3 gap-8">
+          <div className="p-5 md:px-8 md:pb-8 grid grid-cols-1 md:grid-cols-3 gap-8">
             <div className={`${children ? "md:col-span-2" : "md:col-span-3"} space-y-6 min-w-0`}>
+              {main && <MapActions item={main}/>}
+              {works}
+              {main && !embedded && <RelatedShows item={main}/>}
               {item.intro && <div>
-                <h3 className="text-sm text-gray-500 uppercase tracking-widest mb-3 flex items-center gap-2">
+                <h3 className="text-sm text-white/60 uppercase tracking-widest mb-3 flex items-center gap-2">
                   {"genre" in item ? <Disc size={16} /> : <Info size={16} />}
                   {title}
                 </h3>
-                <p className="text-gray-300 leading-relaxed text-lg font-serif whitespace-pre-wrap">{item.intro}</p>
+                <p className="text-gray-300 leading-7 text-[15px] whitespace-pre-wrap">{item.intro}</p>
               </div>}
-              {works}
-              {"address" in item && item.address && (
+              {!main && "address" in item && item.address && (
                 <div className="pt-6 border-t border-white/10">
-                  <h3 className="text-sm text-gray-500 uppercase tracking-widest mb-4 flex items-center gap-2">
+                  <h3 className="text-sm text-white/60 uppercase tracking-widest mb-4 flex items-center gap-2">
                     <MapPin size={16} /> 详细地址
                   </h3>
                   <div className="bg-white/5 rounded-xl p-4 border border-white/10 flex items-start gap-3">
                     <div className="bg-[#ff4e00]/20 p-2 rounded-lg text-[#ff4e00] shrink-0"><MapPin size={20} /></div>
                     <div className="min-w-0">
                       <p className="text-white font-medium mb-1">{item.address}</p>
-                      {"capacity" in item && <p className="text-sm text-gray-400">建议提前规划路线，演出日周边可能拥堵。</p>}
                     </div>
                   </div>
                 </div>
               )}
+              {main && !embedded && !!item.dbId && <Link className="block text-sm underline underline-offset-4 text-white/60 hover:text-orange-200"
+                to={`/corrections?kind=${"genre" in main ? "band" : "venue"}&id=${item.dbId}`}>补充或纠正资料</Link>}
               {item.contactInfo && <Contact key={item.contactInfo} info={item.contactInfo} hint={contactHint} />}
             </div>
             {children && <div className="min-w-0 space-y-6 border-t md:border-t-0 md:border-l border-white/10 pt-6 md:pt-0 md:pl-8">

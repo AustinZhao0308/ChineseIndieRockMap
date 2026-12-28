@@ -1,6 +1,9 @@
+import MapSearch from "../components/MapSearch";
+import { detailKey, findDetail } from "../lib/mapDirectory";
+import { getEventStatus } from "../lib/eventArchive";
 import * as navImages from "../lib/navImages";
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { Beer, Heart, X } from "lucide-react";
+import { Beer, Heart, Search, X } from "lucide-react";
 import type { MapRequests } from "../hooks/useMapRequests";
 import { handleDialogKey, useDialogFocus } from "../components/MapDetails";
 import ChinaMap from "../components/ChinaMap";
@@ -42,12 +45,22 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
   // Store only public IDs. Browser Back/Forward traverses detail → province → map.
   // The app owns its navigation stack, so the iOS embed never pushes web history.
   const [embeddedSelection, setEmbeddedSelection] = useState<MapSelection | null>(null);
-  const selection: MapSelection | null = isEmbedded ? embeddedSelection : location.state?.mapSelection;
+  const key = !isEmbedded && query.get("map");
+  const direct = useMemo(() => key ? findDetail(provinceData, key) : undefined, [key, provinceData]);
+  const searching = !isEmbedded && !!location.state?.mapSearch;
+  const selection: MapSelection | null = isEmbedded ? embeddedSelection : location.state?.mapSelection
+    ?? (direct ? { province: direct.province, kind: direct.kind, id: direct.item.dbId } : null);
   const selectedProvinceId = selection?.province ?? null;
   const select = useCallback((next: MapSelection, replace = false) => {
     if (isEmbedded) setEmbeddedSelection(next);
-    else navigate(location.pathname + location.search + location.hash, { replace, state: { mapSelection: next } });
-  }, [isEmbedded, navigate, location.pathname, location.search, location.hash]);
+    else {
+      const params = new URLSearchParams(location.search);
+      if (next.kind && typeof next.id === "number") params.set("map", detailKey(next.kind, next.id));
+      else params.delete("map");
+      navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash },
+        { replace, state: { mapSelection: next, mapSearch: searching } });
+    }
+  }, [isEmbedded, navigate, searching, location.pathname, location.search, location.hash]);
   const openProvince = useCallback((province: string) => {
     select({ province }, Boolean(selectedProvinceId));
   }, [select, selectedProvinceId]);
@@ -59,8 +72,12 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
   }, [select, selectedProvinceId]);
   const close = useCallback(() => {
     if (isEmbedded) setEmbeddedSelection(value => value?.kind ? { province: value.province } : null);
-    else navigate(-1);
-  }, [isEmbedded, navigate]);
+    else if (key && !location.state?.mapSelection) {
+      const params = new URLSearchParams(location.search);
+      params.delete("map");
+      navigate({ search: params.toString() }, { replace: true });
+    } else navigate(-1);
+  }, [isEmbedded, navigate, key, location.search, location.state]);
   const { featuredEvent } = requests;
   const [isAdBannerVisible, setIsAdBannerVisible] = useState(true);
   const [cheerPromptBand, setCheerPromptBand] = useState<Band | null>(null);
@@ -145,21 +162,27 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
       )}
 
       {(unavailable || recovering) && (
-        <div role="alert" className="absolute left-5 right-20 top-[calc(4rem+env(safe-area-inset-top))] z-20 flex w-fit max-w-[calc(100%-6.5rem)] items-center gap-3 rounded-xl bg-zinc-900 px-3 text-sm text-white md:top-20">
+        <div role="alert" className="absolute left-5 right-20 top-[calc(7.3rem+env(safe-area-inset-top))] z-30 flex w-fit max-w-[calc(100%-6.5rem)] items-center gap-3 rounded-xl bg-zinc-900 px-3 text-sm text-white md:top-36">
           <span>{recovering ? "重新加载中…" : unavailable + "暂时无法加载"}</span>
           <button type="button" disabled={recovering} onClick={retry} className="h-11 shrink-0 text-orange-300 disabled:opacity-50">重试</button>
         </div>
       )}
-      {!isEmbedded && !unavailable && !recovering && !pending.includes("乐队") && <div className="absolute left-5 right-5 z-10 pointer-events-none sm:left-6 sm:right-6 md:left-10 md:right-auto lg:left-12 xl:left-14 top-[calc(4.05rem+env(safe-area-inset-top))] md:top-[4.9rem]">
-        <div className={`inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-2 text-[11px] backdrop-blur-xl md:px-4 md:text-xs ${isLight ? 'border-black/10 bg-white/72 text-black/58' : 'border-white/[0.08] bg-black/28 text-white/58'}`}>
-          <span>
-            已收录 <span className="font-semibold text-[#ff6a2b]">{totalBands}</span> 支乐队
-          </span>
-          <span className={`hidden md:inline ${isLight ? 'text-black/28' : 'text-white/28'}`}>·</span>
-          <span className="hidden md:inline">点击高亮省份探索当地音乐现场</span>
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#ff4e00] shadow-[0_0_14px_rgba(255,78,0,0.72)]" />
+      {!isEmbedded && !panelOpen && !key && (
+        <div className="contents md:block md:absolute md:z-20 md:top-20 md:left-10 md:w-80">
+          <button aria-label="全站搜索" onClick={() => navigate(location.pathname + location.search, { state: { mapSearch: true } })}
+            className="flex items-center rounded-full border border-white/15 bg-[#191617]/95 text-white/70 hover:border-orange-400 max-md:absolute max-md:inset-x-5 max-md:bottom-[calc(1.25rem+env(safe-area-inset-bottom))] max-md:z-20 max-md:h-13 max-md:gap-3 max-md:px-5 max-md:text-[15px] max-md:shadow-xl md:h-11 md:w-full md:gap-2 md:px-4 md:text-sm">
+            <Search size={17} className="text-[#ff6a2b]"/> 搜索乐队、地点、城市、风格
+          </button>
+          {!unavailable && !recovering && !pending.includes("乐队") && <p className={`max-md:absolute max-md:left-5 max-md:top-[calc(4.75rem+env(safe-area-inset-top))] max-md:z-20 md:mt-3 md:ml-3 text-xs pointer-events-none ${isLight ? "text-black/60" : "text-white/55"}`}>
+            已收录 <strong className="text-[#ff6a2b]">{totalBands}</strong> 支乐队 · 点击省份探索
+          </p>}
         </div>
-      </div>}
+      )}
+      {searching && <MapSearch data={provinceData} onSelect={({ province, kind, item }) => select({ province, kind, id: item.dbId ?? item.id })}
+        close={close} covered={!!selectedItem} pending={pending} unavailable={unavailable} />}
+      {key && !selectedItem && !pending && !unavailable && (
+        <button onClick={close} className="absolute left-1/2 top-1/3 -translate-x-1/2 z-[58] rounded-xl bg-zinc-800 text-white p-4">未找到这条资料 · 返回地图</button>
+      )}
 
       {/* Main Map */}
       <ChinaMap
@@ -171,7 +194,7 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
 
       {/* Side Panel */}
       <ProvincePanel
-        province={selectedProvince}
+        province={searching || (key && !location.state?.mapSelection) ? null : selectedProvince}
         unavailable={unavailable}
         pendingCategories={pending}
         onClose={close}
@@ -225,8 +248,8 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
         onClose={close}
       />
 
-      <div className={`pointer-events-none absolute inset-x-4 bottom-[calc(1.5rem+env(safe-area-inset-bottom))] z-30 transition-opacity duration-150 md:inset-x-6 md:bottom-6 ${panelOpen ? "max-md:invisible max-md:opacity-0" : ""}`}>
-        {!isEmbedded && featuredEvent && isAdBannerVisible && (
+      <div className={`pointer-events-none absolute inset-x-5 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-30 transition-opacity duration-150 md:inset-x-6 md:bottom-6 ${panelOpen ? "max-md:invisible max-md:opacity-0" : ""}`}>
+        {!isEmbedded && featuredEvent && !["ended", "cancelled"].includes(getEventStatus(featuredEvent)) && isAdBannerVisible && (
           <AdBanner event={featuredEvent} onClose={() => setIsAdBannerVisible(false)} />
         )}
       </div>

@@ -1,0 +1,51 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildDirectory } from "../src/lib/provinceDirectory.ts";
+import { detailKey, findDetail, searchDirectory, publicBandLinks, uniqueGenre, thumbnail } from "../src/lib/mapDirectory.ts";
+import { relatedEvent, getEventStatus } from "../src/lib/eventArchive.ts";
+
+const row = { id: 42, province_zh: "浙江省", city_zh: "宁波市", city_id: "Ningbo", name: "Echo", name_zh: "回声" };
+const directory = buildDirectory([{ ...row, band_id: "echo", genre: "Post-Punk" }],
+  [{ ...row, venue_id: "stage", address: "老街" }], [{ ...row, room_id: "studio" }], [{ ...row, spot_id: "bar", type: "唱片店" }]);
+
+test("map search includes aliases, normalized city, genre, addresses and all four categories", () => {
+  assert.equal(searchDirectory(directory, "宁波").length, 4);
+  assert.equal(searchDirectory(directory, "ＥＣＨＯ 宁波 postpunk")[0].item.id, "echo");
+  assert.equal(searchDirectory(directory, "老街")[0].kind, "venues");
+  assert.equal(searchDirectory(directory, "唱片店")[0].kind, "spots");
+  assert.equal(searchDirectory(directory, "回声", "rehearsalRooms")[0].item.id, "studio");
+  assert.equal(searchDirectory(directory, "无匹配").length, 0);
+});
+
+test("shared URL resolves only the requested category and numeric database id", () => {
+  assert.equal(findDetail(directory, detailKey("venues", 42)).item.id, "stage");
+  assert.equal(findDetail(directory, detailKey("bands", 42)).item.id, "echo");
+  for (const key of ["bands.42.1", "__proto__.42", "venues.9", "bands.-1"]) assert.equal(findDetail(directory, key), undefined);
+});
+
+test("legacy links are identified by platform, not blindly trusted", () => {
+  const netease = "https://163cn.tv/a", xiaohongshu = "https://xhslink.com/b";
+  assert.deepEqual(publicBandLinks(xiaohongshu, "分享" + netease), { netease, xiaohongshu });
+  assert.deepEqual(publicBandLinks(netease, netease), { netease });
+  assert.deepEqual(publicBandLinks("https://163cn.tv.invalid/a", "javascript:void(0)"), {});
+  assert.deepEqual(publicBandLinks("http://163cn.link/abc"), {});
+  assert.equal(uniqueGenre("Garage / GARAGE，Garage Punk"), "Garage / Garage Punk");
+});
+
+test("guest and venue dates only count their own tour stops, without editing the archive", () => {
+  const event = { status: "on_sale", lineup: [{ bands: [{ band_id: "headliner" }] }], stops: [
+    { venue_id: "one", start_at: "2026-06-01", guestBands: [{ band_id: "echo" }] },
+    { venue_id: "two", start_at: "2026-06-03" },
+  ] };
+  const now = Date.parse("2026-06-02T00:00:00+08:00");
+  assert.equal(getEventStatus(relatedEvent(event, "venue", "one"), now), "ended");
+  assert.equal(getEventStatus(relatedEvent(event, "band", "echo"), now), "ended");
+  assert.equal(getEventStatus(relatedEvent(event, "band", "headliner"), now), "on_sale");
+  assert.equal(relatedEvent(event, "venue", "missing"), null);
+  assert.equal(event.stops.length, 2);
+});
+
+test("only flat local raster uploads use thumbnails", () => {
+  assert.equal(thumbnail("/uploads/image-1.jpg"), "/map-thumbs/image-1.jpg");
+  for (const url of ["/uploads/../example.jpg", "https://example.org/a.png", "/uploads/example.svg"]) assert.equal(thumbnail(url), url);
+});

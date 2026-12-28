@@ -265,6 +265,9 @@ export function BandWorks({ bandId }: { bandId: number }) {
   const state = useResource<BandPageData>(`/api/band-hubs/${bandId}`);
   const band = state?.value?.band;
   const releases = (state.value?.releases ?? []).filter(release => release?.slug);
+  if (!state.error && !releases.length) return <Link to={`/bands/${band?.slug || bandId}`} className="inline-flex items-center gap-1 text-sm text-orange-200">
+    查看乐队主页 <ArrowUpRight size={15} aria-hidden />
+  </Link>;
   return <section className="space-y-3 border-t border-white/10 pt-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       {!!releases.length && <h3 className="text-sm font-medium text-white/65">发行作品</h3>}
