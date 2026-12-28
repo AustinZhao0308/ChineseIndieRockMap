@@ -1,9 +1,11 @@
+import { RelatedShows } from "../components/MapActions";
+import { mapShareUrl } from "../lib/shareUrl";
 import { mark as playerMark } from "../lib/navImages";
 import { copyText } from "../lib/copyText";
 import { useResource } from "../hooks/useResource";
 import { useLayoutEffect, useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
-import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Music2, Play } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Music2, BookHeart } from "lucide-react";
 import { detectCatalogPlatform, linkPlatforms, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
 import "./ReleaseShare.css";
 
@@ -43,23 +45,24 @@ function ShareButton({ canonicalPath }: { canonicalPath: string }) {
   const [label, setLabel] = useState("复制链接");
   return <button type="button" className="inline-flex shrink-0 items-center gap-2 rounded-full border border-white/15 px-4 py-2 text-sm text-white/75 hover:bg-white/5"
     onClick={async () => {
-      const copied = await copyText(new URL(canonicalPath, window.location.origin).href);
-      setLabel(copied ? "已复制" : "复制失败，请从地址栏复制");
+      const copied = await copyText(canonicalPath);
+      setLabel(copied ? "已复制" : "复制失败");
     }}>
     {label === "已复制" ? <Check size={16} /> : <Link2 size={16} />}{label}
   </button>;
 }
 
 function PlatformLinks({ links }: { links: CatalogLink[] }) {
-  return <ul className="space-y-2.5">
-    {links.map((link, index) => <li key={`${link.platform}:${index}`}>
+  const primary = links.find(link => link.platform === "netease") ??
+    links.find(link => ["spotify", "apple", "bandcamp", "qq", "player"].includes(link.platform));
+  const ordered = primary ? [primary, ...links.filter(link => link !== primary)] : links;
+  return <ul className="flex flex-wrap gap-2">
+    {ordered.map((link, index) => <li key={index} className="max-w-full">
       <a href={link.url} target="_blank" rel="noopener noreferrer"
-        className={`group flex min-h-14 items-center gap-3 rounded-xl border px-4 py-2.5 transition-colors ${link.platform === "player" ? "border-orange-400/40 bg-orange-400/[0.09] hover:bg-orange-400/[0.16]" : "border-white/10 bg-white/[0.045] hover:border-white/25 hover:bg-white/10"}`}>
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white/[0.07] text-orange-200">
-          {link.platform === "player" ? <Play size={16} aria-hidden /> : <Music2 size={16} aria-hidden />}
-        </span>
-        <span className="min-w-0 flex-1 font-medium">{link.label || (link.platform === "player" ? "打开互动播放器" : linkPlatforms[link.platform] || "其他链接")}</span>
-        <ArrowUpRight size={17} aria-hidden className="text-white/50 group-hover:text-white" />
+        className={`inline-flex min-h-11 items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-colors ${link === primary
+          ? "bg-[#ff733b] text-black hover:bg-orange-300" : "border border-white/20 hover:bg-white/10"}`}>
+        {link.platform === "xiaohongshu" ? <BookHeart size={16}/> : link === primary ? <Music2 size={16}/> : <ArrowUpRight size={16}/>}
+        {link.label || (link.platform === "netease" ? "网易云试听" : linkPlatforms[link.platform] || "其他链接")}
       </a>
     </li>)}
   </ul>;
@@ -236,29 +239,36 @@ export function BandLandingPage() {
   const links = publicLinks(state.value.links);
   const releases = (state.value.releases ?? []).filter(release => release?.slug);
   const name = band.name_zh || band.name;
-  return <main className={page}><div className={content}>
-    <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-      <Link to={`/${query}`} className="inline-flex items-center gap-2 text-sm text-orange-200"><ArrowLeft size={16} />返回地图</Link>
-      <ShareButton key={band.slug} canonicalPath={`/bands/${band.slug || band.id}`} />
-    </div>
-    <header className="grid grid-cols-[clamp(5rem,26vw,7rem)_minmax(0,1fr)] items-center gap-x-4 gap-y-5 sm:grid-cols-[12rem_minmax(0,1fr)] sm:gap-x-8">
-      <Cover key={band.image_url} src={band.image_url} name={name} className="aspect-square w-full rounded-xl sm:row-span-2" />
-      <div className="min-w-0">
-        <p className="text-sm text-orange-200">{[band.city_zh, band.genre].filter(Boolean).join(" · ")}</p>
-        <h1 className="mt-1 text-[clamp(1.6rem,7vw,2rem)] font-semibold leading-tight tracking-tight sm:text-5xl">{name}</h1>
-        {band.name && band.name !== name && <p className="text-lg text-white/65">{band.name}</p>}
+  return <main className={`min-h-dvh bg-[#0c0c0e] text-white wrap-anywhere pb-14 sm:px-6 ${query ? "" : "pt-[calc(3.25rem+env(safe-area-inset-top))] md:pt-20"}`}>
+    <article className="mx-auto max-w-4xl overflow-hidden bg-[#17181b] sm:rounded-3xl sm:border sm:border-white/10">
+      <header className="relative isolate flex min-h-[19rem] flex-col justify-between gap-16 p-5 pb-3 sm:min-h-[23rem] sm:px-9 sm:pt-7">
+        <Cover key={band.image_url} src={band.image_url} name={name} className="absolute inset-0 -z-20 h-full w-full object-[center_38%]" />
+        <div className="absolute inset-0 -z-10 bg-gradient-to-t from-[#17181b] via-black/40 to-black/15" />
+        <div className="flex items-center justify-between gap-3">
+          <Link to={`/${query}`} className="inline-flex min-h-10 items-center gap-2 rounded-full bg-black/55 px-4 text-sm hover:bg-black/80"><ArrowLeft size={16}/>返回地图</Link>
+          <ShareButton key={band.slug} canonicalPath={mapShareUrl("bands", band.id, name)} />
+        </div>
+        <div>
+          {band.city_zh && <span className="inline-block rounded-full border border-white/25 bg-black/50 px-3 py-1 text-xs">{band.city_zh}</span>}
+          <h1 className="mt-3 text-4xl font-semibold leading-tight tracking-tight sm:text-6xl">{name}</h1>
+          {band.name?.trim() && band.name.trim() !== name && <p className="mt-1 text-white/80">{band.name}</p>}
+          {band.genre && <p className="mt-2 text-sm leading-6 text-orange-200">{band.genre}</p>}
+        </div>
+      </header>
+      <div className="space-y-7 px-5 pt-3 pb-9 sm:px-9">
+        {!!links.length && <PlatformLinks links={links}/>}
+        {!!releases.length && <section>
+          <h2 className="mb-3 text-sm text-white/65">发行作品</h2>
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">{releases.map(release => <ReleaseTile key={release.id} release={release} query={query} />)}</div>
+        </section>}
+        <RelatedShows kind="band" id={band.id}/>
+        {band.intro && <section>
+          <h2 className="mb-3 flex items-center gap-2 text-sm text-white/65"><Disc3 size={16}/>乐队介绍</h2>
+          <p className="whitespace-pre-wrap text-[15px] leading-7 text-white/80 sm:text-base sm:leading-8">{band.intro}</p>
+        </section>}
       </div>
-      {band.intro && <p className="col-span-2 max-w-2xl whitespace-pre-wrap leading-7 text-white/75 sm:col-span-1">{band.intro}</p>}
-    </header>
-    <div className="mt-7 grid items-start gap-7 border-t border-white/10 pt-6 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-      {!!links.length && <section><h2 className="mb-4 text-lg font-semibold">收听与关注</h2><PlatformLinks links={links} /></section>}
-      <section className={!links.length ? "md:col-span-2" : ""}>
-        <h2 className="mb-4 text-lg font-semibold">发行作品</h2>
-        {releases.length ? <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{releases.map(release => <ReleaseTile key={release.id} release={release} query={query} />)}</div>
-          : <p className="text-sm text-white/55">暂无公开作品。</p>}
-      </section>
-    </div>
-  </div></main>;
+    </article>
+  </main>;
 }
 
 export function BandWorks({ bandId }: { bandId: number }) {

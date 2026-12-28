@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import type { Band, Venue } from "../data";
 import { useResource } from "../hooks/useResource";
 import { copyText } from "../lib/copyText";
-import { detailKey } from "../lib/mapDirectory";
+import { mapShareUrl } from "../lib/shareUrl";
 import { getEventDateLabel, getEventPath, getEventStatus, relatedEvent, getEventYear, statusLabel, type ArchiveEvent } from "../lib/eventArchive";
 
 const action = "inline-flex items-center justify-center gap-2 px-4 min-h-11 rounded-full text-sm font-medium border border-white/15 text-white hover:bg-white/10";
@@ -18,9 +18,8 @@ export function ShareDetail({ item }: { item: Band | Venue }) {
     return () => window.clearTimeout(timer);
   }, [feedback]);
   const copy = async () => {
-    const url = new URL("/", window.location.origin);
-    url.searchParams.set("map", detailKey("genre" in item ? "bands" : "venues", item.dbId));
-    setFeedback(await copyText(url.href) ? "链接已复制" : url.href);
+    const url = mapShareUrl("genre" in item ? "bands" : "venues", item.dbId, item.name_zh || item.name);
+    setFeedback(await copyText(url) ? "链接已复制" : url);
   };
   return <div className="absolute top-4 right-16 flex items-center gap-2 z-50 max-w-[75%]">
     {feedback && <span role="status" className="bg-black/85 text-white text-xs rounded-xl px-3 py-2 select-all">{feedback}</span>}
@@ -55,10 +54,10 @@ export function MapActions({ item }: { item: Band | Venue }) {
   </section>;
 }
 
-export function RelatedShows({ item }: { item: Band | Venue }) {
+export function RelatedShows({ kind, id }: { kind: "band" | "venue"; id: string | number }) {
   const state = useResource<{ events: ArchiveEvent[] }>("/api/events/archive");
   if (state.error) return <button onClick={state.retry} className="text-sm text-orange-200">重新加载相关演出</button>;
-  const events = state.value?.events?.map(event => relatedEvent(event, "genre" in item ? "band" : "venue", item.id))
+  const events = state.value?.events?.map(event => relatedEvent(event, kind, id))
     .filter(Boolean);
   if (!events?.length) return null;
   return <section>

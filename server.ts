@@ -1,3 +1,4 @@
+import { mapShareUrl, siteOrigin } from "./src/lib/shareUrl";
 import compression from "compression";
 import { mapThumbnails } from "./server/mapThumbnails";
 import express from 'express';
@@ -2621,6 +2622,22 @@ const apiErrorHandler: express.ErrorRequestHandler = (error, _req, res, next) =>
 app.use('/api', apiErrorHandler);
 
 async function startServer() {
+  // Never reflect the caller's Host header or descriptive name into preview tags.
+  const bandPreview = db.prepare("SELECT name, name_zh, genre AS summary, intro, image_url FROM bands WHERE id = ?");
+  const venuePreview = db.prepare("SELECT name, name_zh, address AS summary, intro, image_url FROM venues WHERE id = ?");
+  function pageMetadata(req: express.Request) {
+    if (req.path !== "/") return getCatalogMetadata(req.path);
+    const match = typeof req.query.map === "string" && /^(bands|venues)\.([1-9]\d{0,15})$/.exec(req.query.map);
+    if (!match || !Number.isSafeInteger(Number(match[2]))) return null;
+    const kind = match[1] === "bands" ? "bands" : "venues";
+    const id = Number(match[2]);
+    const row = (kind === "bands" ? bandPreview : venuePreview).get(id) as
+      { name: string; name_zh: string; summary: string; intro: string; image_url: string } | undefined;
+    if (!row) return null;
+    const title = row.name_zh || row.name;
+    return { title, description: row.intro || row.summary || title, image: row.image_url,
+      path: mapShareUrl(kind, id, title) };
+  }
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
@@ -2629,7 +2646,7 @@ async function startServer() {
     });
     app.use(async (req, res, next) => {
       try {
-        const meta = req.method === "GET" && getCatalogMetadata(req.path);
+        const meta = req.method === "GET" && pageMetadata(req);
         if (!meta) return next();
         const template = await fs.promises.readFile(path.resolve('index.html'), 'utf8');
         const html = await vite.transformIndexHtml(req.originalUrl, template);
@@ -2641,6 +2658,7 @@ async function startServer() {
     const distPath = path.join(process.cwd(), 'dist');
     const assetsDir = path.join(distPath, 'assets');
     app.use(express.static(distPath, {
+      index: false, // Root map links need the metadata handler below.
       setHeaders(res, file) {
         // Only fingerprinted Vite output is immutable. Keep revalidation for
         // HTML, editable uploads, player projects and unversioned brand files.
@@ -2651,10 +2669,10 @@ async function startServer() {
     }));
     app.get('*', asyncRoute(async (req, res) => {
       const index = path.join(distPath, 'index.html');
-      const meta = getCatalogMetadata(req.path);
+      const meta = pageMetadata(req);
       if (!meta) return res.sendFile(index);
       const template = await fs.promises.readFile(index, 'utf8');
-      res.type('html').send(catalogMetadata(template, meta, process.env.PUBLIC_SITE_ORIGIN || 'https://indierockmap.top'));
+      res.type('html').send(catalogMetadata(template, meta, req.path === '/' ? siteOrigin : process.env.PUBLIC_SITE_ORIGIN || siteOrigin));
     }));
   }
 

@@ -75,6 +75,7 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
     else if (key && !location.state?.mapSelection) {
       const params = new URLSearchParams(location.search);
       params.delete("map");
+      params.delete("name");
       navigate({ search: params.toString() }, { replace: true });
     } else navigate(-1);
   }, [isEmbedded, navigate, key, location.search, location.state]);
