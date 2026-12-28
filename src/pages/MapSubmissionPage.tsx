@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { ChevronRight, Inbox, Image as ImageIcon, RefreshCw } from "lucide-react";
 import { useResource } from "../hooks/useResource";
 import { compressImageForUpload } from "../lib/imageCompression";
@@ -144,7 +144,10 @@ type ExistingEntry = { id: number; name_zh: string; name: string; city_zh: strin
 
 export default function MapSubmissionPage({ isCorrection = false }: { isCorrection?: boolean }) {
   const { regions, regionError, retryRegions } = useRegions();
-  const [kind, setKind] = useState<SubmissionKind>("band");
+  const [params] = useSearchParams();
+  const requestedKind = isCorrection ? params.get("kind") : null;
+  const initialId = useRef(isSubmissionKind(requestedKind) ? Number(params.get("id")) : 0);
+  const [kind, setKind] = useState<SubmissionKind>(isSubmissionKind(requestedKind) ? requestedKind : "band");
   const [values, setValues] = useState<SubmissionFields>({});
   const directory = useResource<ExistingEntry[]>(isCorrection ? `/api/${endpoints[kind]}` : null);
   const entries = Array.isArray(directory.value) ? directory.value : [];
@@ -184,6 +187,16 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
     setOriginal(snapshot);
     setValues(snapshot ? { ...snapshot, image_url: "" } : {});
   }
+
+  // Use the form's normal snapshot logic once. A later edit or category
+  // change must never be overwritten when a slow directory request resolves.
+  useEffect(() => {
+    if (!initialId.current || !directory.value || kind !== requestedKind) return;
+    const id = initialId.current;
+    initialId.current = 0;
+    if (entries.some(entry => entry.id === id)) chooseTarget(id);
+    else setError("没有找到原条目，请重新选择。");
+  }, [directory.value, kind, requestedKind]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -235,6 +248,7 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
         <div className="grid gap-4 sm:grid-cols-2">
           <label>类别<select className={control} value={kind} onChange={e => {
             if (!isSubmissionKind(e.target.value)) return;
+            initialId.current = 0;
             setKind(e.target.value);
             resetForm();
           }}>{Object.entries(submissionLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>

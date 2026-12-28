@@ -1,3 +1,4 @@
+import { thumbnail } from "../lib/mapDirectory";
 import { useNearbyImages } from "../hooks/useNearbyImages";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X, MapPin, Building2, Users, Mic2, Coffee, DollarSign, Beer, Heart, Search } from "lucide-react";
@@ -64,8 +65,11 @@ const DirectoryRow = memo(function DirectoryRow({
     >
       {item.imageUrl && !item.imageUrl.includes("picsum.photos/") && failedImage !== item.imageUrl && (
         <div className="absolute inset-y-0 right-0 w-3/5 pointer-events-none opacity-35 group-hover:opacity-60 transition-opacity" style={imageMask}>
-          <img key={item.imageUrl} ref={observeImage} data-photo={item.imageUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover mix-blend-luminosity"
-            referrerPolicy="no-referrer" onError={() => setFailedImage(item.imageUrl)} />
+          <img key={item.imageUrl} ref={observeImage} data-photo={thumbnail(item.imageUrl)} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover mix-blend-luminosity"
+            referrerPolicy="no-referrer" onError={event => {
+              if (event.currentTarget.getAttribute("src") !== item.imageUrl) event.currentTarget.src = item.imageUrl;
+              else setFailedImage(item.imageUrl);
+            }} />
         </div>
       )}
       <div className="relative p-4">

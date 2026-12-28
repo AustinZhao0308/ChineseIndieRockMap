@@ -1,3 +1,5 @@
+import compression from "compression";
+import { mapThumbnails } from "./server/mapThumbnails";
 import express from 'express';
 import Database from 'better-sqlite3';
 import jwt from 'jsonwebtoken';
@@ -94,6 +96,14 @@ app.use((_, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
+// Only compress public read-only map data and fingerprinted assets.
+const compress = compression({ threshold: 1024, level: 5 });
+app.use((req, res, next) => {
+  if (req.method === "GET" && !req.headers.authorization &&
+      (/^\/api\/(bands|venues|spots|rehearsal_rooms|events\/archive|featured_events\/active)$/.test(req.path)
+        || /^\/assets\/[\w.-]+\.(js|css|svg)$/.test(req.path))) return compress(req, res, next);
+  next();
+});
 app.use(express.json());
 app.use('/api', (req, res, next) => {
   // Anonymous responses must never be reused as a different listener's saved/liked state.
@@ -114,6 +124,7 @@ if (!fs.existsSync(albumPlayerProjectsDir)) {
 }
 
 // Serve uploaded files statically
+app.get('/map-thumbs/:file', mapThumbnails(uploadsDir));
 app.use('/uploads', express.static(uploadsDir));
 app.use('/player-sites', (req, res, next) => {
   if (req.path.split('/').some(segment => segment === '.git' || segment.startsWith('.'))) {

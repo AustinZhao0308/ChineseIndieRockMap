@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { Headphones, Music, BookHeart, Beer, Heart } from "lucide-react";
+import { Beer, Heart } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { Band } from "../data";
@@ -117,11 +117,6 @@ function BandDetails({ band, onClose, cheers }: BandModalProps) {
             onClose={onClose}
             title="乐队介绍"
             contactHint="仅供演出邀约及商务合作"
-            badge={
-              <span className="inline-block max-w-full mr-1 px-3 py-1 bg-[#ff4e00]/20 text-[#ff4e00] border border-[#ff4e00]/30 rounded-full text-xs font-medium uppercase tracking-widest mb-3">
-                {band.genre}
-              </span>
-            }
             action={band.dbId != null && (
               <button
                 type="button"
@@ -143,40 +138,7 @@ function BandDetails({ band, onClose, cheers }: BandModalProps) {
               <Suspense fallback={<p role="status" className="text-sm text-gray-400">正在加载作品…</p>}>
                 <BandWorks bandId={band.dbId} />
               </Suspense>
-            )}
-          >
-            {(band.neteaseUrl || band.xiaohongshuUrl) && <div>
-              <h3 className="text-sm text-gray-500 uppercase tracking-widest mb-4 flex items-center gap-2">
-                <Headphones size={16} /> 作品与动态
-              </h3>
-              <div className="flex flex-col gap-4">
-                {band.neteaseUrl && (
-                  <a href={band.neteaseUrl} target="_blank" rel="noopener noreferrer"
-                    className="group flex items-center gap-4 bg-[#C20C0C]/10 hover:bg-[#C20C0C]/20 rounded-xl p-4 border border-[#C20C0C]/30 transition-colors">
-                    <div className="w-12 h-12 rounded-full bg-[#C20C0C] flex items-center justify-center text-white shadow-[0_0_15px_rgba(194,12,12,0.4)] group-hover:scale-110 transition-transform shrink-0">
-                      <Music size={20} />
-                    </div>
-                    <div className="flex flex-col">
-                      <span className="text-white font-medium text-sm mb-0.5">网易云音乐</span>
-                      <span className="text-xs text-gray-400 group-hover:text-gray-300 transition-colors">主页试听</span>
-                    </div>
-                  </a>
-                )}
-                {band.xiaohongshuUrl && (
-                  <a href={band.xiaohongshuUrl} target="_blank" rel="noopener noreferrer"
-                    className="group flex items-center gap-4 bg-[#ff2442]/10 hover:bg-[#ff2442]/20 rounded-xl p-4 border border-[#ff2442]/30 transition-colors">
-                    <div className="w-12 h-12 rounded-full bg-[#ff2442] flex items-center justify-center text-white shadow-[0_0_15px_rgba(255,36,66,0.4)] group-hover:scale-110 transition-transform shrink-0">
-                      <BookHeart size={20} />
-                    </div>
-                    <div className="flex flex-col">
-                      <span className="text-white font-medium text-sm mb-0.5">小红书</span>
-                      <span className="text-xs text-gray-400 group-hover:text-gray-300 transition-colors">查看动态</span>
-                    </div>
-                  </a>
-                )}
-              </div>
-            </div>}
-          </MapDetails>
+            )} />
         )}
       </AnimatePresence>
       {cheers.failed && (

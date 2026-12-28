@@ -1,3 +1,4 @@
+import { publicBandLinks, uniqueGenre } from "../src/lib/mapDirectory";
 import type { Application, RequestHandler } from "express";
 import type Database from "better-sqlite3";
 import { linkPlatforms, normalizeCatalogLink, normalizeCover, releaseKinds, type BandHub, type CatalogLink, type Platform, type Release } from "../src/lib/releases";
@@ -95,10 +96,18 @@ export function registerReleaseCatalog(app: Application, db: Database.Database, 
     const rows = db.prepare("SELECT platform, label, url FROM band_links WHERE band_id = ? ORDER BY position").all(id) as CatalogLink[];
     const legacy = db.prepare("SELECT netease_url, xiaohongshu_url FROM bands WHERE id = ?").get(id) as
       { netease_url: string | null; xiaohongshu_url: string | null };
+    if (!forEditing) {
+      const links = publicBandLinks(legacy.netease_url, legacy.xiaohongshu_url);
+      for (const platform of ["netease", "xiaohongshu"] as const) {
+        const url = links[platform];
+        if (url && !rows.some(row => row.url === url)) rows.push({ platform, label: "", url });
+      }
+      return rows;
+    }
     for (const platform of ["netease", "xiaohongshu"] as const) {
       const url = legacy[`${platform}_url`];
       if (!url) continue;
-      try { rows.push({ platform, label: "", url: normalizeCatalogLink(url, platform) }); } catch { if (forEditing) rows.push({ platform, label: "", url }); }
+      try { rows.push({ platform, label: "", url: normalizeCatalogLink(url, platform) }); } catch { rows.push({ platform, label: "", url }); }
     }
     return rows;
   }
@@ -110,7 +119,7 @@ export function registerReleaseCatalog(app: Application, db: Database.Database, 
   app.get("/api/band-hubs/:key", (req, res) => {
     const band = findBand(req.params.key);
     if (!band) return res.status(404).json({ error: "找不到这支乐队。" });
-    res.json({ band, links: getBandLinks(band.id), releases: bandReleases(band.id) });
+    res.json({ band: { ...band, genre: uniqueGenre(band.genre) }, links: getBandLinks(band.id), releases: bandReleases(band.id) });
   });
 
   app.get("/api/releases/:slug", (req, res) => {
