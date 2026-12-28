@@ -72,3 +72,16 @@ export function uniqueGenre(value: string) {
 export function thumbnail(url: string) {
   return /^\/uploads\/[\w-]+\.(jpe?g|png|webp)$/i.test(url) ? url.replace("/uploads/", "/map-thumbs/") : url;
 }
+
+// Draw without replacement. Avoid consecutive repeats across round boundaries.
+export function drawBand(bands: readonly { province: string; id: number }[], seen: Set<number>, last?: number) {
+  if (!bands.length) return;
+  let choices = bands.filter(band => !seen.has(band.id));
+  if (!choices.length) {
+    seen.clear();
+    choices = bands.filter(band => band.id !== last);
+  }
+  const band = choices.length ? choices[Math.floor(Math.random() * choices.length)] : bands[0];
+  seen.add(band.id);
+  return band;
+}

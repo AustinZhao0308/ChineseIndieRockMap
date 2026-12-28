@@ -1,0 +1,96 @@
+[data-discovery] {
+  height: min(90dvh, 700px);
+  --button-clearance: 80px;
+}
+
+/* Keep the last row and keyboard-focused controls clear of the floating button. */
+[data-discovery] > .custom-scrollbar {
+  padding-bottom: var(--button-clearance);
+  scroll-padding-bottom: var(--button-clearance);
+  mask-image: linear-gradient(black calc(100% - var(--button-clearance)), transparent);
+}
+.discovery-next {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 18px;
+  margin-inline: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 136px;
+  height: 48px;
+  border-radius: 999px;
+  isolation: isolate;
+  background: #ee621f;
+  color: #201108;
+  font-weight: 600;
+  font-size: 15px;
+  box-shadow: 0 5px 16px #16090066;
+}
+.discovery-next:focus-visible { outline: 2px solid white; outline-offset: 4px; }
+
+/* Clip the rotating light inside the rim, then diffuse a copy outside it. */
+.discovery-glow,
+.discovery-glow span,
+.discovery-rim,
+.discovery-next::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.discovery-glow {
+  z-index: -2;
+  filter: blur(8px);
+  opacity: .56;
+}
+.discovery-rim,
+.discovery-glow span {
+  content: "";
+  overflow: hidden;
+}
+.discovery-rim {
+  z-index: -1;
+  background: #ff9b5033;
+}
+.discovery-next::after {
+  content: "";
+  z-index: -1;
+  inset: 1px;
+  background: linear-gradient(115deg, #ff8649, #ff733b 55%, #ff6d32);
+}
+.discovery-rim::before,
+.discovery-glow span::before {
+  content: "";
+  position: absolute;
+  width: 180px;
+  height: 180px;
+  left: calc(50% - 90px);
+  top: calc(50% - 90px);
+  background: conic-gradient(
+    #ff620000 0deg 90deg, #ff610047 119deg, #ff8b29 154deg,
+    #ffd186 178deg, #ffe8ba 190deg, #ffb35a 202deg, #ff600000 228deg,
+    #ff680000 277deg, #ffb14a99 308deg, #ffe3a8 323deg, #ff620000 360deg
+  );
+  transform: scaleY(.38) rotate(0turn);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .discovery-next { transition: transform .15s ease-out; }
+  .discovery-next:active { transform: scale(.96); }
+  .discovery-rim::before,
+  .discovery-glow span::before { animation: discovery-flow 5s linear infinite; }
+  .discovery-glow { transition: opacity .2s; }
+  .discovery-next:is(:hover, :focus-visible, :active) .discovery-glow { opacity: 1; }
+  [data-discovery] [data-map-cover] { animation: shuffle-cover .28s ease-out; }
+}
+@keyframes discovery-flow {
+  0% { transform: scaleY(.38) rotate(0deg); }
+  25% { transform: scaleY(.38) rotate(90deg); }
+  50% { transform: scaleY(.38) rotate(180deg); }
+  75% { transform: scaleY(.38) rotate(270deg); }
+  100% { transform: scaleY(.38) rotate(360deg); }
+}
+@keyframes shuffle-cover {
+  from { opacity: .55; transform: translateX(14px); }
+}

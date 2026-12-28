@@ -11,6 +11,7 @@ const BandWorks = lazy(() => import("../pages/MusicPages").then(module => ({ def
 
 interface BandModalProps {
   band: Band | null;
+  onNext?: () => void;
   onClose: () => void;
   onBandUpdated?: (bandId: string, updates: BandUpdate) => void;
   onRequireSignIn?: (band: Band) => void;
@@ -100,7 +101,7 @@ export default function BandModal(props: BandModalProps) {
   return props.cheers ? <BandDetails {...props} /> : <StandaloneBandModal {...props} />;
 }
 
-function BandDetails({ band, onClose, cheers }: BandModalProps) {
+function BandDetails({ band, onClose, onNext, cheers }: BandModalProps) {
   const { search } = useLocation();
   const embedded = new URLSearchParams(search).get("embed") === "ios";
   const Icon = embedded ? Heart : Beer;
@@ -112,8 +113,9 @@ function BandDetails({ band, onClose, cheers }: BandModalProps) {
       <AnimatePresence>
         {band && (
           <MapDetails
-            key={band.dbId ?? band.id}
+            key={onNext ? "discovery" : band.dbId ?? band.id}
             item={band}
+            onNext={onNext}
             onClose={onClose}
             title="乐队介绍"
             contactHint="仅供演出邀约及商务合作"

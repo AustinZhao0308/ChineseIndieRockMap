@@ -1,6 +1,7 @@
+import "./Discovery.css";
 import { MapActions, RelatedShows, ShareDetail } from "./MapActions";
 import { useEffect, useId, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
-import { Disc, Info, Mail, MapPin, MessageCircle, Phone, X, CheckCircle2, Copy } from "lucide-react";
+import { Shuffle, Disc, Info, Mail, MapPin, MessageCircle, Phone, X, CheckCircle2, Copy } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { useLocation } from "react-router-dom";
 import type { Band, RehearsalRoom, Spot, Venue } from "../data";
@@ -73,6 +74,7 @@ interface MapDetailsProps {
   title: string;
   badge?: ReactNode;
   contactHint: string;
+  onNext?: () => void;
   action?: ReactNode;
   works?: ReactNode;
   children?: ReactNode;
@@ -107,7 +109,7 @@ export function handleDialogKey(event: KeyboardEvent<HTMLElement>, close: () => 
   }
 }
 
-export default function MapDetails({ item, onClose, title, badge, contactHint, action, works, children }: MapDetailsProps) {
+export default function MapDetails({ item, onClose, title, badge, contactHint, onNext, action, works, children }: MapDetailsProps) {
   const { search } = useLocation();
   const embedded = new URLSearchParams(search).get("embed") === "ios";
   const reduceMotion = useReducedMotion();
@@ -132,6 +134,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
         aria-modal="true"
         aria-labelledby={titleId}
         data-map-detail=""
+        data-discovery={onNext ? "" : undefined}
         initial={{ y: reduceMotion ? 0 : 14 }}
         animate={{ y: 0 }}
         exit={{ y: reduceMotion ? 0 : 10 }}
@@ -145,8 +148,8 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
         >
           <X size={24} />
         </button>
-        {main && !!item.dbId && !embedded && <ShareDetail item={main}/>}
-        <div className="overflow-y-auto overscroll-contain flex-1 custom-scrollbar">
+        {main && !!item.dbId && !embedded && <ShareDetail key={item.dbId} item={main}/>}
+        <div key={item.dbId ?? item.id} className="overflow-y-auto overscroll-contain flex-1 custom-scrollbar">
           <div
             data-map-cover="" data-no-photo={showImage ? undefined : ""}
             style={{ height: "auto" }}
@@ -215,6 +218,14 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, a
             </div>}
           </div>
         </div>
+        {onNext && <>
+          <span className="sr-only" role="status">{heading}，{item.city_zh}</span>
+          <button type="button" onClick={onNext} className="discovery-next">
+            <span aria-hidden="true" className="discovery-glow"><span /></span>
+            <span aria-hidden="true" className="discovery-rim" />
+            <Shuffle size={18}/>换一支
+          </button>
+        </>}
       </motion.div>
     </motion.div>
   );

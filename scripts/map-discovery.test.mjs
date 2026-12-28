@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildDirectory } from "../src/lib/provinceDirectory.ts";
-import { detailKey, findDetail, searchDirectory, publicBandLinks, uniqueGenre, thumbnail } from "../src/lib/mapDirectory.ts";
+import { drawBand, detailKey, findDetail, searchDirectory, publicBandLinks, uniqueGenre, thumbnail } from "../src/lib/mapDirectory.ts";
 import { relatedEvent, getEventStatus } from "../src/lib/eventArchive.ts";
 
 const row = { id: 42, province_zh: "浙江省", city_zh: "宁波市", city_id: "Ningbo", name: "Echo", name_zh: "回声" };
@@ -56,4 +56,28 @@ test("map shares always use the public HTTPS site and retain the stable record k
   const venue = new URL(mapShareUrl("venues", 54, "宁波 & MOSSES"));
   assert.equal(venue.searchParams.get("name"), "宁波-mosses");
   assert.equal(venue.searchParams.get("map"), "venues.54");
+});
+
+test("random discovery visits every band once per round without reordering the directory", () => {
+  const pool = [1, 2, 3, 4].map(id => ({ province: id === 1 ? "浙江" : "上海", id }));
+  const seen = new Set();
+  let last;
+  for (let round = 0; round < 5; round++) {
+    const ids = new Set();
+    for (let i = 0; i < pool.length; i++) {
+      const next = drawBand(pool, seen, last);
+      assert.notEqual(next.id, last);
+      assert.equal(next.province, next.id === 1 ? "浙江" : "上海");
+      ids.add(next.id);
+      last = next.id;
+    }
+    assert.equal(ids.size, pool.length);
+  }
+  assert.deepEqual(pool.map(b => b.id), [1, 2, 3, 4]);
+});
+
+test("random discovery handles empty and single-band directories", () => {
+  const only = { province: "浙江", id: 7 };
+  assert.equal(drawBand([], new Set()), undefined);
+  assert.equal(drawBand([only], new Set([7]), 7), only);
 });

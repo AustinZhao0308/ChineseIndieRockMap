@@ -1,9 +1,9 @@
 import MapSearch from "../components/MapSearch";
-import { detailKey, findDetail } from "../lib/mapDirectory";
+import { detailKey, findDetail, drawBand } from "../lib/mapDirectory";
 import { getEventStatus } from "../lib/eventArchive";
 import * as navImages from "../lib/navImages";
-import { useState, useEffect, useMemo, useCallback } from "react";
-import { Beer, Heart, Search, X } from "lucide-react";
+import { useRef, useState, useEffect, useMemo, useCallback } from "react";
+import { Beer, Heart, Search, Shuffle, X } from "lucide-react";
 import type { MapRequests } from "../hooks/useMapRequests";
 import { handleDialogKey, useDialogFocus } from "../components/MapDetails";
 import ChinaMap from "../components/ChinaMap";
@@ -32,6 +32,7 @@ type MapSelection = {
   province: string;
   kind?: "bands" | "venues" | "rehearsalRooms" | "spots";
   id?: number | string;
+  discovery?: boolean;
 };
 
 export default function MapPage({ requests }: { requests: MapRequests }) {
@@ -124,13 +125,19 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
   };
   useEffect(() => { setCheerPromptBand(null); }, [location.key]);
 
-  const totalBands = useMemo(() => {
-    return Object.values(provinceData).reduce((provinceTotal, province) => {
-      return provinceTotal + province.cities.reduce((cityTotal, city) => {
-        return cityTotal + (city.bands?.length || 0);
-      }, 0);
-    }, 0);
-  }, [provinceData]);
+  const discovery = !!selection?.discovery;
+  const allBands = useMemo(() => Object.entries(provinceData).flatMap(([province, group]) =>
+    group.cities.flatMap(city => (city.bands ?? []).flatMap(item => item.dbId == null ? [] : [{ province, id: item.dbId }]))
+  ), [provinceData]);
+  const seen = useRef(new Set<number>());
+  const lastBand = useRef<number | undefined>(undefined);
+  function discover() {
+    const hit = drawBand(allBands, seen.current, lastBand.current);
+    if (!hit) return;
+    lastBand.current = hit.id;
+    // A whole discovery session takes just one Back action to dismiss.
+    select({ ...hit, kind: "bands", discovery: true }, discovery);
+  }
 
   const background = isEmbedded ? (isLight ? "#fff" : "#000") : (isLight ? "#f6f3ed" : "#0a0502");
   if (loading || error) {
@@ -169,13 +176,20 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
         </div>
       )}
       {!isEmbedded && !panelOpen && !key && (
-        <div className="contents md:block md:absolute md:z-20 md:top-20 md:left-10 md:w-80">
-          <button aria-label="全站搜索" onClick={() => navigate(location.pathname + location.search, { state: { mapSearch: true } })}
-            className="flex items-center rounded-full border border-white/15 bg-[#191617]/95 text-white/70 hover:border-orange-400 max-md:absolute max-md:inset-x-5 max-md:bottom-[calc(1.25rem+env(safe-area-inset-bottom))] max-md:z-20 max-md:h-13 max-md:gap-3 max-md:px-5 max-md:text-[15px] max-md:shadow-xl md:h-11 md:w-full md:gap-2 md:px-4 md:text-sm">
-            <Search size={17} className="text-[#ff6a2b]"/> 搜索乐队、地点、城市、风格
-          </button>
+        <div className="contents md:block md:absolute md:z-20 md:top-20 md:left-10 md:w-96">
+          <div className="flex gap-2 max-md:absolute max-md:inset-x-5 max-md:bottom-[calc(1.25rem+env(safe-area-inset-bottom))] max-md:z-20 h-13 md:h-11">
+            <button aria-label="全站搜索" onClick={() => navigate(location.pathname + location.search, { state: { mapSearch: true } })}
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-white/15 bg-[#191617]/95 px-4 text-sm text-white/70 hover:border-orange-400">
+              <Search size={17} className="shrink-0 text-[#ff6a2b]"/>
+              <span className="truncate">搜索乐队、地点<span className="hidden min-[420px]:inline">、城市、风格</span></span>
+            </button>
+            {allBands.length > 0 && <button type="button" onClick={discover}
+              className="inline-flex shrink-0 items-center gap-2 rounded-full bg-[#ff733b] px-4 text-sm font-semibold text-black hover:bg-orange-300 active:bg-orange-500">
+              <Shuffle size={17}/>随机发现
+            </button>}
+          </div>
           {!unavailable && !recovering && !pending.includes("乐队") && <p className={`max-md:absolute max-md:left-5 max-md:top-[calc(4.75rem+env(safe-area-inset-top))] max-md:z-20 md:mt-3 md:ml-3 text-xs pointer-events-none ${isLight ? "text-black/60" : "text-white/55"}`}>
-            已收录 <strong className="text-[#ff6a2b]">{totalBands}</strong> 支乐队 · 点击省份探索
+            已收录 <strong className="text-[#ff6a2b]">{allBands.length}</strong> 支乐队 · 点击省份探索
           </p>}
         </div>
       )}
@@ -195,7 +209,7 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
 
       {/* Side Panel */}
       <ProvincePanel
-        province={searching || (key && !location.state?.mapSelection) ? null : selectedProvince}
+        province={discovery || searching || (key && !location.state?.mapSelection) ? null : selectedProvince}
         unavailable={unavailable}
         pendingCategories={pending}
         onClose={close}
@@ -208,7 +222,8 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
         onSpotClick={openDetail.spots}
       />
 
-      <BandModal band={selectedBand} onClose={close} cheers={cheers} />
+      <BandModal band={selectedBand}
+        onNext={discovery && allBands.length > 1 ? discover : undefined} onClose={close} cheers={cheers} />
 
       {cheerPromptBand && (
         <div className="fixed inset-0 z-[80] grid place-items-center bg-black/65 p-5 backdrop-blur-sm">
