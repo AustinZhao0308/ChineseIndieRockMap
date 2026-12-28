@@ -13,6 +13,9 @@ import { promisify } from 'util';
 import sanitizeHtml from 'sanitize-html';
 import { fieldsFor, isSubmissionKind, mapEntrySnapshot, validateSubmission, type Region, type SubmissionKind } from './src/lib/mapSubmissions';
 
+import { collectUploadFiles, measureProjectStorage } from './server/assetFiles';
+import { createPublicDirectory } from './server/publicDirectory';
+import { createEventCatalog, parseJsonArray } from './server/eventCatalog';
 import { catalogMetadata, registerReleaseCatalog, saveBandHub } from './server/releaseCatalog';
 
 dotenv.config();
@@ -54,9 +57,16 @@ if (productionErrors.length) {
 type RateLimitEntry = { count: number; resetAt: number };
 const rateLimit = (maxRequests: number, windowMs: number): express.RequestHandler => {
   const requests = new Map<string, RateLimitEntry>();
+  let nextSweepAt = 0;
 
   return (req, res, next) => {
     const now = Date.now();
+    if (now >= nextSweepAt) {
+      for (const [ip, entry] of requests) {
+        if (entry.resetAt <= now) requests.delete(ip);
+      }
+      nextSweepAt = now + windowMs;
+    }
     const key = req.ip || req.socket.remoteAddress || 'unknown';
     const existing = requests.get(key);
     const entry = !existing || existing.resetAt <= now
@@ -85,6 +95,12 @@ app.use((_, res, next) => {
   next();
 });
 app.use(express.json());
+app.use('/api', (req, res, next) => {
+  // Anonymous responses must never be reused as a different listener's saved/liked state.
+  res.vary('Authorization');
+  if (req.headers.authorization) res.setHeader('Cache-Control', 'private, no-store');
+  next();
+});
 
 // Ensure uploads directory exists
 const uploadsDir = path.resolve(process.env.UPLOADS_DIR || 'uploads');
@@ -116,60 +132,31 @@ const sanitizePathSegment = (value: any, fallback: string) => {
 };
 
 // Configure multer for image uploads (max 1MB)
-const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, uploadsDir);
-  },
-  filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    const ext = path.extname(file.originalname);
-    cb(null, file.fieldname + '-' + uniqueSuffix + ext);
-  }
-});
-
-const upload = multer({ 
-  storage: storage,
-  limits: { fileSize: 1024 * 1024 }, // 1MB limit
-  fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) {
-      cb(null, true);
-    } else {
-      cb(new Error('Not an image! Please upload an image.'));
+function imageUpload(destination: multer.DiskStorageOptions['destination']) {
+  return multer({
+    storage: multer.diskStorage({
+      destination,
+      filename: (_req, file, cb) => {
+        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+        cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
+      }
+    }),
+    limits: { fileSize: 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+      if (file.mimetype.startsWith('image/')) cb(null, true);
+      else cb(new Error('Not an image! Please upload an image.'));
     }
-  }
-});
+  }).single('image');
+}
 
-const eventStorage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    const slug = sanitizePathSegment(req.params.slug, 'untitled-event');
-    const category = sanitizePathSegment(req.params.category, 'misc');
-    const stopId = sanitizePathSegment(req.params.stopId, 'general');
-    const allowedCategories = new Set(['poster', 'qr', 'recap']);
-    const safeCategory = allowedCategories.has(category) ? category : 'misc';
-    const parts = safeCategory === 'recap'
-      ? [uploadsDir, 'events', slug, safeCategory, stopId]
-      : [uploadsDir, 'events', slug, safeCategory];
-    const destination = path.join(...parts);
-    fs.mkdirSync(destination, { recursive: true });
-    cb(null, destination);
-  },
-  filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    const ext = path.extname(file.originalname);
-    cb(null, file.fieldname + '-' + uniqueSuffix + ext);
-  }
-});
-
-const eventUpload = multer({
-  storage: eventStorage,
-  limits: { fileSize: 1024 * 1024 },
-  fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) {
-      cb(null, true);
-    } else {
-      cb(new Error('Not an image! Please upload an image.'));
-    }
-  }
+const upload = imageUpload(uploadsDir);
+const eventUpload = imageUpload((req, _file, cb) => {
+  const slug = sanitizePathSegment(req.params.slug, 'untitled-event');
+  const category = sanitizePathSegment(req.params.category, 'misc');
+  const stopId = sanitizePathSegment(req.params.stopId, 'general');
+  const safeCategory = ['poster', 'qr', 'recap'].includes(category) ? category : 'misc';
+  const destination = path.join(uploadsDir, 'events', slug, safeCategory, safeCategory === 'recap' ? stopId : '');
+  fs.mkdir(destination, { recursive: true }, error => cb(error, destination));
 });
 
 // Initialize SQLite Database
@@ -392,7 +379,9 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
 
-  CREATE INDEX IF NOT EXISTS idx_posts_public_feed ON posts(status, published_at DESC, sort_order DESC);
+  CREATE INDEX IF NOT EXISTS idx_posts_feed_order ON posts(status, sort_order DESC, published_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_users_directory ON users(status, created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_identity_user_provider ON auth_identities(user_id, provider);
   CREATE INDEX IF NOT EXISTS idx_band_cheers_band_id ON band_cheers(band_id);
   CREATE INDEX IF NOT EXISTS idx_user_saved_posts_user_id ON user_saved_posts(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_album_players_public ON album_players(status, sort_order DESC, created_at DESC);
@@ -558,9 +547,11 @@ const readAppUserToken = (req: express.Request): AppUserToken | null => {
   }
 };
 
+const activeAppUser = db.prepare("SELECT 1 FROM users WHERE id = ? AND status = 'active'");
+
 const optionalAppUser = (req: express.Request, _res: express.Response, next: express.NextFunction) => {
   const user = readAppUserToken(req);
-  (req as any).appUser = user && getPublicAppUser(user.userId) ? user : null;
+  (req as any).appUser = user && activeAppUser.get(user.userId) ? user : null;
   next();
 };
 
@@ -569,7 +560,7 @@ const requireAppUser = (req: express.Request, res: express.Response, next: expre
     return res.status(503).json({ error: 'Catbeer user authentication is not configured.' });
   }
   const user = readAppUserToken(req);
-  if (!user || user.onboarding || !getPublicAppUser(user.userId)) {
+  if (!user || user.onboarding || !activeAppUser.get(user.userId)) {
     return res.status(401).json({ error: 'Catbeer user login required.' });
   }
   (req as any).appUser = user;
@@ -581,7 +572,7 @@ const requireOnboardingOrAppUser = (req: express.Request, res: express.Response,
     return res.status(503).json({ error: 'Catbeer user authentication is not configured.' });
   }
   const user = readAppUserToken(req);
-  if (!user || !getPublicAppUser(user.userId)) {
+  if (!user || !activeAppUser.get(user.userId)) {
     return res.status(401).json({ error: 'Catbeer user login required.' });
   }
   (req as any).appUser = user;
@@ -625,7 +616,7 @@ const getPublicAppUser = (userId: number) => {
   };
 };
 
-const issueAppUserToken = (userId: number, onboarding = false) => {
+const appUserSession = (userId: number, onboarding = false) => {
   if (!USER_JWT_SECRET) throw new Error('Catbeer user authentication is not configured.');
   const user = getPublicAppUser(userId);
   if (!user) throw new Error('User account is unavailable.');
@@ -636,21 +627,30 @@ const issueAppUserToken = (userId: number, onboarding = false) => {
     username: user.username || undefined,
     onboarding
   };
-  return jwt.sign(payload, USER_JWT_SECRET, { expiresIn: onboarding ? '15m' : '30d' });
+  const token = jwt.sign(payload, USER_JWT_SECRET, { expiresIn: onboarding ? '15m' : '30d' });
+  return { token, needsCredentials: onboarding, user };
 };
 
 let appleJWKS: any[] | null = null;
 let appleJWKSExpiresAt = 0;
 
+let appleKeyRequest: Promise<void> | undefined;
+
+const refreshAppleKeys = async () => {
+  const response = await fetch('https://appleid.apple.com/auth/keys', { signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error('Unable to retrieve Apple signing keys.');
+  const payload = await response.json() as { keys?: any[] };
+  if (!Array.isArray(payload.keys) || !payload.keys.length) throw new Error('Apple signing keys are unavailable.');
+  appleJWKS = payload.keys;
+  appleJWKSExpiresAt = Date.now() + 60 * 60 * 1000;
+};
+
 const getAppleKey = async (keyId: string) => {
   if (!appleJWKS || Date.now() >= appleJWKSExpiresAt) {
-    const response = await fetch('https://appleid.apple.com/auth/keys');
-    if (!response.ok) throw new Error('Unable to retrieve Apple signing keys.');
-    const payload = await response.json() as { keys?: any[] };
-    appleJWKS = payload.keys || [];
-    appleJWKSExpiresAt = Date.now() + 60 * 60 * 1000;
+    appleKeyRequest ??= refreshAppleKeys().finally(() => { appleKeyRequest = undefined; });
+    await appleKeyRequest;
   }
-  const key = appleJWKS.find((item) => item.kid === keyId);
+  const key = appleJWKS?.find((item) => item.kid === keyId);
   if (!key) throw new Error('Apple signing key is unavailable.');
   return createPublicKey({ key, format: 'jwk' });
 };
@@ -719,20 +719,8 @@ const requireAdmin = (req: express.Request, res: express.Response, next: express
   next();
 };
 
-const normalizeDisplayCity = (cityZh: string) => {
-  return cityZh ? cityZh.replace(/(省|市|维吾尔自治区|壮族自治区|回族自治区|自治区|特别行政区|自治州|地区|盟)$/, '') : '';
-};
-
-const toLabelSummary = (label: any) => {
-  if (!label) return null;
-  return {
-    id: label.id,
-    display_name: label.display_name,
-    username: label.username,
-    logo_url: label.logo_url,
-    status: label.status
-  };
-};
+const sendDirectory = createPublicDirectory(db);
+const { labelSummaries, populateEvents, eventsForPosts } = createEventCatalog(db);
 
 const getLabelAccount = (labelAccountId: any) => {
   if (!labelAccountId) return null;
@@ -781,58 +769,6 @@ const ensureLabelResourceAccess = (req: express.Request, table: 'bands' | 'featu
   }
 };
 
-const toBandCard = (b: any) => {
-  if (!b) return null;
-  const label = getLabelAccount(b.label_account_id);
-  return {
-    id: b.band_id,
-    band_id: b.band_id,
-    name: b.name,
-    name_zh: b.name_zh,
-    genre: b.genre,
-    intro: b.intro,
-    city: b.city_id,
-    city_zh: normalizeDisplayCity(b.city_zh),
-    imageUrl: b.image_url,
-    contactInfo: b.contact_info,
-    neteaseUrl: b.netease_url,
-    xiaohongshuUrl: b.xiaohongshu_url,
-    labelAccountId: b.label_account_id,
-    label: toLabelSummary(label),
-    dbId: b.id
-  };
-};
-
-const toVenueCard = (v: any) => {
-  if (!v) return null;
-  return {
-    id: v.venue_id,
-    venue_id: v.venue_id,
-    name: v.name,
-    name_zh: v.name_zh,
-    address: v.address,
-    capacity: v.capacity,
-    intro: v.intro,
-    city: v.city_id,
-    city_zh: normalizeDisplayCity(v.city_zh),
-    imageUrl: v.image_url,
-    contactInfo: v.contact_info,
-    ticketUrl: v.ticket_url,
-    dbId: v.id
-  };
-};
-
-const parseJsonArray = (value: any) => {
-  if (!value) return [];
-  if (Array.isArray(value)) return value;
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (e) {
-    return [];
-  }
-};
-
 const normalizeUploadUrl = (imageUrl: unknown) => {
   if (typeof imageUrl !== 'string' || !imageUrl.startsWith('/uploads/')) return '';
   try {
@@ -843,26 +779,6 @@ const normalizeUploadUrl = (imageUrl: unknown) => {
   } catch {
     return '';
   }
-};
-
-const collectUploadFiles = (dir: string, rootDir = dir): any[] => {
-  if (!fs.existsSync(dir)) return [];
-
-  return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-    const fullPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) return collectUploadFiles(fullPath, rootDir);
-    if (!entry.isFile()) return [];
-
-    const stat = fs.statSync(fullPath);
-    const relativePath = path.relative(rootDir, fullPath).split(path.sep).join('/');
-    return [{
-      filename: entry.name,
-      path: relativePath,
-      url: `/uploads/${relativePath}`,
-      size: stat.size,
-      modifiedAt: stat.mtime.toISOString()
-    }];
-  });
 };
 
 const addImageReference = (
@@ -978,78 +894,29 @@ const collectImageReferences = () => {
   return refs;
 };
 
-const populateEvent = (event: any) => {
-  if (!event) return null;
-  const label = getLabelAccount(event.label_account_id);
+const bandExists = db.prepare('SELECT 1 FROM bands WHERE band_id = ?');
+const venueExists = db.prepare('SELECT 1 FROM venues WHERE venue_id = ?');
 
-  const parsedLineup = parseJsonArray(event.lineup);
-  const lineup = parsedLineup.map((dayObj: any) => {
-    const bandIds = dayObj.bandIds || [];
-    const bands = bandIds.map((id: string) => {
-      const b = db.prepare('SELECT * FROM bands WHERE band_id = ?').get(id) as any;
-      return toBandCard(b);
-    }).filter(Boolean);
-    return { ...dayObj, bandIds, bands };
-  });
-
-  const stops = parseJsonArray(event.stops).map((stop: any) => {
-    const venueId = stop.venue_id;
-    const v = venueId ? db.prepare('SELECT * FROM venues WHERE venue_id = ?').get(venueId) as any : null;
-    const guestBandIds = Array.isArray(stop.guestBandIds) ? stop.guestBandIds : [];
-    const guestBands = guestBandIds.map((id: string) => {
-      const b = db.prepare('SELECT * FROM bands WHERE band_id = ?').get(id) as any;
-      return toBandCard(b);
-    }).filter(Boolean);
-    return {
-      ...stop,
-      venue_id: venueId || '',
-      guestBandIds,
-      guestBands,
-      venue: toVenueCard(v)
-    };
-  });
-
-  return {
-    ...event,
-    label: toLabelSummary(label),
-    lineup,
-    stops,
-    qr_codes: parseJsonArray(event.qr_codes)
-  };
-};
-
-const validateEventReferences = (lineup: any, stops: any) => {
-  const parsedLineup = Array.isArray(lineup) ? lineup : [];
-  const parsedStops = Array.isArray(stops) ? stops : [];
-
-  for (const day of parsedLineup) {
-    const bandIds = Array.isArray(day.bandIds) ? day.bandIds : [];
-    for (const bandId of bandIds) {
-      const band = db.prepare('SELECT id FROM bands WHERE band_id = ?').get(bandId);
-      if (!band) {
-        throw new Error(`Unknown band_id: ${bandId}`);
-      }
+function validateEventReferences(lineup: any[], stops: any[]) {
+  const seenBands = new Set();
+  function checkBands(ids: unknown, label: string) {
+    if (ids == null) return;
+    if (!Array.isArray(ids)) throw new Error(`Invalid ${label} list`);
+    for (const id of ids) {
+      if (!seenBands.has(id) && !bandExists.get(id)) throw new Error(`Unknown ${label}: ${id}`);
+      seenBands.add(id);
     }
   }
-
-  for (const stop of parsedStops) {
-    if (!stop.venue_id) {
-      throw new Error(`Missing venue_id for stop: ${stop.label || 'Unnamed stop'}`);
-    }
-    const venue = db.prepare('SELECT id FROM venues WHERE venue_id = ?').get(stop.venue_id);
-    if (!venue) {
-      throw new Error(`Unknown venue_id: ${stop.venue_id}`);
-    }
-
-    const guestBandIds = Array.isArray(stop.guestBandIds) ? stop.guestBandIds : [];
-    for (const bandId of guestBandIds) {
-      const band = db.prepare('SELECT id FROM bands WHERE band_id = ?').get(bandId);
-      if (!band) {
-        throw new Error(`Unknown guest band_id: ${bandId}`);
-      }
-    }
+  for (const day of lineup) {
+    if (!day || typeof day !== 'object') throw new Error('Invalid lineup');
+    checkBands(day.bandIds, 'band_id');
   }
-};
+  for (const stop of stops) {
+    if (!stop?.venue_id) throw new Error(`Missing venue_id for stop: ${stop?.label || 'Unnamed stop'}`);
+    if (!venueExists.get(stop.venue_id)) throw new Error(`Unknown venue_id: ${stop.venue_id}`);
+    checkBands(stop.guestBandIds, 'guest band_id');
+  }
+}
 
 const toPublicAccount = (account: any) => {
   return {
@@ -1072,12 +939,18 @@ const normalizeAccountType = (value: any) => {
   return value === 'label' ? 'label' : 'artist';
 };
 
+// Express 4 does not forward rejected async handlers to its error middleware.
+const asyncRoute = (handler: (req: express.Request, res: express.Response) => Promise<unknown>): express.RequestHandler =>
+  (req, res, next) => { handler(req, res).catch(next); };
+
+const hasText = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim());
+
 // API Routes
-app.post('/api/login', adminLoginRateLimit, async (req, res) => {
+app.post('/api/login', adminLoginRateLimit, asyncRoute(async (req, res) => {
   const { username, password } = req.body;
   const normalizedUsername = String(username || '').trim();
 
-  if (!password?.trim()) {
+  if (!hasText(password)) {
     return res.status(400).json({ error: 'Username and password are required.' });
   }
 
@@ -1125,7 +998,7 @@ app.post('/api/login', adminLoginRateLimit, async (req, res) => {
   }
 
   res.status(401).json({ error: 'Invalid username or password.' });
-});
+}));
 
 app.get('/api/me', authenticateToken, (req, res) => {
   res.json({ user: (req as any).user });
@@ -1170,15 +1043,30 @@ const sanitizePostBody = (value: any) => {
   return cleaned.replace(/<img\b[^>]*\bsrc="([^"]+)"[^>]*>/gi, (tag, source) => normalizeUploadUrl(source) ? tag : '');
 };
 
-const toPublicPost = (post: any, includeEvent = true) => {
+// The feed, detail and bookmarks all sanitize the same published HTML.
+// Only reuse an exact body, never the post, visibility or a listener's state.
+// Keep at most 64 recent input/output pairs of 32K characters per string.
+const cleanBodies = new Map<string, string>();
+const sanitizePublishedBody = (body: string) => {
+  const hit = cleanBodies.get(body);
+  if (hit !== undefined) return hit;
+  const clean = sanitizePostBody(body);
+  if (typeof body === 'string' && body.length <= 32768 && clean.length <= 32768) {
+    if (cleanBodies.size >= 64) cleanBodies.delete(cleanBodies.keys().next().value!);
+    cleanBodies.set(body, clean);
+  }
+  return clean;
+};
+
+const toPublicPost = (post: any, published = false) => {
   const tags = normalizePostTags(post.tags_json);
-  const result: any = {
+  return {
     id: post.id,
     slug: post.slug,
     contentType: post.content_type,
     title: post.title,
     summary: post.summary,
-    body: sanitizePostBody(post.body),
+    body: published ? sanitizePublishedBody(post.body) : sanitizePostBody(post.body),
     coverImageURL: post.cover_image_url,
     sourceName: post.source_name,
     externalURL: post.external_url,
@@ -1189,13 +1077,16 @@ const toPublicPost = (post: any, includeEvent = true) => {
     updatedAt: post.updated_at,
     viewerHasSaved: Boolean(post.viewer_has_saved)
   };
+};
 
-  if (includeEvent && post.featured_event_id) {
-    const event = db.prepare('SELECT * FROM featured_events WHERE id = ?').get(post.featured_event_id) as any;
-    result.event = populateEvent(event);
-  }
-
-  return result;
+const publicPosts = (posts: any[]) => {
+  const events = eventsForPosts(posts);
+  return posts.map(post => {
+    const result = toPublicPost(post, true);
+    return post.featured_event_id
+      ? { ...result, event: events.get(post.featured_event_id) ?? null }
+      : result;
+  });
 };
 
 const readPostPayload = (body: any) => {
@@ -1267,19 +1158,14 @@ app.post('/api/auth/apple', appLoginRateLimit, async (req, res) => {
     }
 
     const hasCredentials = Boolean(db.prepare('SELECT 1 FROM password_credentials WHERE user_id = ?').get(userId));
-    const token = issueAppUserToken(userId, !hasCredentials);
-    res.json({
-      token,
-      needsCredentials: !hasCredentials,
-      user: getPublicAppUser(userId)
-    });
+    res.json(appUserSession(userId, !hasCredentials));
   } catch (error: any) {
     console.error('Sign in with Apple failed:', error.message);
     res.status(401).json({ error: error.message || 'Unable to sign in with Apple.' });
   }
 });
 
-app.post('/api/auth/credentials', appLoginRateLimit, requireOnboardingOrAppUser, async (req, res) => {
+app.post('/api/auth/credentials', appLoginRateLimit, requireOnboardingOrAppUser, asyncRoute(async (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
   const username = normalizeUsername(req.body?.username);
   const password = String(req.body?.password || '');
@@ -1309,17 +1195,16 @@ app.post('/api/auth/credentials', appLoginRateLimit, requireOnboardingOrAppUser,
         db.prepare('UPDATE users SET display_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(displayName, appUser.userId);
       }
     })();
-    const token = issueAppUserToken(appUser.userId);
-    res.status(201).json({ token, needsCredentials: false, user: getPublicAppUser(appUser.userId) });
+    res.status(201).json(appUserSession(appUser.userId));
   } catch (error: any) {
     const message = error?.code?.startsWith('SQLITE_CONSTRAINT')
       ? 'This username is already in use.'
       : error.message || 'Unable to save credentials.';
     res.status(400).json({ error: message });
   }
-});
+}));
 
-app.post('/api/auth/password/register', appLoginRateLimit, async (req, res) => {
+app.post('/api/auth/password/register', appLoginRateLimit, asyncRoute(async (req, res) => {
   if (!USER_JWT_SECRET) {
     return res.status(503).json({ error: 'Catbeer user authentication is not configured.' });
   }
@@ -1349,16 +1234,16 @@ app.post('/api/auth/password/register', appLoginRateLimit, async (req, res) => {
       `).run(user.lastInsertRowid, username, username, passwordHash);
       return Number(user.lastInsertRowid);
     })();
-    res.status(201).json({ token: issueAppUserToken(userId), needsCredentials: false, user: getPublicAppUser(userId) });
+    res.status(201).json(appUserSession(userId));
   } catch (error: any) {
     const message = error?.code?.startsWith('SQLITE_CONSTRAINT')
       ? 'This nickname is already in use.'
       : error.message || 'Unable to create account.';
     res.status(400).json({ error: message });
   }
-});
+}));
 
-app.post('/api/auth/password/login', appLoginRateLimit, async (req, res) => {
+app.post('/api/auth/password/login', appLoginRateLimit, asyncRoute(async (req, res) => {
   if (!USER_JWT_SECRET) {
     return res.status(503).json({ error: 'Catbeer user authentication is not configured.' });
   }
@@ -1377,10 +1262,14 @@ app.post('/api/auth/password/login', appLoginRateLimit, async (req, res) => {
   if (!credential || !(await bcrypt.compare(password, credential.password_hash))) {
     return res.status(401).json({ error: 'Invalid username or password.' });
   }
-  res.json({ token: issueAppUserToken(credential.user_id), needsCredentials: false, user: getPublicAppUser(credential.user_id) });
-});
+  // A password change or account deletion may have completed during bcrypt.compare.
+  if (!db.prepare('SELECT 1 FROM password_credentials WHERE user_id = ? AND password_hash = ?').get(credential.user_id, credential.password_hash)) {
+    return res.status(401).json({ error: 'Invalid username or password.' });
+  }
+  res.json(appUserSession(credential.user_id));
+}));
 
-app.post('/api/auth/password/change', authenticatedMutationRateLimit, requireAppUser, async (req, res) => {
+app.post('/api/auth/password/change', authenticatedMutationRateLimit, requireAppUser, asyncRoute(async (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
   const currentPassword = String(req.body?.currentPassword || '');
   const newPassword = String(req.body?.newPassword || '');
@@ -1391,9 +1280,13 @@ app.post('/api/auth/password/change', authenticatedMutationRateLimit, requireApp
     return res.status(401).json({ error: 'Current password is incorrect.' });
   }
   const hash = await bcrypt.hash(newPassword, 12);
-  db.prepare('UPDATE password_credentials SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?').run(hash, appUser.userId);
+  const result = db.prepare(`
+    UPDATE password_credentials SET password_hash = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE user_id = ? AND password_hash = ?
+  `).run(hash, appUser.userId, credential.password_hash);
+  if (!result.changes) return res.status(409).json({ error: 'Credentials changed. Please sign in again.' });
   res.json({ success: true });
-});
+}));
 
 app.get('/api/account/me', requireAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
@@ -1443,23 +1336,25 @@ app.delete('/api/account', requireAppUser, (req, res) => {
   res.json({ success: true });
 });
 
+const visiblePost = `posts.status = 'published'
+  AND (posts.published_at IS NULL OR datetime(posts.published_at) <= CURRENT_TIMESTAMP)`;
+
 app.get('/api/feed', optionalAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken | null;
   const contentType = ['event', 'article', 'note'].includes(String(req.query.type || '')) ? String(req.query.type) : null;
-  const limit = Math.max(1, Math.min(50, Number(req.query.limit) || 20));
+  const limit = Math.max(1, Math.min(50, Math.trunc(Number(req.query.limit) || 20)));
   const posts = db.prepare(`
     SELECT posts.*, EXISTS(
       SELECT 1 FROM user_saved_posts
       WHERE user_saved_posts.user_id = ? AND user_saved_posts.post_id = posts.id
     ) AS viewer_has_saved
     FROM posts
-    WHERE posts.status = 'published'
-      AND (posts.published_at IS NULL OR datetime(posts.published_at) <= CURRENT_TIMESTAMP)
+    WHERE ${visiblePost}
       AND (? IS NULL OR posts.content_type = ?)
     ORDER BY posts.sort_order DESC, posts.published_at DESC, posts.id DESC
     LIMIT ?
   `).all(appUser?.userId || -1, contentType, contentType, limit) as any[];
-  res.json({ posts: posts.map(post => toPublicPost(post)) });
+  res.json({ posts: publicPosts(posts) });
 });
 
 app.get('/api/posts/:slugOrId', optionalAppUser, (req, res) => {
@@ -1470,13 +1365,12 @@ app.get('/api/posts/:slugOrId', optionalAppUser, (req, res) => {
       WHERE user_saved_posts.user_id = ? AND user_saved_posts.post_id = posts.id
     ) AS viewer_has_saved
     FROM posts
-    WHERE posts.status = 'published'
-      AND (posts.published_at IS NULL OR datetime(posts.published_at) <= CURRENT_TIMESTAMP)
+    WHERE ${visiblePost}
       AND (posts.slug = ? OR posts.id = ?)
     LIMIT 1
   `).get(appUser?.userId || -1, req.params.slugOrId, req.params.slugOrId) as any;
   if (!post) return res.status(404).json({ error: 'Post not found.' });
-  res.json({ post: toPublicPost(post) });
+  res.json({ post: publicPosts([post])[0] });
 });
 
 app.get('/api/account/bookmarks', requireAppUser, (req, res) => {
@@ -1485,15 +1379,15 @@ app.get('/api/account/bookmarks', requireAppUser, (req, res) => {
     SELECT posts.*, 1 AS viewer_has_saved
     FROM user_saved_posts
     JOIN posts ON posts.id = user_saved_posts.post_id
-    WHERE user_saved_posts.user_id = ? AND posts.status = 'published'
-    ORDER BY user_saved_posts.created_at DESC
+    WHERE user_saved_posts.user_id = ? AND ${visiblePost}
+    ORDER BY user_saved_posts.created_at DESC, posts.id DESC
   `).all(appUser.userId) as any[];
-  res.json({ posts: posts.map(post => toPublicPost(post)) });
+  res.json({ posts: publicPosts(posts) });
 });
 
 app.post('/api/account/bookmarks/:postId', requireAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
-  const post = db.prepare("SELECT id FROM posts WHERE id = ? AND status = 'published'").get(req.params.postId) as any;
+  const post = db.prepare(`SELECT id FROM posts WHERE id = ? AND ${visiblePost}`).get(req.params.postId) as any;
   if (!post) return res.status(404).json({ error: 'Post not found.' });
   db.prepare('INSERT OR IGNORE INTO user_saved_posts (user_id, post_id) VALUES (?, ?)').run(appUser.userId, post.id);
   res.status(201).json({ saved: true });
@@ -1532,13 +1426,13 @@ app.get('/api/account/cheers', requireAppUser, (req, res) => {
 
 app.get('/api/admin/posts', authenticateToken, requireAdmin, (_req, res) => {
   const posts = db.prepare('SELECT * FROM posts ORDER BY updated_at DESC, id DESC').all() as any[];
-  res.json({ posts: posts.map(post => ({ ...toPublicPost(post, false), status: post.status, sortOrder: post.sort_order, featuredEventId: post.featured_event_id })) });
+  res.json({ posts: posts.map(post => ({ ...toPublicPost(post), status: post.status, sortOrder: post.sort_order, featuredEventId: post.featured_event_id })) });
 });
 
 app.get('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) => {
   const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id) as any;
   if (!post) return res.status(404).json({ error: 'Post not found.' });
-  res.json({ post: { ...toPublicPost(post, false), status: post.status, sortOrder: post.sort_order, featuredEventId: post.featured_event_id } });
+  res.json({ post: { ...toPublicPost(post), status: post.status, sortOrder: post.sort_order, featuredEventId: post.featured_event_id } });
 });
 
 app.post('/api/admin/posts', authenticateToken, requireAdmin, (req, res) => {
@@ -1555,24 +1449,47 @@ app.post('/api/admin/posts', authenticateToken, requireAdmin, (req, res) => {
   }
 });
 
+// Keep the existing column and accept clients without a precondition. Two saves
+// in the same second must still yield different versions for the next editor.
+const postUpdateTime = `CASE WHEN strftime('%Y-%m-%d %H:%M:%f', 'now') > updated_at
+  THEN strftime('%Y-%m-%d %H:%M:%f', 'now')
+  ELSE coalesce(strftime('%Y-%m-%d %H:%M:%f', updated_at, '+0.001 seconds'), CURRENT_TIMESTAMP) END`;
+
+const postConflict = { error: '这篇内容已在别处更新。请先保留当前修改，刷新后再核对。' };
+
+app.patch('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) => {
+  if (req.body?.status !== 'archived') return res.status(400).json({ error: 'Only archiving is supported.' });
+  const version = req.body.expectedUpdatedAt ?? null;
+  const result = db.prepare(`
+    UPDATE posts SET status = 'archived', updated_at = ${postUpdateTime}
+    WHERE id = ? AND (? IS NULL OR updated_at = ?) RETURNING updated_at
+  `).get(req.params.id, version, version) as { updated_at: string } | undefined;
+  if (!result) {
+    if (!db.prepare('SELECT id FROM posts WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Post not found.' });
+    return res.status(409).json(postConflict);
+  }
+  res.json({ success: true, updatedAt: result.updated_at });
+});
+
 app.put('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) => {
   try {
     const post = readPostPayload(req.body);
     const existing = db.prepare('SELECT id, published_at FROM posts WHERE id = ?').get(req.params.id) as any;
     if (!existing) return res.status(404).json({ error: 'Post not found.' });
     const publishedAt = post.status === 'published' ? (post.publishedAt || existing.published_at || new Date().toISOString()) : post.publishedAt;
-    db.prepare(`
-      UPDATE posts SET slug = ?, content_type = ?, status = ?, title = ?, summary = ?, body = ?, cover_image_url = ?, source_name = ?, external_url = ?, featured_event_id = ?, city_zh = ?, tags_json = ?, sort_order = ?, published_at = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(post.slug, post.contentType, post.status, post.title, post.summary, post.body, post.coverImageURL, post.sourceName, post.externalURL, post.featuredEventId, post.city, post.tagsJSON, post.sortOrder, publishedAt, req.params.id);
-    res.json({ success: true });
+    const result = db.prepare(`
+      UPDATE posts SET slug = ?, content_type = ?, status = ?, title = ?, summary = ?, body = ?, cover_image_url = ?, source_name = ?, external_url = ?, featured_event_id = ?, city_zh = ?, tags_json = ?, sort_order = ?, published_at = ?, updated_at = ${postUpdateTime}
+      WHERE id = ? AND (? IS NULL OR updated_at = ?) RETURNING updated_at
+    `).get(post.slug, post.contentType, post.status, post.title, post.summary, post.body, post.coverImageURL, post.sourceName, post.externalURL, post.featuredEventId, post.city, post.tagsJSON, post.sortOrder, publishedAt, req.params.id, req.body.expectedUpdatedAt ?? null, req.body.expectedUpdatedAt ?? null) as { updated_at: string } | undefined;
+    if (!result) return res.status(409).json(postConflict);
+    res.json({ success: true, updatedAt: result.updated_at, publishedAt });
   } catch (error: any) {
     res.status(400).json({ error: error.message || 'Unable to update post.' });
   }
 });
 
 app.delete('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) => {
-  const post = db.prepare('SELECT cover_image_url, body FROM posts WHERE id = ?').get(req.params.id) as any;
+  const post = db.prepare('SELECT cover_image_url, body, updated_at FROM posts WHERE id = ?').get(req.params.id) as any;
   if (!post) return res.status(404).json({ error: 'Post not found.' });
   const imageUrls = new Set<string>();
   const coverImage = normalizeUploadUrl(post.cover_image_url);
@@ -1582,10 +1499,15 @@ app.delete('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) =
     const imageUrl = normalizeUploadUrl(match[1]);
     if (imageUrl) imageUrls.add(imageUrl);
   }
-  db.transaction(() => {
+  const deleted = db.transaction(() => {
+    const current = db.prepare('SELECT updated_at FROM posts WHERE id = ?').get(req.params.id) as { updated_at: string } | undefined;
+    if (!current || current.updated_at !== post.updated_at ||
+        (req.body?.expectedUpdatedAt != null && post.updated_at !== req.body.expectedUpdatedAt)) return false;
     db.prepare('DELETE FROM user_saved_posts WHERE post_id = ?').run(req.params.id);
     db.prepare('DELETE FROM posts WHERE id = ?').run(req.params.id);
-  })();
+    return true;
+  }).immediate();
+  if (!deleted) return res.status(409).json(postConflict);
   const remainingReferences = collectImageReferences();
   imageUrls.forEach(imageUrl => {
     deleteLocalImage(imageUrl, remainingReferences);
@@ -1606,12 +1528,12 @@ app.get('/api/labels/:username/archive', (req, res) => {
       return res.status(404).json({ error: 'Label not found' });
     }
 
-    const events = (db.prepare(`
+    const events = populateEvents(db.prepare(`
       SELECT *
       FROM featured_events
       WHERE label_account_id = ?
       ORDER BY id DESC
-    `).all(label.id) as any[]).map(populateEvent);
+    `).all(label.id) as any[]);
 
     res.json({ label, events });
   } catch (error: any) {
@@ -1619,15 +1541,10 @@ app.get('/api/labels/:username/archive', (req, res) => {
   }
 });
 
+const archiveRows = db.prepare('SELECT * FROM featured_events ORDER BY id DESC');
 app.get('/api/events/archive', (req, res) => {
   try {
-    const events = (db.prepare(`
-      SELECT *
-      FROM featured_events
-      ORDER BY id DESC
-    `).all() as any[]).map(populateEvent);
-
-    res.json({ events });
+    sendDirectory('events', req, res, () => ({ events: populateEvents(archiveRows.all() as any[]) }));
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -1642,7 +1559,7 @@ const listAdminAppUsers = db.prepare(`
     EXISTS(SELECT 1 FROM password_credentials WHERE user_id = users.id) AS hasPassword,
     EXISTS(SELECT 1 FROM auth_identities WHERE user_id = users.id AND provider = 'apple') AS hasApple
   FROM users
-  WHERE users.status = 'active' AND instr(lower(users.display_name), lower(@query)) > 0
+  WHERE users.status = 'active' AND (@query = '' OR instr(lower(users.display_name), lower(@query)) > 0)
   ORDER BY users.created_at DESC, users.id DESC
   LIMIT @limit OFFSET @offset
 `);
@@ -1673,7 +1590,7 @@ app.get('/api/admin/app-users', authenticateToken, requireAdmin, (req, res) => {
   });
 });
 
-app.get('/api/accounts', authenticateToken, requireAdmin, (req, res) => {
+app.get('/api/accounts', authenticateToken, requireAdmin, (_req, res) => {
   const accounts = db
     .prepare(`
       SELECT id, account_type, username, display_name, logo_url, contact_name, contact_info, linked_entity_id, status, notes, created_at, updated_at
@@ -1699,7 +1616,7 @@ app.post('/api/accounts', authenticateToken, requireAdmin, async (req, res) => {
     notes
   } = req.body;
 
-  if (!username?.trim() || !display_name?.trim() || !password?.trim()) {
+  if (!hasText(username) || !hasText(display_name) || !hasText(password)) {
     return res.status(400).json({ error: 'Username, display name, and initial password are required.' });
   }
 
@@ -1740,48 +1657,23 @@ app.put('/api/accounts/:id', authenticateToken, requireAdmin, async (req, res) =
     notes
   } = req.body;
 
-  if (!username?.trim() || !display_name?.trim()) {
+  if (!hasText(username) || !hasText(display_name)) {
     return res.status(400).json({ error: 'Username and display name are required.' });
   }
 
   try {
-    if (password?.trim()) {
-      const passwordHash = await bcrypt.hash(password, 10);
-      db.prepare(`
-        UPDATE accounts SET
-          account_type = ?, username = ?, display_name = ?, password_hash = ?, logo_url = ?, contact_name = ?, contact_info = ?, linked_entity_id = ?, status = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run(
-        normalizeAccountType(account_type),
-        username.trim(),
-        display_name.trim(),
-        passwordHash,
-        logo_url || '',
-        contact_name || '',
-        contact_info || '',
-        linked_entity_id || '',
-        status || 'active',
-        notes || '',
-        req.params.id
-      );
-    } else {
-      db.prepare(`
-        UPDATE accounts SET
-          account_type = ?, username = ?, display_name = ?, logo_url = ?, contact_name = ?, contact_info = ?, linked_entity_id = ?, status = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run(
-        normalizeAccountType(account_type),
-        username.trim(),
-        display_name.trim(),
-        logo_url || '',
-        contact_name || '',
-        contact_info || '',
-        linked_entity_id || '',
-        status || 'active',
-        notes || '',
-        req.params.id
-      );
-    }
+    if (password != null && typeof password !== 'string') return res.status(400).json({ error: 'Invalid password.' });
+    const passwordHash = hasText(password) ? await bcrypt.hash(password, 10) : null;
+    const result = db.prepare(`
+      UPDATE accounts SET
+        account_type = ?, username = ?, display_name = ?, password_hash = COALESCE(?, password_hash),
+        logo_url = ?, contact_name = ?, contact_info = ?, linked_entity_id = ?, status = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(
+      normalizeAccountType(account_type), username.trim(), display_name.trim(), passwordHash, logo_url || '',
+      contact_name || '', contact_info || '', linked_entity_id || '', status || 'active', notes || '', req.params.id
+    );
+    if (!result.changes) return res.status(404).json({ error: 'Account not found.' });
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -1799,7 +1691,7 @@ app.delete('/api/accounts/:id', authenticateToken, requireAdmin, (req, res) => {
 
 app.post('/api/admin/password', authenticateToken, async (req, res) => {
   const { oldPassword, newPassword } = req.body;
-  if (!oldPassword?.trim() || !newPassword?.trim()) {
+  if (!hasText(oldPassword) || !hasText(newPassword)) {
     return res.status(400).json({ error: 'Current and new passwords are required.' });
   }
 
@@ -1815,7 +1707,9 @@ app.post('/api/admin/password', authenticateToken, async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
-    db.prepare(`UPDATE ${table} SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(passwordHash, row.id);
+    const result = db.prepare(`UPDATE ${table} SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND password_hash = ?`)
+      .run(passwordHash, row.id, row.password_hash);
+    if (!result.changes) return res.status(409).json({ error: 'Credentials changed. Please sign in again.' });
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -1835,64 +1729,26 @@ const deleteLocalImage = (imageUrl: string, references?: ReturnType<typeof colle
 };
 
 // Image Upload API
-app.post('/api/upload', authenticateToken, (req, res) => {
-  upload.single('image')(req, res, function (err) {
-    if (err instanceof multer.MulterError) {
-      // A Multer error occurred when uploading.
-      if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(400).json({ error: 'File size exceeds 1MB limit' });
-      }
-      return res.status(400).json({ error: err.message });
-    } else if (err) {
-      // An unknown error occurred when uploading.
-      return res.status(400).json({ error: err.message });
+const handleImageUpload = (middleware: express.RequestHandler): express.RequestHandler => (req, res) => {
+  middleware(req, res, err => {
+    if (err) {
+      const message = err.code === 'LIMIT_FILE_SIZE' ? 'File size exceeds 1MB limit' : err.message;
+      return res.status(400).json({ error: message });
     }
-
-    // Everything went fine.
-    if (!req.file) {
-      return res.status(400).json({ error: 'No file uploaded' });
-    }
-
-    // Return the URL to the uploaded file
-    const fileUrl = `/uploads/${req.file.filename}`;
-    res.json({ url: fileUrl });
-  });
-});
-
-const handleUploadError = (err: any, res: express.Response) => {
-  if (err instanceof multer.MulterError) {
-    if (err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(400).json({ error: 'File size exceeds 1MB limit' });
-    }
-    return res.status(400).json({ error: err.message });
-  }
-  if (err) {
-    return res.status(400).json({ error: err.message });
-  }
-  return null;
-};
-
-const handleEventUpload = (req: express.Request, res: express.Response) => {
-  eventUpload.single('image')(req, res, function (err) {
-    const handled = handleUploadError(err, res);
-    if (handled) return;
-
-    if (!req.file) {
-      return res.status(400).json({ error: 'No file uploaded' });
-    }
-
+    if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
     const fileUrl = `/uploads/${path.relative(uploadsDir, req.file.path).split(path.sep).join('/')}`;
     res.json({ url: fileUrl });
   });
 };
 
-app.post('/api/events/:slug/upload/:category', authenticateToken, handleEventUpload);
-app.post('/api/events/:slug/upload/:category/:stopId', authenticateToken, handleEventUpload);
+app.post('/api/upload', authenticateToken, handleImageUpload(upload));
+app.post('/api/events/:slug/upload/:category/:stopId?', authenticateToken, handleImageUpload(eventUpload));
 
-app.get('/api/admin/assets', authenticateToken, requireAdmin, (req, res) => {
+app.get('/api/admin/assets', authenticateToken, requireAdmin, async (_req, res) => {
   try {
+    const files = await collectUploadFiles(uploadsDir);
     const references = collectImageReferences();
-    const assets = collectUploadFiles(uploadsDir)
+    const assets = files
       .map(asset => {
         const refs = references.get(asset.url) || [];
         return {
@@ -1901,7 +1757,7 @@ app.get('/api/admin/assets', authenticateToken, requireAdmin, (req, res) => {
           references: refs
         };
       })
-      .sort((a, b) => b.size - a.size);
+      .sort((a, b) => b.size - a.size || a.path.localeCompare(b.path));
 
     const totalSize = assets.reduce((sum, asset) => sum + asset.size, 0);
     const unusedAssets = assets.filter(asset => !asset.used);
@@ -2138,29 +1994,32 @@ app.post('/api/admin/map-submissions/:id/review', authenticateToken, requireAdmi
   res.json({ success: true });
 });
 
+const directoryBands = db.prepare(`
+  SELECT bands.*, (SELECT COUNT(*) FROM band_cheers WHERE band_id = bands.id) AS cheer_count,
+    EXISTS(
+      SELECT 1 FROM band_cheers AS current_user_cheers
+      WHERE current_user_cheers.band_id = bands.id AND current_user_cheers.user_id = ?
+    ) AS viewer_has_cheered
+  FROM bands
+  ORDER BY bands.id ASC
+`);
+
 app.get('/api/bands', optionalAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken | null;
-  const bands = (db.prepare(`
-    SELECT bands.*, COUNT(band_cheers.user_id) AS cheer_count,
-      EXISTS(
-        SELECT 1 FROM band_cheers AS current_user_cheers
-        WHERE current_user_cheers.band_id = bands.id AND current_user_cheers.user_id = ?
-      ) AS viewer_has_cheered
-    FROM bands
-    LEFT JOIN band_cheers ON band_cheers.band_id = bands.id
-    GROUP BY bands.id
-    ORDER BY bands.id ASC
-  `).all(appUser?.userId || -1) as any[]).map(({ public_slug: _publicSlug, ...band }) => {
-    const label = getLabelAccount(band.label_account_id);
-    return {
-      ...band,
-      labelAccountId: band.label_account_id,
-      label: toLabelSummary(label),
-      cheerCount: Number(band.cheer_count || 0),
-      viewerHasCheered: Boolean(band.viewer_has_cheered)
-    };
+  sendDirectory('bands', req, res, () => {
+    const rows = directoryBands.all(appUser?.userId || -1) as any[];
+    const labels = labelSummaries(rows);
+    // SQLite creates fresh rows for each request. Enrich them once rather
+    // than cloning every large directory entry twice.
+    for (const band of rows) {
+      band.public_slug = undefined;
+      band.labelAccountId = band.label_account_id;
+      band.label = labels.get(band.label_account_id) ?? null;
+      band.cheerCount = Number(band.cheer_count || 0);
+      band.viewerHasCheered = Boolean(band.viewer_has_cheered);
+    }
+    return rows;
   });
-  res.json(bands);
 });
 
 app.post('/api/bands/:id/cheers', requireAppUser, (req, res) => {
@@ -2196,8 +2055,9 @@ const writeBand = db.transaction((req: express.Request, id: number | null) => {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...values);
     id = Number(result.lastInsertRowid);
   } else {
-    db.prepare(`UPDATE bands SET province_id=?, province_zh=?, city_id=?, city_zh=?, band_id=?, name=?, name_zh=?, genre=?, intro=?, image_url=?, contact_info=?, netease_url=?, xiaohongshu_url=?, label_account_id=? WHERE id=?`)
+    const result = db.prepare(`UPDATE bands SET province_id=?, province_zh=?, city_id=?, city_zh=?, band_id=?, name=?, name_zh=?, genre=?, intro=?, image_url=?, contact_info=?, netease_url=?, xiaohongshu_url=?, label_account_id=? WHERE id=?`)
       .run(...values, id);
+    if (!result.changes) return null;
   }
   if (body.band_hub !== undefined) saveBandHub(db, id, body.band_hub);
   return id;
@@ -2217,7 +2077,7 @@ app.put('/api/bands/:id', authenticateToken, (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: '无效的乐队编号。' });
   try {
-    writeBand.immediate(req, id);
+    if (writeBand.immediate(req, id) == null) return res.status(404).json({ error: 'Band not found' });
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(error.message).includes('public_slug') ? '这个乐队主页地址已被使用。' : error.message });
@@ -2242,9 +2102,9 @@ app.delete('/api/bands/:id', authenticateToken, (req, res) => {
 });
 
 // Venues API
+const venuesDirectory = db.prepare('SELECT * FROM venues');
 app.get('/api/venues', (req, res) => {
-  const venues = db.prepare('SELECT * FROM venues').all();
-  res.json(venues);
+  sendDirectory('venues', req, res, () => venuesDirectory.all());
 });
 
 app.post('/api/venues', authenticateToken, requireAdmin, (req, res) => {
@@ -2263,11 +2123,12 @@ app.post('/api/venues', authenticateToken, requireAdmin, (req, res) => {
 app.put('/api/venues/:id', authenticateToken, requireAdmin, (req, res) => {
   const { province_id, province_zh, city_id, city_zh, venue_id, name, name_zh, address, capacity, intro, image_url, contact_info, ticket_url } = req.body;
   try {
-    db.prepare(`
+    const result = db.prepare(`
       UPDATE venues SET 
         province_id = ?, province_zh = ?, city_id = ?, city_zh = ?, venue_id = ?, name = ?, name_zh = ?, address = ?, capacity = ?, intro = ?, image_url = ?, contact_info = ?, ticket_url = ?
       WHERE id = ?
     `).run(province_id, province_zh, city_id, city_zh, venue_id, name, name_zh, address, capacity, intro, image_url, contact_info, ticket_url, req.params.id);
+    if (!result.changes) return res.status(404).json({ error: 'Venue not found' });
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -2288,70 +2149,79 @@ app.delete('/api/venues/:id', authenticateToken, requireAdmin, (req, res) => {
 });
 
 // Featured Events API
-app.get('/api/featured_events', (req, res) => {
+app.get('/api/featured_events', (_req, res) => {
   const events = db.prepare('SELECT * FROM featured_events ORDER BY id DESC').all();
   res.json(events);
 });
 
-app.get('/api/featured_events/active', (req, res) => {
+app.get('/api/featured_events/active', optionalAppUser, (req, res) => {
   const event = db.prepare('SELECT * FROM featured_events WHERE is_active = 1 LIMIT 1').get() as any;
-  res.json(populateEvent(event));
+  const userId = (req as any).appUser?.userId ?? null;
+  res.json(event ? populateEvents([event], { userId })[0] : null);
 });
 
-app.get('/api/featured_events/:slugOrId', (req, res) => {
+app.get('/api/featured_events/:slugOrId', optionalAppUser, (req, res) => {
   const { slugOrId } = req.params;
   const event = db.prepare('SELECT * FROM featured_events WHERE slug = ? OR id = ? LIMIT 1').get(slugOrId, slugOrId) as any;
-  if (!event) {
-    return res.status(404).json({ error: 'Event not found' });
-  }
-  res.json(populateEvent(event));
+  if (!event) return res.status(404).json({ error: 'Event not found' });
+  const userId = (req as any).appUser?.userId ?? null;
+  res.json(populateEvents([event], { userId })[0]);
 });
 
-app.post('/api/featured_events', authenticateToken, (req, res) => {
-  const { slug, title, date_str, location, address, description, image_url, ticket_url, is_active, lineup, organizer, status, stops, qr_codes, label_account_id } = req.body;
-  try {
-    const normalizedLabelAccountId = normalizeScopedLabelAccountId(req, label_account_id);
-    const label = getLabelAccount(normalizedLabelAccountId);
-    validateEventReferences(lineup, stops);
-    if (is_active && isAdminRequest(req)) {
-      db.prepare('UPDATE featured_events SET is_active = 0').run();
-    }
-    const lineupStr = lineup ? JSON.stringify(lineup) : null;
-    const stopsStr = stops ? JSON.stringify(stops) : null;
-    const qrCodesStr = qr_codes ? JSON.stringify(qr_codes) : null;
+// Save and change the featured slot together. A failed insert/update cannot
+// unfeature another event, and editing as a label preserves the admin's choice.
+const writeEvent = db.transaction((req: express.Request, id?: string) => {
+  if (id != null) ensureLabelResourceAccess(req, 'featured_events', id);
+  const { slug, title, date_str, location, address, description, intro, image_url, ticket_url,
+    is_active, lineup, organizer, status, stops, qr_codes, label_account_id } = req.body;
+  const labelId = normalizeScopedLabelAccountId(req, label_account_id);
+  const label = getLabelAccount(labelId);
+  for (const rows of [lineup, stops, qr_codes]) {
+    if (rows != null && !Array.isArray(rows)) throw new Error('Invalid event details');
+  }
+  validateEventReferences(lineup ?? [], stops ?? []);
+  const active = isAdminRequest(req) && is_active != null
+    ? Number([true, 1, '1', 'true'].includes(is_active)) : null;
+  // The existing event CSV template supplies intro but no street address.
+  const fromCSV = id == null && typeof intro === 'string';
+  const fields = [
+    slug || null, title, date_str, location, fromCSV ? address ?? '' : address,
+    fromCSV ? description ?? intro : description, image_url, ticket_url, active,
+    lineup ? JSON.stringify(lineup) : null, label?.display_name || organizer || '', status || 'on_sale',
+    stops ? JSON.stringify(stops) : null, qr_codes ? JSON.stringify(qr_codes) : null, labelId
+  ];
+  if (id == null) {
     const info = db.prepare(`
-      INSERT INTO featured_events (slug, title, date_str, location, address, description, image_url, ticket_url, is_active, lineup, organizer, status, stops, qr_codes, label_account_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(slug || null, title, date_str, location, address, description, image_url, ticket_url, is_active && isAdminRequest(req) ? 1 : 0, lineupStr, label?.display_name || organizer || '', status || 'on_sale', stopsStr, qrCodesStr, normalizedLabelAccountId);
-    res.json({ id: info.lastInsertRowid });
-  } catch (error: any) {
-    res.status(400).json({ error: error.message });
+      INSERT INTO featured_events (slug, title, date_str, location, address, description, image_url, ticket_url,
+        is_active, lineup, organizer, status, stops, qr_codes, label_account_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?, ?)
+    `).run(...fields);
+    id = String(info.lastInsertRowid);
+  } else {
+    const result = db.prepare(`
+      UPDATE featured_events SET
+        slug = ?, title = ?, date_str = ?, location = ?, address = ?, description = ?, image_url = ?, ticket_url = ?,
+        is_active = COALESCE(?, is_active), lineup = ?, organizer = ?, status = ?, stops = ?, qr_codes = ?, label_account_id = ?
+      WHERE id = ?
+    `).run(...fields, id);
+    if (!result.changes) return null;
   }
+  if (active) db.prepare('UPDATE featured_events SET is_active = 0 WHERE is_active = 1 AND id != ?').run(id);
+  return Number(id);
 });
 
-app.put('/api/featured_events/:id', authenticateToken, (req, res) => {
-  const { slug, title, date_str, location, address, description, image_url, ticket_url, is_active, lineup, organizer, status, stops, qr_codes, label_account_id } = req.body;
+const saveEvent = (req: express.Request, res: express.Response) => {
   try {
-    ensureLabelResourceAccess(req, 'featured_events', req.params.id);
-    const normalizedLabelAccountId = normalizeScopedLabelAccountId(req, label_account_id);
-    const label = getLabelAccount(normalizedLabelAccountId);
-    validateEventReferences(lineup, stops);
-    if (is_active && isAdminRequest(req)) {
-      db.prepare('UPDATE featured_events SET is_active = 0').run();
-    }
-    const lineupStr = lineup ? JSON.stringify(lineup) : null;
-    const stopsStr = stops ? JSON.stringify(stops) : null;
-    const qrCodesStr = qr_codes ? JSON.stringify(qr_codes) : null;
-    db.prepare(`
-      UPDATE featured_events SET 
-        slug = ?, title = ?, date_str = ?, location = ?, address = ?, description = ?, image_url = ?, ticket_url = ?, is_active = ?, lineup = ?, organizer = ?, status = ?, stops = ?, qr_codes = ?, label_account_id = ?
-      WHERE id = ?
-    `).run(slug || null, title, date_str, location, address, description, image_url, ticket_url, is_active && isAdminRequest(req) ? 1 : 0, lineupStr, label?.display_name || organizer || '', status || 'on_sale', stopsStr, qrCodesStr, normalizedLabelAccountId, req.params.id);
-    res.json({ success: true });
+    const id = writeEvent.immediate(req, req.params.id);
+    if (id == null) return res.status(404).json({ error: 'Event not found' });
+    res.json(req.params.id == null ? { id } : { success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
   }
-});
+};
+
+app.post('/api/featured_events', authenticateToken, saveEvent);
+app.put('/api/featured_events/:id', authenticateToken, saveEvent);
 
 app.delete('/api/featured_events/:id', authenticateToken, (req, res) => {
   try {
@@ -2398,63 +2268,89 @@ const getAlbumPlayerEntryFile = (directory: string) => {
 
 const getLocalAlbumPlayerUrl = (slug: string, entryFile: string) => `/player-sites/${encodeURIComponent(normalizeAlbumPlayerSlug(slug))}/${encodeURIComponent(entryFile)}`;
 
-const getLocalAlbumPlayerStorage = (slug: string) => {
-  const directory = getAlbumPlayerProjectDirectory(slug);
-  if (!fs.existsSync(directory)) return { bytes: 0, fileCount: 0, synced: false };
+const syncingPlayerDirectories = new Set<string>();
+class PlayerConflict extends Error {
+  constructor(message = '播放器正在同步或资料已更新，请稍后刷新再试。') { super(message); }
+}
 
-  const collect = (currentDirectory: string): { bytes: number; fileCount: number } => fs.readdirSync(currentDirectory, { withFileTypes: true })
-    .reduce((total, entry) => {
-      const entryPath = path.join(currentDirectory, entry.name);
-      if (entry.isDirectory()) {
-        const nested = collect(entryPath);
-        return { bytes: total.bytes + nested.bytes, fileCount: total.fileCount + nested.fileCount };
-      }
-      if (entry.isFile()) return { bytes: total.bytes + fs.statSync(entryPath).size, fileCount: total.fileCount + 1 };
-      return total;
-    }, { bytes: 0, fileCount: 0 });
+type PlayerOwner = { id: number; slug: string };
+const listPlayerOwners = db.prepare<[], PlayerOwner>('SELECT id, slug FROM album_players');
 
-  return { ...collect(directory), synced: true };
-};
+// The database compares raw slugs, but legacy slugs may point to the same
+// normalized directory. Never adopt an unregistered or ambiguous directory.
+function checkPlayerDirectory(project: string, owner?: PlayerOwner) {
+  const previous = owner && getAlbumPlayerProjectDirectory(owner.slug);
+  const owners = listPlayerOwners.all();
+  if (owner && !owners.some(row => row.id === owner.id && row.slug === owner.slug)) throw new PlayerConflict();
+  for (const row of owners) {
+    if (row.id === owner?.id) continue;
+    const directory = getAlbumPlayerProjectDirectory(row.slug);
+    if (directory === project || directory === previous) {
+      throw new PlayerConflict('播放器目录与其他记录冲突，请核对播放器地址。');
+    }
+  }
+  if (project !== previous && fs.lstatSync(project, { throwIfNoEntry: false })) {
+    throw new PlayerConflict('这个地址下已有文件，请使用其他播放器地址。');
+  }
+  const old = previous && fs.lstatSync(previous, { throwIfNoEntry: false });
+  if (old && !old.isDirectory()) throw new PlayerConflict('播放器路径不是普通目录，请先核对文件。');
+  return Boolean(old);
+}
 
-const replaceLocalAlbumPlayerProject = async (slug: string, githubUrl: string) => {
-  const projectDirectory = getAlbumPlayerProjectDirectory(slug);
-  const temporaryDirectory = path.join(albumPlayerProjectsDir, `.${normalizeAlbumPlayerSlug(slug)}-${Date.now()}-${Math.round(Math.random() * 1e9)}`);
-  const backupDirectory = `${projectDirectory}.backup-${Date.now()}`;
+function removePlayerFiles(directory: string) {
+  // Only remove a detached, unique directory. Never run delayed cleanup on
+  // a live slug that a different player could have claimed in the meantime.
+  void fs.promises.rm(directory, { recursive: true, force: true }).catch(error => {
+    console.warn('Unable to remove previous album player files:', error.code);
+  });
+}
 
+async function replaceLocalAlbumPlayerProject(
+  slug: string,
+  githubUrl: string,
+  save: (siteUrl: string) => Database.RunResult,
+  owner?: PlayerOwner
+) {
+  const project = getAlbumPlayerProjectDirectory(slug);
+  const previous = getAlbumPlayerProjectDirectory(owner?.slug ?? slug);
+  if (syncingPlayerDirectories.has(project) || syncingPlayerDirectories.has(previous)) throw new PlayerConflict();
+  checkPlayerDirectory(project, owner);
+  const temporary = path.join(albumPlayerProjectsDir, `.sync-${randomUUID()}`);
+  const backup = path.join(albumPlayerProjectsDir, `.backup-${randomUUID()}`);
+  syncingPlayerDirectories.add(project);
+  syncingPlayerDirectories.add(previous);
+  let installed = false;
+  let backedUp = false;
   try {
-    await execFileAsync('git', ['clone', '--depth', '1', githubUrl, temporaryDirectory], { timeout: 120000, maxBuffer: 1024 * 1024 });
-    const entryFile = getAlbumPlayerEntryFile(temporaryDirectory);
-
-    if (fs.existsSync(projectDirectory)) fs.renameSync(projectDirectory, backupDirectory);
-    try {
-      fs.renameSync(temporaryDirectory, projectDirectory);
-    } catch (error) {
-      if (fs.existsSync(backupDirectory)) fs.renameSync(backupDirectory, projectDirectory);
-      throw error;
-    }
-    try {
-      if (fs.existsSync(backupDirectory)) fs.rmSync(backupDirectory, { recursive: true, force: true });
-    } catch (cleanupError) {
-      console.warn(`Unable to remove previous album player project at ${backupDirectory}:`, cleanupError);
-    }
-    return { entryFile, siteUrl: getLocalAlbumPlayerUrl(slug, entryFile) };
+    // Network and cloning must always finish before opening a write transaction.
+    await execFileAsync('git', ['clone', '--depth', '1', githubUrl, temporary], { timeout: 120000, maxBuffer: 1024 * 1024 });
+    const siteUrl = getLocalAlbumPlayerUrl(slug, getAlbumPlayerEntryFile(temporary));
+    const result = db.transaction(() => {
+      const hasPrevious = checkPlayerDirectory(project, owner);
+      const info = save(siteUrl);
+      if (info.changes !== 1) throw new PlayerConflict();
+      if (hasPrevious) {
+        fs.renameSync(previous, backup);
+        backedUp = true;
+      }
+      fs.renameSync(temporary, project);
+      installed = true;
+      return info;
+    }).immediate();
+    if (backedUp) removePlayerFiles(backup);
+    return { siteUrl, id: result.lastInsertRowid };
   } catch (error: any) {
-    if (fs.existsSync(temporaryDirectory)) fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+    // Restore the last working copy on failed swap or SQLite commit.
+    if (installed) fs.renameSync(project, temporary);
+    if (backedUp) fs.renameSync(backup, previous);
+    removePlayerFiles(temporary);
+    if (error instanceof PlayerConflict) throw error;
     throw new Error(error?.stderr?.trim() || error?.message || 'Unable to clone the GitHub repository.');
+  } finally {
+    syncingPlayerDirectories.delete(previous);
+    syncingPlayerDirectories.delete(project);
   }
-};
-
-const deleteAlbumPlayerLocalResources = (player: { slug: string; cover_image_url?: string | null }) => {
-  const projectDirectory = getAlbumPlayerProjectDirectory(player.slug);
-  if (fs.existsSync(projectDirectory)) {
-    fs.rmSync(projectDirectory, { recursive: true, force: true });
-  }
-
-  const normalizedCoverUrl = normalizeUploadUrl(player.cover_image_url);
-  if (normalizedCoverUrl && !collectImageReferences().has(normalizedCoverUrl)) {
-    deleteLocalImage(normalizedCoverUrl);
-  }
-};
+}
 
 const parseHttpUrl = (value: any, fieldName: string) => {
   const text = String(value || '').trim();
@@ -2524,7 +2420,7 @@ app.get('/api/album_players/:id/storage', authenticateToken, requireAdmin, async
   try {
     const player = db.prepare('SELECT slug FROM album_players WHERE id = ?').get(req.params.id) as { slug?: string } | undefined;
     if (!player?.slug) return res.status(404).json({ error: 'Album player not found' });
-    const usage = getLocalAlbumPlayerStorage(player.slug);
+    const usage = await measureProjectStorage(getAlbumPlayerProjectDirectory(player.slug));
     res.json({ bytes: usage.bytes, file_count: usage.fileCount, synced: usage.synced });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Unable to calculate local project storage.' });
@@ -2534,70 +2430,82 @@ app.get('/api/album_players/:id/storage', authenticateToken, requireAdmin, async
 app.post('/api/album_players', authenticateToken, requireAdmin, async (req, res) => {
   try {
     const player = normalizeAlbumPlayerPayload(req.body);
-    const existing = db.prepare('SELECT id FROM album_players WHERE slug = ?').get(player.slug);
-    if (existing) throw new Error('An album player already uses this slug.');
-    const syncedProject = await replaceLocalAlbumPlayerProject(player.slug, player.githubUrl);
-    const result = db.prepare(`
+    const { id } = await replaceLocalAlbumPlayerProject(player.slug, player.githubUrl, siteUrl => db.prepare(`
       INSERT INTO album_players (slug, title, artist, description, github_url, site_url, cover_image_url, style_label, status, sort_order, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-    `).run(player.slug, player.title, player.artist, player.description, player.githubUrl, syncedProject.siteUrl, player.coverImageUrl, player.styleLabel, player.status, player.sortOrder);
-    res.json({ id: result.lastInsertRowid });
+    `).run(player.slug, player.title, player.artist, player.description, player.githubUrl, siteUrl, player.coverImageUrl, player.styleLabel, player.status, player.sortOrder));
+    res.json({ id });
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    res.status(error instanceof PlayerConflict ? 409 : 400).json({ error: error.message });
   }
 });
 
 app.put('/api/album_players/:id', authenticateToken, requireAdmin, async (req, res) => {
   try {
     const player = normalizeAlbumPlayerPayload(req.body);
-    const existing = db.prepare('SELECT slug FROM album_players WHERE id = ?').get(req.params.id) as { slug?: string } | undefined;
+    const existing = db.prepare('SELECT id, slug FROM album_players WHERE id = ?').get(req.params.id) as PlayerOwner | undefined;
     if (!existing?.slug) return res.status(404).json({ error: 'Album player not found' });
-    const slugConflict = db.prepare('SELECT id FROM album_players WHERE slug = ? AND id != ?').get(player.slug, req.params.id);
-    if (slugConflict) throw new Error('An album player already uses this slug.');
-    const syncedProject = await replaceLocalAlbumPlayerProject(player.slug, player.githubUrl);
-    db.prepare(`
+    await replaceLocalAlbumPlayerProject(player.slug, player.githubUrl, siteUrl => db.prepare(`
       UPDATE album_players
       SET slug = ?, title = ?, artist = ?, description = ?, github_url = ?, site_url = ?, cover_image_url = ?, style_label = ?, status = ?, sort_order = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(player.slug, player.title, player.artist, player.description, player.githubUrl, syncedProject.siteUrl, player.coverImageUrl, player.styleLabel, player.status, player.sortOrder, req.params.id);
-    if (existing.slug !== player.slug) {
-      const previousProjectDirectory = getAlbumPlayerProjectDirectory(existing.slug);
-      if (fs.existsSync(previousProjectDirectory)) fs.rmSync(previousProjectDirectory, { recursive: true, force: true });
-    }
+      WHERE id = ? AND slug = ?
+    `).run(player.slug, player.title, player.artist, player.description, player.githubUrl, siteUrl, player.coverImageUrl,
+      player.styleLabel, player.status, player.sortOrder, req.params.id, existing.slug), existing);
     res.json({ success: true });
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    res.status(error instanceof PlayerConflict ? 409 : 400).json({ error: error.message });
   }
 });
 
 app.post('/api/album_players/:id/sync', authenticateToken, requireAdmin, async (req, res) => {
   try {
-    const player = db.prepare('SELECT slug, github_url FROM album_players WHERE id = ?').get(req.params.id) as { slug?: string; github_url?: string } | undefined;
+    const player = db.prepare('SELECT id, slug, github_url FROM album_players WHERE id = ?').get(req.params.id) as
+      (PlayerOwner & { github_url: string }) | undefined;
     if (!player?.slug || !player.github_url) return res.status(404).json({ error: 'Album player not found' });
-    const syncedProject = await replaceLocalAlbumPlayerProject(player.slug, player.github_url);
-    db.prepare('UPDATE album_players SET site_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(syncedProject.siteUrl, req.params.id);
-    res.json({ success: true, site_url: syncedProject.siteUrl });
+    const { siteUrl } = await replaceLocalAlbumPlayerProject(player.slug, player.github_url, url =>
+      db.prepare('UPDATE album_players SET site_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND slug = ? AND github_url = ?')
+        .run(url, req.params.id, player.slug, player.github_url), player);
+    res.json({ success: true, site_url: siteUrl });
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    res.status(error instanceof PlayerConflict ? 409 : 400).json({ error: error.message });
   }
 });
 
 app.delete('/api/album_players/:id', authenticateToken, requireAdmin, (req, res) => {
   try {
-    const player = db.prepare('SELECT slug, cover_image_url FROM album_players WHERE id = ?').get(req.params.id) as { slug: string; cover_image_url?: string | null } | undefined;
+    const player = db.prepare('SELECT id, slug, cover_image_url FROM album_players WHERE id = ?').get(req.params.id) as
+      (PlayerOwner & { cover_image_url: string | null }) | undefined;
     if (!player) return res.status(404).json({ error: 'Album player not found' });
-    db.prepare('DELETE FROM album_players WHERE id = ?').run(req.params.id);
-    deleteAlbumPlayerLocalResources(player);
+    const directory = getAlbumPlayerProjectDirectory(player.slug);
+    if (syncingPlayerDirectories.has(directory)) throw new PlayerConflict();
+    const retired = path.join(albumPlayerProjectsDir, `.retired-${randomUUID()}`);
+    let detached = false;
+    try {
+      db.transaction(() => {
+        const hasDirectory = checkPlayerDirectory(directory, player);
+        const result = db.prepare('DELETE FROM album_players WHERE id = ? AND slug = ?').run(req.params.id, player.slug);
+        if (!result.changes) throw new PlayerConflict();
+        if (hasDirectory) {
+          fs.renameSync(directory, retired);
+          detached = true;
+        }
+      }).immediate();
+    } catch (error) {
+      if (detached) fs.renameSync(retired, directory);
+      throw error;
+    }
+    if (detached) removePlayerFiles(retired);
+    if (player.cover_image_url) deleteLocalImage(player.cover_image_url);
     res.json({ success: true });
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    res.status(error instanceof PlayerConflict ? 409 : 400).json({ error: error.message });
   }
 });
 
 // Rehearsal Rooms API
+const roomsDirectory = db.prepare('SELECT * FROM rehearsal_rooms');
 app.get('/api/rehearsal_rooms', (req, res) => {
-  const rooms = db.prepare('SELECT * FROM rehearsal_rooms').all();
-  res.json(rooms);
+  sendDirectory('rooms', req, res, () => roomsDirectory.all());
 });
 
 app.post('/api/rehearsal_rooms', authenticateToken, requireAdmin, (req, res) => {
@@ -2616,11 +2524,12 @@ app.post('/api/rehearsal_rooms', authenticateToken, requireAdmin, (req, res) => 
 app.put('/api/rehearsal_rooms/:id', authenticateToken, requireAdmin, (req, res) => {
   const { province_id, province_zh, city_id, city_zh, room_id, name, name_zh, address, equipment, price_info, intro, image_url, contact_info } = req.body;
   try {
-    db.prepare(`
+    const result = db.prepare(`
       UPDATE rehearsal_rooms SET 
         province_id = ?, province_zh = ?, city_id = ?, city_zh = ?, room_id = ?, name = ?, name_zh = ?, address = ?, equipment = ?, price_info = ?, intro = ?, image_url = ?, contact_info = ?
       WHERE id = ?
     `).run(province_id, province_zh, city_id, city_zh, room_id, name, name_zh, address, equipment, price_info, intro, image_url, contact_info, req.params.id);
+    if (!result.changes) return res.status(404).json({ error: 'Rehearsal room not found' });
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -2641,9 +2550,9 @@ app.delete('/api/rehearsal_rooms/:id', authenticateToken, requireAdmin, (req, re
 });
 
 // Spots API
+const spotsDirectory = db.prepare('SELECT * FROM spots');
 app.get('/api/spots', (req, res) => {
-  const spots = db.prepare('SELECT * FROM spots').all();
-  res.json(spots);
+  sendDirectory('spots', req, res, () => spotsDirectory.all());
 });
 
 app.post('/api/spots', authenticateToken, requireAdmin, (req, res) => {
@@ -2662,11 +2571,12 @@ app.post('/api/spots', authenticateToken, requireAdmin, (req, res) => {
 app.put('/api/spots/:id', authenticateToken, requireAdmin, (req, res) => {
   const { province_id, province_zh, city_id, city_zh, spot_id, name, name_zh, type, address, business_hours, intro, image_url, contact_info, social_url } = req.body;
   try {
-    db.prepare(`
+    const result = db.prepare(`
       UPDATE spots SET 
         province_id = ?, province_zh = ?, city_id = ?, city_zh = ?, spot_id = ?, name = ?, name_zh = ?, type = ?, address = ?, business_hours = ?, intro = ?, image_url = ?, contact_info = ?, social_url = ?
       WHERE id = ?
     `).run(province_id, province_zh, city_id, city_zh, spot_id, name, name_zh, type, address, business_hours, intro, image_url, contact_info, social_url, req.params.id);
+    if (!result.changes) return res.status(404).json({ error: 'Spot not found' });
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -2688,6 +2598,17 @@ app.delete('/api/spots/:id', authenticateToken, requireAdmin, (req, res) => {
 
 const getCatalogMetadata = registerReleaseCatalog(app, db, authenticateToken, requireAdmin);
 
+const apiErrorHandler: express.ErrorRequestHandler = (error, _req, res, next) => {
+  if (res.headersSent) return next(error);
+  const status = error.status;
+  if (typeof status === 'number' && status >= 400 && status < 500) {
+    return res.status(status).json({ error: 'Invalid request.' });
+  }
+  console.error('API request failed:', error.code || error.name);
+  res.status(500).json({ error: 'Unable to complete this request. Please try again later.' });
+};
+app.use('/api', apiErrorHandler);
+
 async function startServer() {
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
@@ -2696,10 +2617,10 @@ async function startServer() {
       appType: "spa",
     });
     app.use(async (req, res, next) => {
-      const meta = req.method === "GET" && getCatalogMetadata(req.path);
-      if (!meta) return next();
       try {
-        const template = fs.readFileSync(path.resolve('index.html'), 'utf8');
+        const meta = req.method === "GET" && getCatalogMetadata(req.path);
+        if (!meta) return next();
+        const template = await fs.promises.readFile(path.resolve('index.html'), 'utf8');
         const html = await vite.transformIndexHtml(req.originalUrl, template);
         res.type('html').send(catalogMetadata(html, meta, `http://localhost:${PORT}`));
       } catch (error) { next(error); }
@@ -2707,18 +2628,29 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (req, res) => {
+    const assetsDir = path.join(distPath, 'assets');
+    app.use(express.static(distPath, {
+      setHeaders(res, file) {
+        // Only fingerprinted Vite output is immutable. Keep revalidation for
+        // HTML, editable uploads, player projects and unversioned brand files.
+        if (path.dirname(file) === assetsDir && /-[A-Za-z0-9_-]{8}\.(?:js|css|png|jpe?g|webp|svg|woff2?)$/i.test(file)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    }));
+    app.get('*', asyncRoute(async (req, res) => {
       const index = path.join(distPath, 'index.html');
       const meta = getCatalogMetadata(req.path);
       if (!meta) return res.sendFile(index);
-      res.type('html').send(catalogMetadata(fs.readFileSync(index, 'utf8'), meta,
-        process.env.PUBLIC_SITE_ORIGIN || 'https://indierockmap.top'));
-    });
+      const template = await fs.promises.readFile(index, 'utf8');
+      res.type('html').send(catalogMetadata(template, meta, process.env.PUBLIC_SITE_ORIGIN || 'https://indierockmap.top'));
+    }));
   }
 
-  app.listen(PORT, process.env.HOST || "0.0.0.0", () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+  const server = app.listen(PORT, process.env.HOST || "0.0.0.0", () => {
+    const address = server.address();
+    const port = address && typeof address === 'object' ? address.port : PORT;
+    console.log(`Server running on http://localhost:${port}`);
   });
 }
 

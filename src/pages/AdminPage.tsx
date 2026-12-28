@@ -1,16 +1,39 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { compressImageForUpload, formatBytes, uploadLimitBytes } from "../lib/imageCompression";
+import { useSession, SessionStatus } from '../hooks/useSession';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, ClipboardCheck, Newspaper, ContactRound } from 'lucide-react';
-import BulkImportModal from '../components/BulkImportModal';
+import { loadPage } from '../components/loadPage';
+import ProgressiveRows from '../components/ProgressiveRows';
 import ImageAssetPicker from '../components/ImageAssetPicker';
-import AlbumPlayersAdminPanel from '../components/AlbumPlayersAdminPanel';
 import MusicLinksEditor from '../components/MusicLinksEditor';
 import { catalogRequest, type BandHub, type CatalogLink } from '../lib/releases';
+import { stopTime } from '../lib/eventArchive';
 import { contactMethods, parseMapContact } from '../lib/mapSubmissions';
-import ContentAdminPanel from './ContentAdminPage';
-import MusicCatalogAdmin from './MusicCatalogAdmin';
-import { MapSubmissionReviewPanel } from './MapSubmissionPage';
-import AdminAppUsers from './AdminAppUsers';
+
+// A failed panel download must leave navigation and the parent form available.
+class AdminPanelBoundary extends React.Component<{ children: React.ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed ? (
+      <div role="alert" className="p-4 text-sm text-orange-200">
+        无法加载此面板 <button type="button" className="underline" onClick={() => this.setState({ failed: false })}>重试</button>
+      </div>
+    ) : this.props.children;
+  }
+}
+
+function adminPanel<P extends object>(load: () => Promise<{ default: React.ComponentType<P> }>) {
+  const Panel = loadPage(load);
+  return (props: P) => <AdminPanelBoundary><Panel {...props} /></AdminPanelBoundary>;
+}
+
+const AlbumPlayersAdminPanel = adminPanel(() => import('../components/AlbumPlayersAdminPanel'));
+const ContentAdminPanel = adminPanel(() => import('./ContentAdminPage'));
+const MusicCatalogAdmin = adminPanel(() => import('./MusicCatalogAdmin'));
+const MapSubmissionReviewPanel = adminPanel(() => import('./MapSubmissionPage').then(module => ({ default: module.MapSubmissionReviewPanel })));
+const AdminAppUsers = adminPanel(() => import('./AdminAppUsers'));
 
 type EventTicketForm = {
   label: string;
@@ -85,6 +108,14 @@ const createEmptyStop = (index: number, mode: EventMode = 'tour'): EventStopForm
   recap_video: { title: '', url: '' }
 });
 
+// Match the server's accepted JSON flags. Strings such as "0" and "false" must not replace the featured show.
+const isFeaturedEvent = (value: unknown) =>
+  value === true || value === 1 || value === '1' || value === 'true';
+
+// Legacy show records may use numeric IDs. Directory IDs are strings, including values like "007".
+const eventBandIds = (ids: unknown): string[] =>
+  Array.isArray(ids) ? ids.filter(id => typeof id === 'number' || typeof id === 'string').map(String) : [];
+
 const normalizeStopsForForm = (stops: any): EventStopForm[] => {
   const source = typeof stops === 'string' ? (() => {
     try { return JSON.parse(stops); } catch (e) { return []; }
@@ -96,8 +127,8 @@ const normalizeStopsForForm = (stops: any): EventStopForm[] => {
     id: stop.id || '',
     label: stop.label || `第 ${index + 1} 站`,
     start_at: stop.start_at || '',
-    venue_id: stop.venue_id || '',
-    guestBandIds: Array.isArray(stop.guestBandIds) ? stop.guestBandIds : [],
+    venue_id: String(stop.venue_id ?? ''),
+    guestBandIds: eventBandIds(stop.guestBandIds ?? stop.guest_band_ids),
     price_text: stop.price_text || stop.priceText || '',
     tickets: Array.isArray(stop.tickets)
       ? stop.tickets.map((ticket: any) => ({
@@ -129,9 +160,9 @@ const slugifySegment = (value: string, fallback: string) => {
 };
 
 const toDateTimeLocalValue = (value: string) => {
-  if (!value) return '';
-  const match = value.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
-  return match ? match[1] : value;
+  const time = stopTime(value);
+  // The date input must display the same +08:00 wall time that the editor saves.
+  return Number.isFinite(time) ? new Date(time + 8 * 3600000).toISOString().slice(0, 16) : '';
 };
 
 const fromDateTimeLocalValue = (value: string) => {
@@ -142,7 +173,7 @@ const fromDateTimeLocalValue = (value: string) => {
 };
 
 const formatStopDateTime = (value: string) => {
-  const match = value.match(/^\d{4}-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  const match = toDateTimeLocalValue(value).match(/^\d{4}-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
   if (!match) return value;
   return `${match[1]}.${match[2]} ${match[3]}:${match[4]}`;
 };
@@ -250,14 +281,6 @@ const cleanQrCodesForSave = (qrCodes: EventQrCodeForm[]) => {
 
 const adminTabs = ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots', 'releases', 'players', 'posts', 'review', 'accounts', 'app-users', 'assets', 'settings'] as const;
 type AdminTab = typeof adminTabs[number];
-type CurrentUser = {
-  role: 'admin' | 'label' | 'artist';
-  username: string;
-  displayName: string;
-  accountId?: number;
-  accountType?: string;
-  logoUrl?: string;
-};
 const labelEditorTabs: AdminTab[] = ['bands', 'events'];
 
 const adminNavGroups = [
@@ -292,13 +315,62 @@ const accountStateStyle: Record<string, string> = {
 
 const inputClass = "bg-black/50 border border-white/10 rounded-lg px-3 py-2.5 text-sm w-full text-white placeholder:text-gray-600 focus:outline-none focus:border-[#ff4e00]";
 const compactInputClass = "bg-black/50 border border-white/10 rounded-lg px-3 py-2 text-xs w-full text-white placeholder:text-gray-600 focus:outline-none focus:border-[#ff4e00]";
+const emptyBandIds: string[] = [];
+
+function EventBandPicker({ bands, selected, searchLabel, addLabel, query, setQuery, onAdd }: {
+  bands: { band_id: string; name: string; name_zh?: string }[];
+  selected: string[];
+  searchLabel: string;
+  addLabel: string;
+  query: string;
+  setQuery: (value: string) => void;
+  onAdd: (id: string) => void;
+}) {
+  const term = query.trim().toLowerCase();
+  // A tour has a selector for each stop. Reuse the native options across
+  // unrelated form edits, while keeping the entire catalogue searchable.
+  const { options, suggestions } = useMemo(() => {
+    const hidden = new Set(selected);
+    const matches = bands.filter(band => !hidden.has(band.band_id) &&
+      (!term || [band.band_id, band.name, band.name_zh].some(value => value?.toLowerCase().includes(term))));
+    return {
+      suggestions: term ? matches.slice(0, 8) : [],
+      options: matches.map(band => (
+        <option key={band.band_id} value={band.band_id}>{band.name_zh || band.name} ({band.band_id})</option>
+      )),
+    };
+  }, [bands, selected, term]);
+
+  const add = (id: string) => {
+    if (!id || selected.includes(id)) return;
+    onAdd(id);
+    setQuery('');
+  };
+
+  return <>
+    <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(180px,0.5fr)] gap-2">
+      <input value={query} onChange={e => setQuery(e.target.value)} placeholder={searchLabel} className={compactInputClass} />
+      <select value="" onChange={e => add(e.target.value)} className={compactInputClass}>
+        <option value="">{addLabel}</option>
+        {options}
+      </select>
+    </div>
+    {suggestions.length > 0 && (
+      <div className="flex flex-wrap gap-2">
+        {suggestions.map(band => (
+          <button key={band.band_id} type="button" onClick={() => add(band.band_id)}
+            className="text-xs rounded-full border border-white/10 bg-white/5 px-3 py-1 text-gray-300 hover:bg-white/10 hover:text-white transition-colors">
+            {band.name_zh || band.name}
+          </button>
+        ))}
+      </div>
+    )}
+  </>;
+}
+
 const labelClass = "block text-xs font-medium uppercase tracking-wide text-gray-400";
 const emptyAssetSummary: ImageAssetSummary = { totalCount: 0, totalSize: 0, usedCount: 0, unusedCount: 0, unusedSize: 0 };
 const sourceImageMaxBytes = 8 * 1024 * 1024;
-const uploadImageMaxBytes = 300 * 1024;
-const compressSkipBytes = uploadImageMaxBytes;
-const compressTargetBytes = 260 * 1024;
-const compressMaxDimension = 1800;
 const unsupportedImageTypes = new Set(['image/svg+xml', 'image/gif']);
 
 const adminCopy: Record<AdminLanguage, Record<string, string>> = {
@@ -620,74 +692,6 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
   }
 };
 
-const blobFromCanvas = (canvas: HTMLCanvasElement, type: string, quality: number) => {
-  return new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
-};
-
-const getCompressedFileName = (fileName: string) => {
-  const baseName = fileName.replace(/\.[^.]+$/, '') || 'image';
-  return `${baseName}.webp`;
-};
-
-const compressImageFile = async (file: File) => {
-  if (!file.type.startsWith('image/') || file.size <= compressSkipBytes) {
-    return file;
-  }
-
-  const bitmap = await createImageBitmap(file).catch(() => null);
-  if (!bitmap) return file;
-
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    bitmap.close();
-    return file;
-  }
-
-  const initialScale = Math.min(1, compressMaxDimension / Math.max(bitmap.width, bitmap.height));
-  let width = Math.max(1, Math.round(bitmap.width * initialScale));
-  let height = Math.max(1, Math.round(bitmap.height * initialScale));
-  let bestBlob: Blob | null = null;
-  const qualities = [0.86, 0.78, 0.7, 0.62, 0.54, 0.46];
-
-  for (let resizeAttempt = 0; resizeAttempt < 4; resizeAttempt += 1) {
-    canvas.width = width;
-    canvas.height = height;
-    ctx.clearRect(0, 0, width, height);
-    ctx.drawImage(bitmap, 0, 0, width, height);
-
-    for (const quality of qualities) {
-      const blob = await blobFromCanvas(canvas, 'image/webp', quality);
-      if (!blob) continue;
-      if (!bestBlob || blob.size < bestBlob.size) bestBlob = blob;
-      if (blob.size <= compressSkipBytes && blob.size >= 180 * 1024) {
-        bitmap.close();
-        return new File([blob], getCompressedFileName(file.name), { type: 'image/webp', lastModified: Date.now() });
-      }
-      if (blob.size <= compressTargetBytes) {
-        bitmap.close();
-        return new File([blob], getCompressedFileName(file.name), { type: 'image/webp', lastModified: Date.now() });
-      }
-    }
-
-    const shrinkRatio = bestBlob?.size ? Math.sqrt(compressTargetBytes / bestBlob.size) : 0.82;
-    const nextScale = Math.max(0.72, Math.min(0.86, shrinkRatio * 0.96));
-    width = Math.max(1, Math.round(width * nextScale));
-    height = Math.max(1, Math.round(height * nextScale));
-  }
-
-  bitmap.close();
-  if (!bestBlob || bestBlob.size >= file.size) return file;
-  return new File([bestBlob], getCompressedFileName(file.name), { type: 'image/webp', lastModified: Date.now() });
-};
-
-const formatBytes = (bytes: number) => {
-  if (!bytes) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / Math.pow(1024, index)).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
-};
-
 function Field({ label, children, className = '' }: { label: string; children: React.ReactNode; className?: string }) {
   return (
     <label className={`block space-y-1.5 ${className}`}>
@@ -713,15 +717,17 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const editableTabs = labelWorkspace ? labelEditorTabs : adminTabs;
   const routeTab = editableTabs.find(tab => tab === requestedTab) ?? 'bands';
   const autoEditKeyRef = useRef('');
-  const [token, setToken] = useState(localStorage.getItem('adminToken'));
-  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  const { adminToken: token, user: currentUser } = useSession();
+  const pendingList = useRef<AbortController | null>(null);
+  const visibleTab = useRef<AdminTab | null>(null);
   const [bands, setBands] = useState<any[]>([]);
+  const savedEventActs = useRef(new Set<string>());
   const [venues, setVenues] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
   const [rehearsalRooms, setRehearsalRooms] = useState<any[]>([]);
   const [spots, setSpots] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(routeTab === 'events' && !!requestedEdit);
   const [activeTab, setActiveTab] = useState<AdminTab>(routeTab);
   const [isAdminNavOpen, setIsAdminNavOpen] = useState(false);
   const recordFormRef = useRef<HTMLElement>(null);
@@ -729,6 +735,21 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const [accountEditorOpen, setAccountEditorOpen] = useState(false);
   const [savingForm, setSavingForm] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const formEpoch = useRef(0);
+  const uploadController = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    formEpoch.current++;
+    uploadController.current?.abort();
+  }, []);
+  const beginRecord = () => {
+    formEpoch.current++;
+    uploadController.current?.abort();
+    uploadController.current = null;
+    setImageAssetPicker(null);
+    setBulkImportModal(null);
+    setUploadingImage(false);
+    setSavingForm(false);
+  };
 
   const [locations, setLocations] = useState<any[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -736,15 +757,18 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const [imageInputType, setImageInputType] = useState<'upload' | 'url'>('upload');
   const [contactType, setContactType] = useState<keyof typeof contactMethods | ''>('');
   const [contactValue, setContactValue] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
   const [passwordForm, setPasswordForm] = useState({ oldPassword: '', newPassword: '', confirmPassword: '' });
   const [searchQuery, setSearchQuery] = useState('');
-  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
+  const [BulkImportModal, setBulkImportModal] = useState<typeof import('../components/BulkImportModal').default | null>(null);
+  const [loadingImport, setLoadingImport] = useState(false);
   const [eventJsonInput, setEventJsonInput] = useState('');
   const [imageAssets, setImageAssets] = useState<ImageAsset[]>([]);
   const [imageAssetSummary, setImageAssetSummary] = useState<ImageAssetSummary>(emptyAssetSummary);
   const [assetFilter, setAssetFilter] = useState<'all' | 'unused'>('all');
   const [imageAssetPicker, setImageAssetPicker] = useState<null | { onSelect: (url: string) => void }>(null);
   const [confirmDeleteAssetUrl, setConfirmDeleteAssetUrl] = useState<string | null>(null);
+  const [lineupDay, setLineupDay] = useState(0);
   const [lineupBandQuery, setLineupBandQuery] = useState('');
   const [guestBandQueries, setGuestBandQueries] = useState<Record<number, string>>({});
   const [adminLanguage, setAdminLanguage] = useState<AdminLanguage>(() => (localStorage.getItem('adminLanguage') === 'en' ? 'en' : 'zh'));
@@ -756,8 +780,24 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
 
   const showMessage = (text: string, type: 'error' | 'success' = 'error') => {
     setMessage({ text, type });
-    setTimeout(() => setMessage(null), 3000);
   };
+  const openImport = async () => {
+    const epoch = formEpoch.current;
+    setLoadingImport(true);
+    try {
+      const { default: Modal } = await import('../components/BulkImportModal');
+      if (formEpoch.current === epoch && visibleTab.current === activeTab) setBulkImportModal(() => Modal);
+    } catch {
+      if (formEpoch.current === epoch) showMessage(adminLanguage === 'zh' ? '导入工具加载失败，请重试' : 'Unable to load import tool. Please retry.');
+    } finally {
+      setLoadingImport(false);
+    }
+  };
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
 
   // Form state
   const [isEditing, setIsEditing] = useState(false);
@@ -843,56 +883,30 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const selectedProvince = provinces.find(p => p.en === formData.province_id);
   const cities = selectedProvince ? selectedProvince.cities : [];
 
+  const needsRegions = canAccess && ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots'].includes(activeTab);
   useEffect(() => {
-    fetch('/provincecity.json')
+    if (!needsRegions || locations.length) return;
+    const controller = new AbortController();
+    fetch('/provincecity.json', { signal: controller.signal })
       .then(res => res.json())
       .then(data => {
-        if (data && data['地区']) {
-          setLocations(data['地区']);
-        }
+        if (!controller.signal.aborted && Array.isArray(data?.['地区'])) setLocations(data['地区']);
       })
-      .catch(err => console.error('Failed to load locations', err));
-  }, []);
+      .catch(() => { if (!controller.signal.aborted) showMessage('地区列表加载失败，请刷新后再编辑'); });
+    return () => controller.abort();
+  }, [needsRegions, locations.length]);
 
   useEffect(() => {
     localStorage.setItem('adminLanguage', adminLanguage);
   }, [adminLanguage]);
 
   useEffect(() => {
-    const syncToken = () => {
-      const nextToken = localStorage.getItem('adminToken');
-      setToken(nextToken);
-      if (!nextToken) setCurrentUser(null);
-    };
-    window.addEventListener('storage', syncToken);
-    window.addEventListener('authchange', syncToken);
+    visibleTab.current = activeTab;
+    if (token && canAccess) void fetchData();
     return () => {
-      window.removeEventListener('storage', syncToken);
-      window.removeEventListener('authchange', syncToken);
+      visibleTab.current = null;
+      pendingList.current?.abort();
     };
-  }, []);
-
-  useEffect(() => {
-    if (!token) {
-      setCurrentUser(null);
-      return;
-    }
-
-    fetch('/api/me', {
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-      .then(res => {
-        if (!res.ok) throw new Error('Invalid session');
-        return res.json();
-      })
-      .then(data => {
-        setCurrentUser(data.user);
-      })
-      .catch(() => handleLogout());
-  }, [token]);
-
-  useEffect(() => {
-    if (token && canAccess) fetchData();
   }, [token, canAccess, activeTab]);
 
   useEffect(() => {
@@ -903,118 +917,86 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     });
   }, [isLabelEditor, currentUser?.accountId, isEditing]);
 
-  const fetchAdminAccounts = async () => {
-    const res = await fetch('/api/accounts', {
-      headers: { 'Authorization': `Bearer ${token}` }
-    });
-    if (res.status === 401 || res.status === 403) {
-      handleLogout();
-      showMessage('登录已过期，请重新登录', 'error');
-      return [];
-    }
-    if (!res.ok) {
-      const data = await res.json();
-      showMessage(data.error || 'Failed to load accounts');
-      return [];
-    }
-    return res.json();
-  };
-
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      if (activeTab === 'assets') {
-        if (!isAdmin) return;
-        const res = await fetch('/api/admin/assets', {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-
-        if (res.status === 401 || res.status === 403) {
-          handleLogout();
-          showMessage('登录已过期，请重新登录', 'error');
-          return;
-        }
-
-        const data = await res.json();
-        if (!res.ok) {
-          showMessage(data.error || 'Failed to load image assets');
-          return;
-        }
-
-        setImageAssets(data.assets || []);
-        setImageAssetSummary(data.summary || emptyAssetSummary);
-        return;
-      }
-
-      if (activeTab === 'players' || activeTab === 'releases' || activeTab === 'review' || activeTab === 'posts' || activeTab === 'app-users') return;
-
-      if (activeTab === 'events') {
-        const [eventsData, bandsData, venuesData, accountsData] = await Promise.all([
-          fetch('/api/featured_events').then(res => res.json()),
-          fetch('/api/bands').then(res => res.json()),
-          fetch('/api/venues').then(res => res.json()),
-          isAdmin ? fetchAdminAccounts() : Promise.resolve(currentUser?.accountId ? [{
-            id: currentUser.accountId,
-            account_type: 'label',
-            username: currentUser.username,
-            display_name: currentUser.displayName
-          }] : [])
-        ]);
-        setEvents(isLabelEditor ? eventsData.filter((event: any) => Number(event.label_account_id) === Number(currentUser?.accountId)) : eventsData);
-        setBands(isLabelEditor ? bandsData.filter((band: any) => Number(band.label_account_id) === Number(currentUser?.accountId)) : bandsData);
-        setVenues(venuesData);
-        setAccounts(accountsData);
-        return;
-      }
-
-      if (activeTab === 'bands') {
-        const [bandsData, accountsData] = await Promise.all([
-          fetch('/api/bands').then(res => res.json()),
-          isAdmin ? fetchAdminAccounts() : Promise.resolve(currentUser?.accountId ? [{
-            id: currentUser.accountId,
-            account_type: 'label',
-            username: currentUser.username,
-            display_name: currentUser.displayName
-          }] : [])
-        ]);
-        setBands(isLabelEditor ? bandsData.filter((band: any) => Number(band.label_account_id) === Number(currentUser?.accountId)) : bandsData);
-        setAccounts(accountsData);
-        return;
-      }
-
-      const endpoint = activeTab === 'venues' ? '/api/venues' : activeTab === 'rehearsal_rooms' ? '/api/rehearsal_rooms' : activeTab === 'accounts' ? '/api/accounts' : '/api/spots';
-      const res = await fetch(endpoint, activeTab === 'accounts' ? {
-        headers: { 'Authorization': `Bearer ${token}` }
-      } : undefined);
-      if (res.status === 401 || res.status === 403) {
-        handleLogout();
-        showMessage('登录已过期，请重新登录', 'error');
-        return;
-      }
-      const data = await res.json();
-      if (activeTab === 'venues') setVenues(data);
-      else if (activeTab === 'rehearsal_rooms') setRehearsalRooms(data);
-      else if (activeTab === 'accounts') setAccounts(data);
-      else if (activeTab === 'spots') setSpots(data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleLogout = () => {
-    setToken(null);
+    if (localStorage.getItem('adminToken') !== token) return;
     localStorage.removeItem('adminToken');
     window.dispatchEvent(new Event('authchange'));
   };
 
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
-      showMessage('New passwords do not match', 'error');
+  const fetchData = async () => {
+    if (visibleTab.current !== activeTab) return;
+    pendingList.current?.abort();
+    if (['players', 'releases', 'review', 'posts', 'app-users', 'settings'].includes(activeTab)) {
+      setLoading(false);
       return;
     }
+    const controller = new AbortController();
+    pendingList.current = controller;
+    const { signal } = controller;
+
+    const read = async (path: string, authenticated = false) => {
+      const res = await fetch('/api/' + path, {
+        signal, headers: authenticated ? { Authorization: `Bearer ${token}` } : undefined
+      });
+      if (!signal.aborted && authenticated && res.status === 401) handleLogout();
+      if (!res.ok) throw new Error('读取失败，请重试');
+      const data = await res.json();
+      if (path !== 'admin/assets' && !Array.isArray(data)) throw new Error('数据格式错误');
+      return data;
+    };
+
+    setLoading(true);
+    try {
+      if (activeTab === 'assets') {
+        if (!isAdmin) return;
+        const data = await read('admin/assets', true);
+        if (signal.aborted) return;
+        setImageAssets(data.assets || []);
+        setImageAssetSummary(data.summary || emptyAssetSummary);
+      } else if (activeTab === 'events' || activeTab === 'bands') {
+        const labelAccount = currentUser?.accountId ? [{
+          id: currentUser.accountId, account_type: 'label', username: currentUser.username, display_name: currentUser.displayName
+        }] : [];
+        const [bandsData, accountsData, eventsData, venuesData] = await Promise.all([
+          read('bands'), isAdmin ? read('accounts', true) : labelAccount,
+          activeTab === 'events' ? read('featured_events') : null,
+          activeTab === 'events' ? read('venues') : null
+        ]);
+        if (signal.aborted) return;
+        const owned = (items: any[]) => isLabelEditor
+          ? items.filter(item => Number(item.label_account_id) === Number(currentUser?.accountId)) : items;
+        setBands(owned(bandsData));
+        setAccounts(accountsData);
+        if (eventsData && venuesData) {
+          setEvents(owned(eventsData));
+          setVenues(venuesData);
+        }
+      } else {
+        const data = await read(activeTab, activeTab === 'accounts');
+        if (signal.aborted) return;
+        if (activeTab === 'venues') setVenues(data);
+        if (activeTab === 'rehearsal_rooms') setRehearsalRooms(data);
+        if (activeTab === 'accounts') setAccounts(data);
+        if (activeTab === 'spots') setSpots(data);
+      }
+    } catch (error) {
+      if (!signal.aborted) showMessage(error instanceof Error ? error.message : '读取失败，请重试');
+    } finally {
+      if (pendingList.current === controller) {
+        pendingList.current = null;
+        if (!signal.aborted) setLoading(false);
+      }
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (changingPassword || localStorage.getItem('adminToken') !== token) return;
+    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      showMessage(adminLanguage === 'zh' ? '两次输入的新密码不一致' : 'New passwords do not match', 'error');
+      return;
+    }
+    setChangingPassword(true);
     try {
       const res = await fetch('/api/admin/password', {
         method: 'POST',
@@ -1028,18 +1010,20 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         })
       });
       if (res.ok) {
-        showMessage('Password updated successfully', 'success');
+        showMessage(adminLanguage === 'zh' ? '密码已更新' : 'Password updated successfully', 'success');
         setPasswordForm({ oldPassword: '', newPassword: '', confirmPassword: '' });
       } else {
         const data = await res.json();
         showMessage(data.error || 'Failed to update password', 'error');
       }
     } catch (err) {
-      showMessage('Network error', 'error');
+      showMessage(adminLanguage === 'zh' ? '网络异常，请核对结果后重试' : 'Network error', 'error');
+    } finally {
+      setChangingPassword(false);
     }
   };
 
-  const uploadImageFile = async (file: File, options?: { eventCategory?: 'poster' | 'qr' | 'recap'; stopId?: string }) => {
+  const uploadImageFile = async (file: File, signal: AbortSignal, options?: { eventCategory?: 'poster' | 'qr' | 'recap'; stopId?: string }) => {
     if (unsupportedImageTypes.has(file.type)) {
       showMessage(t('unsupportedImageType'), 'error');
       return null;
@@ -1050,8 +1034,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       return null;
     }
 
-    const fileToUpload = await compressImageFile(file);
-    if (fileToUpload.size > uploadImageMaxBytes) {
+    const fileToUpload = await compressImageForUpload(file, uploadLimitBytes).catch(() => file);
+    if (signal.aborted || localStorage.getItem('adminToken') !== token) return null;
+    if (fileToUpload.size > uploadLimitBytes) {
       showMessage(t('compressedImageTooLarge'), 'error');
       return null;
     }
@@ -1068,12 +1053,13 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       : '/api/upload';
 
     const res = await fetch(endpoint, {
-      method: 'POST',
+      method: 'POST', signal,
       headers: {
         'Authorization': `Bearer ${token}`
       },
       body: uploadData
     });
+    if (signal.aborted) return null;
 
     if (res.status === 401 || res.status === 403) {
       handleLogout();
@@ -1091,7 +1077,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   };
 
   const openImageAssetPicker = (onSelect: (url: string) => void) => {
-    setImageAssetPicker({ onSelect });
+    if (!uploadingImage && !savingForm) setImageAssetPicker({ onSelect });
   };
 
   const handleDeleteUnusedAsset = async (asset: ImageAsset) => {
@@ -1126,94 +1112,50 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     }
   };
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || uploadingImage) return;
-
-    if (activeTab === 'events' && !formData.slug.trim()) {
-      showMessage('Please set event slug before uploading event images');
+  const attachImage = async (
+    input: HTMLInputElement, onSuccess: (url: string) => void,
+    eventCategory?: 'poster' | 'qr' | 'recap', stopId?: string
+  ) => {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || uploadController.current || savingForm) return;
+    if (eventCategory && !formData.slug.trim()) {
+      showMessage(adminLanguage === 'zh' ? '上传前请先填写演出链接名。' : 'Set the event slug before uploading.');
       return;
     }
-
+    const controller = new AbortController();
+    uploadController.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 60000);
     setUploadingImage(true);
     try {
-      showMessage('Uploading image...', 'success');
-      const url = await uploadImageFile(file, activeTab === 'events' ? { eventCategory: 'poster' } : undefined);
+      showMessage(adminLanguage === 'zh' ? '正在上传图片…' : 'Uploading image…', 'success');
+      const url = await uploadImageFile(file, controller.signal, { eventCategory, stopId });
+      if (uploadController.current !== controller) return;
+      if (controller.signal.aborted) throw new Error();
       if (url) {
-        setFormData(prev => ({ ...prev, image_url: url }));
-        showMessage('Image uploaded successfully', 'success');
+        onSuccess(url);
+        showMessage(adminLanguage === 'zh' ? '图片已上传' : 'Image uploaded', 'success');
       }
-    } catch (err) {
-      showMessage('Network error during upload');
+    } catch {
+      if (uploadController.current === controller) showMessage(adminLanguage === 'zh' ? '图片上传未完成，请检查网络。' : 'Upload failed. Check your connection.');
     } finally {
-      e.target.value = '';
-      setUploadingImage(false);
-    }
-  };
-
-  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    try {
-      showMessage('Uploading logo...', 'success');
-      const url = await uploadImageFile(file);
-      if (url) {
-        setFormData(prev => ({ ...prev, logo_url: url }));
-        showMessage('Logo uploaded successfully', 'success');
-      }
-    } catch (err) {
-      showMessage('Network error during upload');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
-  const handleRemoveLogo = async () => {
-    const currentUrl = formData.logo_url;
-    if (!currentUrl) return;
-
-    if (currentUrl.startsWith('/uploads/')) {
-      try {
-        await fetch('/api/upload', {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ url: currentUrl })
-        });
-      } catch (err) {
-        console.error('Failed to delete logo from server', err);
+      window.clearTimeout(timeout);
+      if (uploadController.current === controller) {
+        uploadController.current = null;
+        setUploadingImage(false);
       }
     }
-
-    setFormData(prev => ({ ...prev, logo_url: '' }));
   };
 
-  const handleRemoveImage = async () => {
-    const currentUrl = formData.image_url;
-    if (!currentUrl) return;
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) =>
+    attachImage(e.currentTarget, url => setFormData(prev => ({ ...prev, image_url: url })), activeTab === 'events' ? 'poster' : undefined);
 
-    // If it's a local upload, delete it from server
-    if (currentUrl.startsWith('/uploads/')) {
-      try {
-        await fetch('/api/upload', {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ url: currentUrl })
-        });
-      } catch (err) {
-        console.error('Failed to delete image from server', err);
-      }
-    }
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) =>
+    attachImage(e.currentTarget, url => setFormData(prev => ({ ...prev, logo_url: url })));
 
-    // Clear the form data
-    setFormData(prev => ({ ...prev, image_url: '' }));
-  };
+  // Removing an unsaved reference must not delete a file selected from the shared library.
+  const handleRemoveLogo = () => setFormData(prev => ({ ...prev, logo_url: '' }));
+  const handleRemoveImage = () => setFormData(prev => ({ ...prev, image_url: '' }));
 
   const handleProvinceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const provId = e.target.value;
@@ -1262,6 +1204,13 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     try {
       const parsed = JSON.parse(eventJsonInput);
       const nextStops = normalizeStopsForForm(parsed.stops);
+      const lineup = Array.isArray(parsed.lineup) ? parsed.lineup.map((day: any) => ({
+        day: day.day || '全站阵容',
+        bandIds: eventBandIds(day.bandIds)
+      })) : [];
+      setLineupDay(0);
+      setLineupBandQuery('');
+      setGuestBandQueries({});
       setEventModeState(nextStops.length > 1 ? 'tour' : 'single');
       setFormData(prev => ({
         ...prev,
@@ -1276,11 +1225,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         organizer: parsed.organizer || '',
         label_account_id: parsed.label_account_id || '',
         status: parsed.status || 'on_sale',
-        is_active: !!parsed.is_active,
-        lineup: Array.isArray(parsed.lineup) ? parsed.lineup.map((day: any) => ({
-          day: day.day || '全站阵容',
-          bandIds: day.bandIds || []
-        })) : [],
+        is_active: isFeaturedEvent(parsed.is_active),
+        lineup,
         stops: nextStops.length ? nextStops : [createEmptyStop(0, 'single')],
         qr_codes: normalizeQrCodesForForm(parsed.qr_codes || parsed.qrCodes)
       }));
@@ -1306,17 +1252,20 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   };
 
   const updateQrCode = (index: number, patch: Partial<EventQrCodeForm>) => {
-    const nextQrCodes = [...formData.qr_codes];
-    nextQrCodes[index] = { ...nextQrCodes[index], ...patch };
-    setFormData({ ...formData, qr_codes: nextQrCodes });
+    setFormData(prev => ({
+      ...prev,
+      qr_codes: prev.qr_codes.map((qr, i) => i === index ? { ...qr, ...patch } : qr)
+    }));
   };
 
   const updateRecapPhoto = (stopIndex: number, photoIndex: number, patch: Partial<EventRecapPhotoForm>) => {
-    const nextStops = [...formData.stops];
-    const photos = [...nextStops[stopIndex].recap_photos];
-    photos[photoIndex] = { ...photos[photoIndex], ...patch };
-    nextStops[stopIndex] = { ...nextStops[stopIndex], recap_photos: photos };
-    setFormData({ ...formData, stops: nextStops });
+    setFormData(prev => ({
+      ...prev,
+      stops: prev.stops.map((stop, i) => i !== stopIndex ? stop : {
+        ...stop,
+        recap_photos: stop.recap_photos.map((photo, j) => j === photoIndex ? { ...photo, ...patch } : photo)
+      })
+    }));
   };
 
   const updateRecapVideo = (stopIndex: number, patch: Partial<EventRecapVideoForm>) => {
@@ -1328,110 +1277,32 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     setFormData({ ...formData, stops: nextStops });
   };
 
-  const handleQrImageUpload = async (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleQrImageUpload = (index: number, e: React.ChangeEvent<HTMLInputElement>) =>
+    attachImage(e.currentTarget, url => updateQrCode(index, { image_url: url }), 'qr');
 
-    if (!formData.slug.trim()) {
-      showMessage('Please set event slug before uploading QR images');
-      return;
-    }
-
-    try {
-      showMessage('Uploading QR image...', 'success');
-      const url = await uploadImageFile(file, { eventCategory: 'qr' });
-      if (url) {
-        updateQrCode(index, { image_url: url });
-        showMessage('QR image uploaded successfully', 'success');
-      }
-    } catch (err) {
-      showMessage('Network error during upload');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
-  const handleRecapPhotoUpload = async (stopIndex: number, photoIndex: number, e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!formData.slug.trim()) {
-      showMessage('Please set event slug before uploading recap photos');
-      return;
-    }
-
+  const handleRecapPhotoUpload = (stopIndex: number, photoIndex: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const stop = formData.stops[stopIndex];
     const stopId = stop.id || stop.label || `stop-${stopIndex + 1}`;
-
-    try {
-      showMessage('Uploading recap photo...', 'success');
-      const url = await uploadImageFile(file, { eventCategory: 'recap', stopId });
-      if (url) {
-        updateRecapPhoto(stopIndex, photoIndex, { image_url: url });
-        showMessage('Recap photo uploaded successfully', 'success');
-      }
-    } catch (err) {
-      showMessage('Network error during upload');
-    } finally {
-      e.target.value = '';
-    }
+    return attachImage(e.currentTarget, url => updateRecapPhoto(stopIndex, photoIndex, { image_url: url }), 'recap', stopId);
   };
 
-  const removeRecapPhoto = async (stopIndex: number, photoIndex: number) => {
-    const photo = formData.stops[stopIndex].recap_photos[photoIndex];
-    if (photo?.image_url?.startsWith('/uploads/')) {
-      try {
-        await fetch('/api/upload', {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ url: photo.image_url })
-        });
-      } catch (err) {
-        console.error('Failed to delete recap photo from server', err);
-      }
-    }
-
-    const nextStops = [...formData.stops];
-    nextStops[stopIndex] = {
-      ...nextStops[stopIndex],
-      recap_photos: nextStops[stopIndex].recap_photos.filter((_, i) => i !== photoIndex)
-    };
-    setFormData({ ...formData, stops: nextStops });
+  const removeRecapPhoto = (stopIndex: number, photoIndex: number) => {
+    updateStop(stopIndex, { recap_photos: formData.stops[stopIndex].recap_photos.filter((_, i) => i !== photoIndex) });
   };
 
-  const removeQrCode = async (index: number) => {
-    const qrCode = formData.qr_codes[index];
-    if (qrCode?.image_url?.startsWith('/uploads/')) {
-      try {
-        await fetch('/api/upload', {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ url: qrCode.image_url })
-        });
-      } catch (err) {
-        console.error('Failed to delete QR image from server', err);
-      }
-    }
-
-    setFormData({
-      ...formData,
-      qr_codes: formData.qr_codes.filter((_, i) => i !== index)
-    });
+  const removeQrCode = (index: number) => {
+    setFormData(prev => ({ ...prev, qr_codes: prev.qr_codes.filter((_, i) => i !== index) }));
   };
+
+  const recordEndpoint = activeTab === 'events' ? '/api/featured_events' : '/api/' + activeTab;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingForm || uploadingImage) return;
+    if (savingForm || uploadingImage || localStorage.getItem('adminToken') !== token) return;
+    const epoch = formEpoch.current;
     setSavingForm(true);
     try {
-      const endpoint = activeTab === 'bands' ? '/api/bands' : activeTab === 'venues' ? '/api/venues' : activeTab === 'events' ? '/api/featured_events' : activeTab === 'rehearsal_rooms' ? '/api/rehearsal_rooms' : activeTab === 'accounts' ? '/api/accounts' : '/api/spots';
-      const url = isEditing ? `${endpoint}/${currentId}` : endpoint;
+      const url = isEditing ? `${recordEndpoint}/${currentId}` : recordEndpoint;
       const method = isEditing ? 'PUT' : 'POST';
       
       const payload = { ...formData } as any;
@@ -1457,15 +1328,18 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         payload.display_name = payload.display_name || payload.name_zh || payload.name;
         payload.account_type = payload.account_type === 'label' ? 'label' : 'artist';
       } else {
-        payload.contact_info = contactValue.trim() && contactType ? `${contactType}:${contactValue.trim()}` : '';
+        const existingContact = parseMapContact(formData.contact_info);
+        if (existingContact.method !== contactType || existingContact.value !== contactValue) {
+          payload.contact_info = contactValue.trim() && contactType ? `${contactType}:${contactValue.trim()}` : '';
+        }
         payload.label_account_id = isLabelEditor && currentUser?.accountId ? currentUser.accountId : payload.label_account_id || null;
       }
       if (activeTab === 'venues') {
-        payload.capacity = parseInt(payload.capacity as string) || 0 as any;
+        payload.capacity = payload.capacity === '' ? null : Number(payload.capacity);
       }
       if (activeTab === 'events') {
         const selectedLabel = accounts.find(account => String(account.id) === String(payload.label_account_id) && account.account_type === 'label');
-        payload.organizer = selectedLabel ? selectedLabel.display_name : '';
+        payload.organizer = selectedLabel?.display_name ?? payload.organizer;
         payload.stops = payload.stops.length ? payload.stops : [createEmptyStop(0, 'single')];
         const missingVenueStop = payload.stops.find((stop: EventStopForm) => !stop.venue_id || !venues.some(venue => venue.venue_id === stop.venue_id));
         if (missingVenueStop) {
@@ -1473,10 +1347,12 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           return;
         }
 
+        // A label may retain existing guest acts from other labels. New choices stay scoped.
+        const availableActs = new Set(bands.map(band => String(band.band_id)));
         const unknownBandId = payload.lineup
           .flatMap((day: { bandIds: string[] }) => day.bandIds || [])
           .concat(payload.stops.flatMap((stop: EventStopForm) => stop.guestBandIds || []))
-          .find((bandId: string) => !bands.some(band => band.band_id === bandId));
+          .find((bandId: string) => !availableActs.has(bandId) && !(isLabelEditor && savedEventActs.current.has(bandId)));
         if (unknownBandId) {
           showMessage(`Unknown band ID: ${unknownBandId}`);
           return;
@@ -1497,7 +1373,11 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         body: JSON.stringify(payload)
       });
 
-      if (res.status === 401 || res.status === 403) {
+      if (epoch !== formEpoch.current) {
+        if (res.ok) void fetchData();
+        return;
+      }
+      if (res.status === 401) {
         handleLogout();
         showMessage('登录已过期，请重新登录', 'error');
         return;
@@ -1510,6 +1390,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         } else {
           if (!isEditing) {
             const saved = await res.json();
+            if (epoch !== formEpoch.current) return;
             setCurrentId(Number(saved.id));
             setIsEditing(true);
           }
@@ -1522,24 +1403,30 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         showMessage(adminLanguage === 'zh' ? (isEditing ? '已保存更改' : '已添加') : (isEditing ? 'Updated successfully' : 'Added successfully'), 'success');
       } else {
         const data = await res.json();
-        showMessage(data.error || 'Failed to save');
+        if (epoch === formEpoch.current) showMessage(data.error || 'Failed to save');
       }
     } catch (err) {
-      showMessage('Network error');
+      if (epoch === formEpoch.current) showMessage('Network error');
     } finally {
-      setSavingForm(false);
+      if (epoch === formEpoch.current) setSavingForm(false);
     }
   };
 
   const handleDelete = async (id: number) => {
+    if (savingForm || uploadingImage || localStorage.getItem('adminToken') !== token) return;
+    const epoch = formEpoch.current;
+    setSavingForm(true);
     try {
-      const endpoint = activeTab === 'bands' ? '/api/bands' : activeTab === 'venues' ? '/api/venues' : activeTab === 'events' ? '/api/featured_events' : activeTab === 'rehearsal_rooms' ? '/api/rehearsal_rooms' : activeTab === 'accounts' ? '/api/accounts' : '/api/spots';
-      const res = await fetch(`${endpoint}/${id}`, {
+      const res = await fetch(`${recordEndpoint}/${id}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
 
-      if (res.status === 401 || res.status === 403) {
+      if (epoch !== formEpoch.current) {
+        if (res.ok) void fetchData();
+        return;
+      }
+      if (res.status === 401) {
         handleLogout();
         showMessage('登录已过期，请重新登录', 'error');
         return;
@@ -1552,14 +1439,17 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         showMessage(adminLanguage === 'zh' ? '已删除' : 'Deleted successfully', 'success');
       } else {
         const data = await res.json().catch(() => null);
-        showMessage(data?.error || 'Failed to delete');
+        if (epoch === formEpoch.current) showMessage(data?.error || 'Failed to delete');
       }
     } catch (err) {
-      showMessage('Network error');
+      if (epoch === formEpoch.current) showMessage('Network error');
+    } finally {
+      if (epoch === formEpoch.current) setSavingForm(false);
     }
   };
 
   const handleEdit = (item: any) => {
+    beginRecord();
     setIsEditing(true);
     setCurrentId(item.id);
     
@@ -1567,14 +1457,17 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     setContactType(contact.method);
     setContactValue(contact.value);
 
-    let parsedLineup = [];
+    setLineupDay(0);
+    setLineupBandQuery('');
+    setGuestBandQueries({});
+    let parsedLineup: { day: string; bandIds: string[] }[] = [];
     if (item.lineup) {
       try {
         parsedLineup = typeof item.lineup === 'string' ? JSON.parse(item.lineup) : item.lineup;
         // If it's already populated with band objects, map it back to just IDs for the form
         parsedLineup = parsedLineup.map((dayObj: any) => ({
           day: dayObj.day,
-          bandIds: dayObj.bandIds || []
+          bandIds: eventBandIds(dayObj.bandIds)
         }));
       } catch (e) {
         parsedLineup = [];
@@ -1584,6 +1477,10 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     const parsedStops = normalizeStopsForForm(item.stops);
     const parsedQrCodes = normalizeQrCodesForForm(item.qr_codes);
     if (activeTab === 'events') {
+      savedEventActs.current = new Set([
+        ...parsedLineup.flatMap(day => day.bandIds),
+        ...parsedStops.flatMap(stop => stop.guestBandIds)
+      ]);
       setEventModeState(parsedStops.length > 1 ? 'tour' : 'single');
     }
 
@@ -1624,7 +1521,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       location: item.location || '',
       organizer: item.organizer || '',
       status: activeTab === 'accounts' ? item.status || 'active' : item.status || 'on_sale',
-      is_active: !!item.is_active,
+      is_active: isFeaturedEvent(item.is_active),
       lineup: parsedLineup,
       stops: parsedStops.length ? parsedStops : [createEmptyStop(0, 'single')],
       qr_codes: parsedQrCodes,
@@ -1641,6 +1538,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   };
 
   const resetForm = (tab: AdminTab = activeTab) => {
+    beginRecord();
     setIsEditing(false);
     setCurrentId(null);
     setBandHub({ id: null, slug: '', savedSlug: '', links: [], linksEdited: false });
@@ -1650,6 +1548,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     setImageInputType('upload');
     setConfirmDeleteId(null);
     setMessage(null);
+    savedEventActs.current.clear();
+    setLineupDay(0);
     setLineupBandQuery('');
     setGuestBandQueries({});
     setEventModeState('single');
@@ -1672,7 +1572,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     if (!accountEditorOpen && dialog.open) dialog.close();
   }, [activeTab, accountEditorOpen]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     setIsAdminNavOpen(false);
     setAccountEditorOpen(false);
     autoEditKeyRef.current = '';
@@ -1683,7 +1583,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     }
   }, [routeTab, requestedEdit]);
 
-  useEffect(() => {
+  // Populate deep-linked shows before painting, so an empty new record never flashes first.
+  React.useLayoutEffect(() => {
     if (!canAccess || activeTab !== routeTab || activeTab !== 'events' || !requestedEdit || events.length === 0) return;
 
     const target = events.find(event => event.slug === requestedEdit || String(event.id) === requestedEdit);
@@ -1697,17 +1598,15 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     setSearchQuery(target.title || target.slug || '');
   }, [canAccess, activeTab, routeTab, requestedEdit, events]);
 
+  const labelOptions = useMemo(() => accounts
+    .filter(account => account.account_type === 'label')
+    .sort((a, b) => (a.display_name || '').localeCompare(b.display_name || '', 'zh-Hans-CN')), [accounts]);
+
   if (!token) {
     return <Navigate to={`/login?next=${encodeURIComponent(`${location.pathname}${location.search}`)}`} replace />;
   }
 
-  if (!currentUser) {
-    return (
-      <div className="min-h-[100dvh] bg-[#0a0502] flex items-center justify-center text-[#ff4e00] font-mono">
-        Loading Account...
-      </div>
-    );
-  }
+  if (!currentUser) return <SessionStatus />;
 
   if (!canAccess) {
     return <Navigate to={isLabelEditor && !labelWorkspace ? `/label-workspace${location.search}` : '/'} replace />;
@@ -1717,9 +1616,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const activeNavItem = adminNavGroups.flatMap(group => [...group.items]).find(item => item.tab === activeTab);
   const currentList = activeTab === 'bands' ? bands : activeTab === 'venues' ? venues : activeTab === 'events' ? events : activeTab === 'rehearsal_rooms' ? rehearsalRooms : activeTab === 'accounts' ? accounts : activeTab === 'spots' ? spots : [];
 
-  const filteredList = currentList.filter(item => {
-    if (!searchQuery) return true;
-    const query = searchQuery.trim().toLowerCase();
+  const query = searchQuery.trim().toLowerCase();
+  const filteredList = !query ? currentList : currentList.filter(item => {
     if (activeTab === 'bands') return [item.name, item.name_zh, item.province_zh, item.city_zh, item.genre]
       .some(value => String(value ?? '').toLowerCase().includes(query));
     if (activeTab === 'events') {
@@ -1740,34 +1638,24 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     }
   });
 
-  const filteredAssets = imageAssets.filter(asset => {
+  const filteredAssets = activeTab !== 'assets' ? [] : imageAssets.filter(asset => {
     if (assetFilter === 'unused' && asset.used) return false;
-    if (!searchQuery) return true;
-    const query = searchQuery.toLowerCase();
+    if (!query) return true;
     return asset.path.toLowerCase().includes(query) ||
       asset.url.toLowerCase().includes(query) ||
       asset.references.some(ref => ref.title.toLowerCase().includes(query) || ref.type.toLowerCase().includes(query));
   });
 
-  const labelOptions = accounts
-    .filter(account => account.account_type === 'label')
-    .sort((a, b) => (a.display_name || '').localeCompare(b.display_name || '', 'zh-Hans-CN'));
   const visibleLabelOptions = isLabelEditor && currentUser?.accountId
     ? labelOptions.filter(account => Number(account.id) === Number(currentUser.accountId))
     : labelOptions;
-  const mainLineupBandIds = Array.from(new Set(formData.lineup.flatMap(day => day.bandIds || [])));
-  const filteredLineupBands = bands.filter(band => {
-    if (mainLineupBandIds.includes(band.band_id)) return false;
-    const query = lineupBandQuery.trim().toLowerCase();
-    if (!query) return true;
-    return band.band_id?.toLowerCase().includes(query) ||
-      band.name?.toLowerCase().includes(query) ||
-      band.name_zh?.toLowerCase().includes(query);
-  });
+  const mainLineupBandIds = formData.lineup[lineupDay]?.bandIds ?? emptyBandIds;
   const setMainLineupBandIds = (bandIds: string[]) => {
     setFormData({
       ...formData,
-      lineup: bandIds.length ? [{ day: '主要阵容', bandIds }] : []
+      lineup: formData.lineup.length > 0
+        ? formData.lineup.map((day, i) => i === lineupDay ? { ...day, bandIds } : day)
+        : [{ day: '主要阵容', bandIds }]
     });
   };
   const getLabelName = (labelAccountId: any) => {
@@ -1812,6 +1700,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   );
   const eventStops = formData.stops.length ? formData.stops : [createEmptyStop(0, 'single')];
   const setEventMode = (mode: EventMode) => {
+    if (mode === 'single' && formData.stops.length > 1 && !window.confirm(adminLanguage === 'zh'
+      ? '改为单场只保留第一站。确定移除其他场次吗？'
+      : 'Switching to a single show keeps only the first stop. Remove the other stops?')) return;
     setEventModeState(mode);
     if (mode === 'single') {
       const firstStop = formData.stops[0] || createEmptyStop(0, 'single');
@@ -1836,9 +1727,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   return (
     <div className="min-h-[100dvh] bg-[#0a0502] text-white px-5 pb-5 pt-[calc(4.4rem+env(safe-area-inset-top))] sm:px-6 md:px-10 md:pb-8 md:pt-24 lg:px-12 xl:px-14 font-sans">
       <div className="mx-auto max-w-[1440px]">
-        <div className="flex justify-between items-center mb-8">
+        <div className="flex flex-wrap justify-between items-center gap-3 mb-8">
           <h1 className="text-3xl font-serif">{consoleTitle}</h1>
-          <div className="flex items-center gap-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
             {message && !isRecordTab && !accountEditorOpen && (
               <div className={`px-4 py-2 rounded-lg text-sm font-medium ${message.type === 'success' ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'}`}>
                 {message.text}
@@ -1914,34 +1805,39 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               <KeyRound size={20} className="text-[#ff4e00]" />
               {t('changePassword')}
             </h2>
-            <form onSubmit={handleChangePassword} className="space-y-4">
-              <input
-                type="password"
-                required
-                placeholder={t('currentPassword')}
-                value={passwordForm.oldPassword}
-                onChange={e => setPasswordForm({...passwordForm, oldPassword: e.target.value})}
-                className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
-              />
-              <input
-                type="password"
-                required
-                placeholder={t('newPassword')}
-                value={passwordForm.newPassword}
-                onChange={e => setPasswordForm({...passwordForm, newPassword: e.target.value})}
-                className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
-              />
-              <input
-                type="password"
-                required
-                placeholder={t('confirmNewPassword')}
-                value={passwordForm.confirmPassword}
-                onChange={e => setPasswordForm({...passwordForm, confirmPassword: e.target.value})}
-                className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
-              />
-              <button type="submit" className="w-full bg-[#ff4e00] text-white rounded py-2 text-sm font-medium hover:bg-[#ff4e00]/90">
-                {t('updatePassword')}
-              </button>
+            <form onSubmit={handleChangePassword} aria-busy={changingPassword}>
+              <fieldset disabled={changingPassword} className="space-y-4">
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  placeholder={t('currentPassword')}
+                  value={passwordForm.oldPassword}
+                  onChange={e => setPasswordForm({...passwordForm, oldPassword: e.target.value})}
+                  className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
+                />
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  placeholder={t('newPassword')}
+                  value={passwordForm.newPassword}
+                  onChange={e => setPasswordForm({...passwordForm, newPassword: e.target.value})}
+                  className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
+                />
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  placeholder={t('confirmNewPassword')}
+                  value={passwordForm.confirmPassword}
+                  onChange={e => setPasswordForm({...passwordForm, confirmPassword: e.target.value})}
+                  className="bg-black/50 border border-white/10 rounded px-3 py-2 text-sm w-full text-white focus:outline-none focus:border-[#ff4e00]"
+                />
+                <button type="submit" className="w-full bg-[#ff4e00] text-white rounded py-2 text-sm font-medium hover:bg-[#ff4e00]/90">
+                  {changingPassword ? t('savingRecord') : t('updatePassword')}
+                </button>
+              </fieldset>
             </form>
           </div>
         ) : activeTab === 'assets' ? (
@@ -2026,15 +1922,16 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               ) : filteredAssets.length === 0 ? (
                 <div className="text-center py-12 text-gray-500">No image assets found.</div>
               ) : (
+                <ProgressiveRows key={assetFilter + ':' + query} items={filteredAssets} english={adminLanguage === 'en'}>{(rows, more) => (
                 <div className="space-y-3">
-                  {filteredAssets.map(asset => (
+                  {rows.map(asset => (
                     <div key={asset.url} className={`grid grid-cols-1 lg:grid-cols-[96px_minmax(0,1fr)_220px] gap-4 rounded-lg border p-4 bg-black/30 ${asset.used ? 'border-white/5' : 'border-yellow-500/30'}`}>
                       <a href={asset.url} target="_blank" rel="noreferrer" className="block h-24 w-24 overflow-hidden rounded-lg border border-white/10 bg-black/50">
-                        <img src={asset.url} alt={asset.filename} className="h-full w-full object-cover" />
+                        <img loading="lazy" decoding="async" src={asset.url} alt={asset.filename} className="h-full w-full object-cover" />
                       </a>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2 mb-2">
-                          <span className="font-medium text-white truncate">{asset.filename}</span>
+                          <span className="font-medium text-white wrap-anywhere">{asset.filename}</span>
                           <span className={`text-[10px] px-2 py-0.5 rounded-full ${asset.used ? 'bg-green-500/10 text-green-400' : 'bg-yellow-500/10 text-yellow-400'}`}>
                             {asset.used ? 'Used' : 'Unused'}
                           </span>
@@ -2042,7 +1939,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                         <div className="text-xs text-gray-500 font-mono break-all">{asset.url}</div>
                         <div className="mt-3 flex flex-wrap gap-2">
                           {asset.references.length > 0 ? asset.references.map((ref, index) => (
-                            <span key={`${ref.field}-${index}`} className="text-xs bg-white/5 text-gray-300 px-2 py-1 rounded">
+                            <span key={`${ref.field}-${index}`} className="wrap-anywhere text-xs bg-white/5 text-gray-300 px-2 py-1 rounded">
                               {ref.type}: {ref.title}
                             </span>
                           )) : (
@@ -2088,7 +1985,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       </div>
                     </div>
                   ))}
+                  {more}
                 </div>
+                )}</ProgressiveRows>
               )}
             </div>
           </div>
@@ -2102,40 +2001,42 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                 </h2>
                 <label className="relative min-w-44 flex-1 sm:max-w-64">
                   <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/45" aria-hidden="true" />
-                  <input aria-label={t('searchAccounts')} placeholder={t('searchAccounts')} value={searchQuery} onChange={event => setSearchQuery(event.target.value)} className={`${inputClass} pl-9`} />
+                  <input aria-label={t('searchAccounts')} placeholder={adminLanguage === 'zh' ? '搜索账号或联系方式' : t('searchAccounts')} value={searchQuery} onChange={event => setSearchQuery(event.target.value)} className={`${inputClass} pl-9`} />
                 </label>
                 <button type="button" onClick={() => { resetForm(); setAccountEditorOpen(true); }} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#ff4e00] px-3 text-sm font-semibold text-white hover:bg-[#ff681f]">
                   <Plus size={16} aria-hidden="true" />{newRecordLabel}
                 </button>
               </div>
+              <ProgressiveRows key={query} items={loading ? [] : filteredList} english={adminLanguage === 'en'}>{(rows, more) => (
               <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={recordListLabel}>
-                <table className="w-full min-w-[40rem] border-collapse text-left text-sm">
-                  <thead className="bg-black/20 text-xs text-white/65">
+                <table className="block w-full border-collapse text-left text-sm @[48rem]:table">
+                  <thead className="sr-only bg-black/20 text-xs text-white/65 @[48rem]:not-sr-only">
                     <tr>
                       {[t('account'), t('accountType'), t('status'), t('linkedEntityId'), t('contactInfo'), t('actions')].map(column => (
                         <th key={column} scope="col" className="whitespace-nowrap px-3 py-3 font-semibold first:pl-4">{column}</th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/[0.08]">
+                  <tbody className="block divide-y divide-white/[0.08] @[48rem]:table-row-group">
                     {loading || !filteredList.length ? (
                       <tr><td colSpan={6} className="px-4 py-10 text-center text-white/55">{loading ? t('loading') : t('noRecords')}</td></tr>
-                    ) : filteredList.map(account => (
-                      <tr key={account.id} className="align-middle hover:bg-white/[0.035]">
-                        <th scope="row" className="px-3 py-3 pl-4 font-medium">
-                          <span className="block max-w-48 break-words">{account.display_name}</span>
-                          <span className="mt-0.5 block font-mono text-xs text-white/50">@{account.username}</span>
+                    ) : rows.map(account => (
+                      <tr key={account.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-4 align-middle hover:bg-white/[0.035] @[48rem]:table-row @[48rem]:p-0">
+                        <th scope="row" className="col-span-2 min-w-0 font-medium @[48rem]:px-3 @[48rem]:py-3 @[48rem]:pl-4">
+                          <span className="block wrap-anywhere @[48rem]:max-w-48">{account.display_name}</span>
+                          <span className="mt-0.5 block wrap-anywhere font-mono text-xs text-white/50">@{account.username}</span>
                         </th>
-                        <td className="whitespace-nowrap px-3 py-3">{t(account.account_type === 'label' ? 'labelAccount' : 'artistAccount')}</td>
-                        <td className="whitespace-nowrap px-3 py-3">
+                        <td className="whitespace-nowrap @[48rem]:px-3 @[48rem]:py-3">{t(account.account_type === 'label' ? 'labelAccount' : 'artistAccount')}</td>
+                        <td className="whitespace-nowrap @[48rem]:px-3 @[48rem]:py-3">
                           <span className={`rounded-md px-2 py-1 text-xs ${accountStateStyle[account.status] ?? 'bg-white/10 text-white/70'}`}>{t(account.status) || '—'}</span>
                         </td>
-                        <td className="max-w-40 break-words px-3 py-3 text-white/70">{account.linked_entity_id || '—'}</td>
-                        <td className="max-w-48 break-words px-3 py-3 text-white/70">
-                          {account.contact_name && <span className="block">{account.contact_name}</span>}
+                        <td className="col-span-2 wrap-anywhere text-white/70 @[48rem]:max-w-40 @[48rem]:px-3 @[48rem]:py-3"><span className="mr-2 text-xs text-white/50 @[48rem]:hidden">{t('linkedEntityId')}</span>{account.linked_entity_id || '—'}</td>
+                        <td className="col-span-2 wrap-anywhere text-white/70 @[48rem]:max-w-48 @[48rem]:px-3 @[48rem]:py-3">
+                          <span className="mr-2 text-xs text-white/50 @[48rem]:hidden">{t('contactInfo')}</span>
+                          {account.contact_name && <span className="mr-2 @[48rem]:block">{account.contact_name}</span>}
                           <span>{account.contact_info || (!account.contact_name && '—')}</span>
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="col-span-2 mt-2 @[48rem]:px-3 @[48rem]:py-3">
                           {confirmDeleteId === account.id ? (
                             <div className="flex items-center gap-2 whitespace-nowrap text-xs">
                               <button type="button" onClick={() => void handleDelete(account.id)} className="rounded-md bg-red-400/10 px-2 py-1.5 text-red-200 hover:bg-red-400/20">{t('confirmDeleteRecord')}</button>
@@ -2159,7 +2060,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                     ))}
                   </tbody>
                 </table>
+                {more}
               </div>
+              )}</ProgressiveRows>
             </section>
           ) : (
             <aside className="order-1 overflow-hidden rounded-xl border border-white/10 bg-[#181513] @[42rem]:sticky @[42rem]:top-20 @[42rem]:col-start-1 @[42rem]:row-start-1" aria-label={recordListLabel}>
@@ -2180,8 +2083,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               </div>
               {loading ? <p role="status" className="p-4 text-sm text-white/55">{t('loading')}</p>
                 : !filteredList.length ? <p className="p-4 text-sm text-white/55">{t('noRecords')}</p>
-                : <ul className="max-h-[15rem] divide-y divide-white/[0.07] overflow-y-auto @[42rem]:max-h-[calc(100dvh-13rem)]">
-                  {filteredList.map(item => {
+                : <ProgressiveRows key={activeTab + ':' + query} items={filteredList} english={adminLanguage === 'en'}>{(rows, more) => (
+                  <ul className="max-h-[15rem] divide-y divide-white/[0.07] overflow-y-auto @[42rem]:max-h-[calc(100dvh-13rem)]">
+                  {rows.map(item => {
                     const selected = isEditing && currentId === item.id;
                     const title = activeTab === 'events' ? item.title : item.name_zh || item.name;
                     const details = activeTab === 'events'
@@ -2205,9 +2109,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                                 handleEdit(item);
                                 recordFormRef.current?.scrollIntoView({ block: 'start' });
                               }}>
-                              <span className="block truncate text-sm font-semibold">{title}</span>
-                              <span className="mt-0.5 block truncate text-xs text-white/55">{details.filter(Boolean).join(' · ')}</span>
-                              {item.is_active && <span className="mt-0.5 block text-xs text-orange-300">{t('featuredRecord')}</span>}
+                              <span className="block wrap-anywhere text-sm font-semibold">{title}</span>
+                              <span className="mt-0.5 block wrap-anywhere text-xs text-white/55">{details.filter(Boolean).join(' · ')}</span>
+                              {isFeaturedEvent(item.is_active) && <span className="mt-0.5 block text-xs text-orange-300">{t('featuredRecord')}</span>}
                             </button>
                             <button type="button" disabled={savingForm || uploadingImage} aria-label={`${t('delete')} ${title}`} onClick={() => setConfirmDeleteId(item.id)}
                               className="grid size-8 shrink-0 place-items-center rounded-md text-white/45 hover:bg-red-400/10 hover:text-red-300 disabled:opacity-35">
@@ -2218,7 +2122,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       </li>
                     );
                   })}
-                </ul>}
+                    {more && <li>{more}</li>}
+                </ul>
+                  )}</ProgressiveRows>}
             </aside>
           )}
           <Editor
@@ -2226,6 +2132,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               if (element instanceof HTMLDialogElement) accountDialogRef.current = element;
               else recordFormRef.current = element;
             }}
+            hidden={activeTab === 'events' && !!requestedEdit && loading && !events.length}
             aria-labelledby="admin-record-editor-title"
             onCancel={event => {
               event.preventDefault();
@@ -2239,19 +2146,19 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
             <div className={`flex flex-wrap items-center justify-between gap-2 border-white/10 bg-[#181513] px-4 py-3 sm:px-5 ${isAccountTab ? 'sticky top-0 z-10 border-b' : 'rounded-xl border'}`}>
               <h2 id="admin-record-editor-title" className="flex min-w-0 items-center gap-2 text-xl font-medium">
                 {isEditing ? <Edit2 size={20} className="shrink-0 text-[#ff4e00]" /> : <Plus size={20} className="shrink-0 text-[#ff4e00]" />}
-                <span className="break-words">{editorTitle}</span>
+                <span className="min-w-0 wrap-anywhere">{editorTitle}</span>
               </h2>
               {isAccountTab && <button type="button" aria-label={t('cancel')} disabled={savingForm || uploadingImage} onClick={() => setAccountEditorOpen(false)} className="rounded-md p-2 text-white/60 hover:bg-white/10 hover:text-white"><X size={18} /></button>}
               {!isEditing && activeTab !== 'accounts' && (
                 <button 
-                  onClick={() => setIsBulkImportOpen(true)}
+                  onClick={openImport} disabled={loadingImport}
                   className="flex items-center gap-1.5 text-xs bg-white/10 hover:bg-white/20 text-white px-3 py-1.5 rounded-lg transition-colors"
                 >
-                  <Upload size={14} /> {t('bulkImport')}
+                  <Upload size={14} /> {loadingImport ? t('loading') : t('bulkImport')}
                 </button>
               )}
             </div>
-            <form onSubmit={handleSubmit} className={`space-y-5 ${isAccountTab ? 'px-4 pt-4 sm:px-5' : ''}`}>
+            <form inert={savingForm} aria-busy={savingForm || uploadingImage} onSubmit={handleSubmit} className={`space-y-5 ${isAccountTab ? 'px-4 pt-4 sm:px-5' : ''}`}>
               {activeTab === 'bands' ? <>
                 <RecordEditSection id="band-basics" title="基础资料">
                   <div className="grid gap-4 sm:grid-cols-2">
@@ -2304,7 +2211,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           <button type="button" aria-pressed={imageInputType === 'url'} onClick={() => setImageInputType(value => value === 'url' ? 'upload' : 'url')}
                             className="rounded-md border border-white/10 px-2.5 py-1.5 text-xs text-white/70 hover:bg-white/5 aria-pressed:bg-white/10">用网址</button>
                         </div>
-                        {imageInputType === 'url' && <input aria-label="封面图片网址" inputMode="url" placeholder="https://…" value={formData.image_url}
+                        {imageInputType === 'url' && <input aria-label="封面图片网址" inputMode="url" placeholder="https://…" disabled={uploadingImage} value={formData.image_url}
                           onChange={event => setFormData({ ...formData, image_url: event.target.value })} className={compactInputClass} />}
                         <p className="text-xs leading-5 text-white/55">上传的图片会自动压缩至 300 KB 以内。</p>
                         {formData.image_url && <button type="button" onClick={() => setFormData(prev => ({ ...prev, image_url: '' }))}
@@ -2415,7 +2322,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               {activeTab === 'events' ? (
                 <>
                   <Field label={t('slug')}>
-                    <input required placeholder="e.g. tingkaozai-night-decides-acoustic-live" value={formData.slug} onChange={e => setFormData({...formData, slug: e.target.value})} className={inputClass} />
+                    <input required placeholder="e.g. tingkaozai-night-decides-acoustic-live" disabled={uploadingImage} value={formData.slug} onChange={e => setFormData({...formData, slug: e.target.value})} className={inputClass} />
                   </Field>
                   <Field label={t('eventTitle')}>
                     <input required placeholder={t('eventTitle')} value={formData.title} onChange={e => setFormData({...formData, title: e.target.value})} className={inputClass} />
@@ -2463,14 +2370,14 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       <div className="flex gap-2 rounded-lg border border-white/10 bg-black/50 p-1">
                         <button
                           type="button"
-                          onClick={() => setEventMode('single')}
+                          disabled={uploadingImage} onClick={() => setEventMode('single')}
                           className={`rounded-md px-3 py-1.5 text-xs transition-colors ${eventMode === 'single' ? 'bg-[#ff4e00] text-white' : 'text-gray-400 hover:text-white'}`}
                         >
                           {t('singleEvent')}
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEventMode('tour')}
+                          disabled={uploadingImage} onClick={() => setEventMode('tour')}
                           className={`rounded-md px-3 py-1.5 text-xs transition-colors ${eventMode === 'tour' ? 'bg-[#ff4e00] text-white' : 'text-gray-400 hover:text-white'}`}
                         >
                           {t('tourEvent')}
@@ -2537,7 +2444,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                     <div className="flex items-center justify-between">
                       <span className={labelClass}>{t('logo')}</span>
                       {formData.logo_url && (
-                        <button type="button" onClick={handleRemoveLogo} className="text-xs text-red-400 hover:text-red-300">
+                        <button type="button" disabled={uploadingImage} onClick={handleRemoveLogo} className="text-xs text-red-400 hover:text-red-300">
                           Remove
                         </button>
                       )}
@@ -2550,9 +2457,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       >
                         {t('chooseExisting')}
                       </button>
-                      <input type="file" accept="image/*" onChange={handleLogoUpload} className={`${inputClass} file:mr-4 file:py-1 file:px-3 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
+                      <input type="file" accept="image/*" disabled={uploadingImage} onChange={handleLogoUpload} className={`${inputClass} file:mr-4 file:py-1 file:px-3 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
                     </div>
-                    <input placeholder={t('pasteLogoUrl')} value={formData.logo_url} onChange={e => setFormData({...formData, logo_url: e.target.value})} className={inputClass} />
+                    <input placeholder={t('pasteLogoUrl')} disabled={uploadingImage} value={formData.logo_url} onChange={e => setFormData({...formData, logo_url: e.target.value})} className={inputClass} />
                     {formData.logo_url && (
                       <img src={formData.logo_url} alt="Logo preview" className="h-20 w-20 rounded-xl border border-white/10 bg-white object-contain p-2" />
                     )}
@@ -2581,22 +2488,22 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                 <>
                   <Field label={t('address')}><input required placeholder={t('address')} value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} className={inputClass} /></Field>
                   <div className="grid grid-cols-1 @[32rem]/editor:grid-cols-2 gap-4">
-                    <Field label={t('capacity')}><input required type="number" placeholder="e.g. 500" value={formData.capacity} onChange={e => setFormData({...formData, capacity: e.target.value})} className={inputClass} /></Field>
+                    <Field label={t('capacity')}><input type="number" min="1" step="1" placeholder={adminLanguage === "zh" ? "选填，如 500" : "Optional, e.g. 500"} value={formData.capacity} onChange={e => setFormData({...formData, capacity: e.target.value})} className={inputClass} /></Field>
                     <Field label={t('ticketUrl')}><input placeholder="e.g. ShowStart" value={formData.ticket_url} onChange={e => setFormData({...formData, ticket_url: e.target.value})} className={inputClass} /></Field>
                   </div>
                 </>
               ) : activeTab === 'rehearsal_rooms' ? (
                 <>
                   <Field label={t('address')}><input required placeholder={t('address')} value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} className={inputClass} /></Field>
-                  <Field label={t('equipment')}><textarea required placeholder="e.g. Marshall JCM900..." value={formData.equipment} onChange={e => setFormData({...formData, equipment: e.target.value})} className={`${inputClass} min-h-28 resize-y`} /></Field>
-                  <Field label={t('priceInfo')}><input required placeholder="e.g. 80元/小时" value={formData.price_info} onChange={e => setFormData({...formData, price_info: e.target.value})} className={inputClass} /></Field>
+                  <Field label={t('equipment')}><textarea placeholder="e.g. Marshall JCM900..." value={formData.equipment} onChange={e => setFormData({...formData, equipment: e.target.value})} className={`${inputClass} min-h-28 resize-y`} /></Field>
+                  <Field label={t('priceInfo')}><input placeholder="e.g. 80元/小时" value={formData.price_info} onChange={e => setFormData({...formData, price_info: e.target.value})} className={inputClass} /></Field>
                 </>
               ) : activeTab === 'spots' ? (
                 <>
                   <Field label={t('type')}><input required placeholder="e.g. 唱片店, 摇滚酒吧" value={formData.type} onChange={e => setFormData({...formData, type: e.target.value})} className={inputClass} /></Field>
                   <Field label={t('address')}><input required placeholder={t('address')} value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} className={inputClass} /></Field>
                   <div className="grid grid-cols-1 @[32rem]/editor:grid-cols-2 gap-4">
-                    <Field label={t('businessHours')}><input required placeholder={t('businessHours')} value={formData.business_hours} onChange={e => setFormData({...formData, business_hours: e.target.value})} className={inputClass} /></Field>
+                    <Field label={t('businessHours')}><input placeholder={t('businessHours')} value={formData.business_hours} onChange={e => setFormData({...formData, business_hours: e.target.value})} className={inputClass} /></Field>
                     <Field label={t('socialUrl')}><input placeholder="e.g. Xiaohongshu" value={formData.social_url} onChange={e => setFormData({...formData, social_url: e.target.value})} className={inputClass} /></Field>
                   </div>
                 </>
@@ -2620,11 +2527,23 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                   </div>
 
                   <div className="space-y-3 border border-white/5 p-3 rounded-lg bg-black/40">
+                    {formData.lineup.length > 1 && (
+                      <Field label={adminLanguage === 'zh' ? '编辑哪一天的阵容' : 'Lineup day'}>
+                        <select value={lineupDay} className={compactInputClass} onChange={event => {
+                          setLineupDay(Number(event.target.value));
+                          setLineupBandQuery('');
+                        }}>
+                          {formData.lineup.map((day, index) => (
+                            <option key={index} value={index}>{day.day || String(index + 1)}</option>
+                          ))}
+                        </select>
+                      </Field>
+                    )}
                     <div className="flex flex-wrap gap-2">
                       {mainLineupBandIds.length > 0 ? mainLineupBandIds.map((bandId, bandIndex) => {
                         const band = bands.find(b => b.band_id === bandId);
                         return (
-                          <div key={bandId} className="flex items-center gap-1 bg-white/10 text-xs px-2 py-1 rounded-full text-gray-300">
+                          <div key={bandIndex} className="flex min-w-0 max-w-full wrap-anywhere items-center gap-1 bg-white/10 text-xs px-2 py-1 rounded-full text-gray-300">
                             {band ? band.name_zh || band.name : bandId}
                             <button
                               type="button"
@@ -2640,46 +2559,12 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(180px,0.5fr)] gap-2">
-                      <input
-                        value={lineupBandQuery}
-                        onChange={e => setLineupBandQuery(e.target.value)}
-                        placeholder={t('searchBand')}
-                        className={compactInputClass}
-                      />
-                      <select
-                        value=""
-                        onChange={e => {
-                          if (!e.target.value) return;
-                          setMainLineupBandIds([...mainLineupBandIds, e.target.value]);
-                          setLineupBandQuery('');
-                        }}
-                        className={compactInputClass}
-                      >
-                        <option value="">{t('addBand')}</option>
-                        {filteredLineupBands.map(b => (
-                          <option key={b.band_id} value={b.band_id}>{b.name_zh || b.name} ({b.band_id})</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {lineupBandQuery && filteredLineupBands.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {filteredLineupBands.slice(0, 8).map(band => (
-                          <button
-                            key={band.band_id}
-                            type="button"
-                            onClick={() => {
-                              setMainLineupBandIds([...mainLineupBandIds, band.band_id]);
-                              setLineupBandQuery('');
-                            }}
-                            className="text-xs rounded-full border border-white/10 bg-white/5 px-3 py-1 text-gray-300 hover:bg-white/10 hover:text-white transition-colors"
-                          >
-                            {band.name_zh || band.name}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    <EventBandPicker
+                      bands={bands} selected={mainLineupBandIds}
+                      searchLabel={t('searchBand')} addLabel={t('addBand')}
+                      query={lineupBandQuery} setQuery={setLineupBandQuery}
+                      onAdd={id => setMainLineupBandIds([...mainLineupBandIds, id])}
+                    />
                   </div>
                 </RecordEditSection>
               )}
@@ -2697,9 +2582,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       {eventMode === 'tour' && (
                         <div className="flex justify-between items-center gap-2">
                           <input value={stop.label} onChange={e => updateStop(stopIndex, { label: e.target.value })} className="bg-transparent border-b border-white/10 px-1 py-1 text-sm text-[#ff4e00] font-mono focus:outline-none focus:border-[#ff4e00] flex-1" placeholder={`${t('stopName')}，e.g. 宁波站`} />
-                          <button type="button" onClick={() => {
+                          <button type="button" disabled={uploadingImage || formData.stops.length <= 1} className="text-gray-500 hover:text-red-400 disabled:opacity-30" onClick={() => {
                             setFormData({...formData, stops: formData.stops.filter((_, i) => i !== stopIndex)});
-                          }} className="text-gray-500 hover:text-red-400"><X size={14}/></button>
+                          }}><X size={14}/></button>
                         </div>
                       )}
 
@@ -2735,7 +2620,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                             <option key={v.venue_id} value={v.venue_id}>{v.name_zh || v.name}</option>
                           ))}
                         </select>
-                        <div className="bg-black/30 border border-white/10 rounded px-3 py-2 text-xs text-gray-400 truncate">
+                        <div className="bg-black/30 border border-white/10 rounded px-3 py-2 text-xs text-gray-400 wrap-anywhere">
                           {(() => {
                             const venue = venues.find(v => v.venue_id === stop.venue_id);
                             return venue ? `${venue.name_zh || venue.name} · ${venue.city_zh || ''}` : t('venueHint');
@@ -2751,7 +2636,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           {stop.guestBandIds.map((bandId, bandIndex) => {
                             const band = bands.find(b => b.band_id === bandId);
                             return (
-                              <div key={bandId} className="flex items-center gap-1 bg-white/10 text-xs px-2 py-1 rounded-full text-gray-300">
+                              <div key={bandIndex} className="flex min-w-0 max-w-full wrap-anywhere items-center gap-1 bg-white/10 text-xs px-2 py-1 rounded-full text-gray-300">
                                 {band ? band.name_zh || band.name : bandId}
                                 <button type="button" onClick={() => {
                                   const nextStops = [...formData.stops];
@@ -2765,75 +2650,15 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                             );
                           })}
                         </div>
-                        {(() => {
-                          const guestQuery = (guestBandQueries[stopIndex] || '').trim().toLowerCase();
-                          const guestOptions = bands.filter(band => {
-                            if (stop.guestBandIds.includes(band.band_id)) return false;
-                            if (!guestQuery) return true;
-                            return band.band_id?.toLowerCase().includes(guestQuery) ||
-                              band.name?.toLowerCase().includes(guestQuery) ||
-                              band.name_zh?.toLowerCase().includes(guestQuery);
-                          });
-
-                          return (
-                            <div className="space-y-2">
-                              <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(180px,0.5fr)] gap-2">
-                                <input
-                                  value={guestBandQueries[stopIndex] || ''}
-                                  onChange={e => setGuestBandQueries(prev => ({ ...prev, [stopIndex]: e.target.value }))}
-                                  placeholder={t('searchGuest')}
-                                  className={compactInputClass}
-                                />
-                                <select
-                                  value=""
-                                  onChange={e => {
-                                    if (!e.target.value) return;
-                                    const nextStops = [...formData.stops];
-                                    if (!nextStops[stopIndex].guestBandIds.includes(e.target.value)) {
-                                      nextStops[stopIndex] = {
-                                        ...nextStops[stopIndex],
-                                        guestBandIds: [...nextStops[stopIndex].guestBandIds, e.target.value]
-                                      };
-                                    }
-                                    setFormData({...formData, stops: nextStops});
-                                    setGuestBandQueries(prev => ({ ...prev, [stopIndex]: '' }));
-                                  }}
-                                  className={compactInputClass}
-                                >
-                                  <option value="">{t('addGuest')}</option>
-                                  {guestOptions.map(b => (
-                                    <option key={b.band_id} value={b.band_id}>{b.name_zh || b.name} ({b.band_id})</option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              {guestQuery && guestOptions.length > 0 && (
-                                <div className="flex flex-wrap gap-2">
-                                  {guestOptions.slice(0, 8).map(band => (
-                                    <button
-                                      key={band.band_id}
-                                      type="button"
-                                      onClick={() => {
-                                        const nextStops = [...formData.stops];
-                                        if (!nextStops[stopIndex].guestBandIds.includes(band.band_id)) {
-                                          nextStops[stopIndex] = {
-                                            ...nextStops[stopIndex],
-                                            guestBandIds: [...nextStops[stopIndex].guestBandIds, band.band_id]
-                                          };
-                                        }
-                                        setFormData({...formData, stops: nextStops});
-                                        setGuestBandQueries(prev => ({ ...prev, [stopIndex]: '' }));
-                                      }}
-                                      className="text-xs rounded-full border border-white/10 bg-white/5 px-3 py-1 text-gray-300 hover:bg-white/10 hover:text-white transition-colors"
-                                    >
-                                      {band.name_zh || band.name}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })()}
+                        <div className="space-y-2">
+                          <EventBandPicker
+                            bands={bands} selected={stop.guestBandIds}
+                            searchLabel={t('searchGuest')} addLabel={t('addGuest')}
+                            query={guestBandQueries[stopIndex] || ''}
+                            setQuery={value => setGuestBandQueries(prev => ({ ...prev, [stopIndex]: value }))}
+                            onAdd={id => updateStop(stopIndex, { guestBandIds: [...stop.guestBandIds, id] })}
+                          />
+                        </div>
                       </div>
 
                       <div className="space-y-2">
@@ -2881,11 +2706,11 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           <div key={photoIndex} className="space-y-2 rounded-lg border border-white/5 bg-black/30 p-3">
                             <div className="grid grid-cols-[1fr_auto] gap-2 items-center">
                               <input placeholder={t('photoTitle')} value={photo.title} onChange={e => updateRecapPhoto(stopIndex, photoIndex, { title: e.target.value })} className={compactInputClass} />
-                              <button type="button" onClick={() => removeRecapPhoto(stopIndex, photoIndex)} className="text-gray-500 hover:text-red-400"><X size={14}/></button>
+                              <button type="button" disabled={uploadingImage} onClick={() => removeRecapPhoto(stopIndex, photoIndex)} className="text-gray-500 hover:text-red-400"><X size={14}/></button>
                             </div>
                             <input placeholder={t('caption')} value={photo.caption} onChange={e => updateRecapPhoto(stopIndex, photoIndex, { caption: e.target.value })} className={compactInputClass} />
                             <div className="grid grid-cols-1 @[35rem]/editor:grid-cols-[1fr_auto] gap-2">
-                              <input placeholder={t('photoImageUrl')} value={photo.image_url} onChange={e => updateRecapPhoto(stopIndex, photoIndex, { image_url: e.target.value })} className={compactInputClass} />
+                              <input placeholder={t('photoImageUrl')} disabled={uploadingImage} value={photo.image_url} onChange={e => updateRecapPhoto(stopIndex, photoIndex, { image_url: e.target.value })} className={compactInputClass} />
                               <div className="flex flex-col sm:flex-row gap-2">
                                 <button
                                   type="button"
@@ -2894,7 +2719,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                                 >
                                   {t('chooseExisting')}
                                 </button>
-                                <input type="file" accept="image/*" onChange={e => handleRecapPhotoUpload(stopIndex, photoIndex, e)} className={`${compactInputClass} @[35rem]/editor:w-44 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
+                                <input type="file" accept="image/*" disabled={uploadingImage} onChange={e => handleRecapPhotoUpload(stopIndex, photoIndex, e)} className={`${compactInputClass} @[35rem]/editor:w-44 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
                               </div>
                             </div>
                             {photo.image_url && (
@@ -2931,13 +2756,13 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           onChange={e => updateQrCode(qrIndex, { title: e.target.value })}
                           className="bg-transparent border-b border-white/10 px-1 py-1 text-sm text-[#ff4e00] font-mono focus:outline-none focus:border-[#ff4e00] flex-1"
                         />
-                        <button type="button" onClick={() => removeQrCode(qrIndex)} className="text-gray-500 hover:text-red-400"><X size={14}/></button>
+                        <button type="button" disabled={uploadingImage} onClick={() => removeQrCode(qrIndex)} className="text-gray-500 hover:text-red-400"><X size={14}/></button>
                       </div>
 
                       <div className="grid grid-cols-1 @[35rem]/editor:grid-cols-[1fr_auto] gap-2">
                         <input
                           placeholder={t('qrImageUrl')}
-                          value={qrCode.image_url}
+                          disabled={uploadingImage} value={qrCode.image_url}
                           onChange={e => updateQrCode(qrIndex, { image_url: e.target.value })}
                           className={compactInputClass}
                         />
@@ -2952,7 +2777,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           <input
                             type="file"
                             accept="image/*"
-                            onChange={e => handleQrImageUpload(qrIndex, e)}
+                            disabled={uploadingImage} onChange={e => handleQrImageUpload(qrIndex, e)}
                             className={`${compactInputClass} @[35rem]/editor:w-44 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`}
                           />
                         </div>
@@ -2974,7 +2799,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                 <RecordEditSection id="event-json" title={t('eventJson')}>
                   <div className="flex flex-wrap justify-end gap-2">
                       <button type="button" onClick={refreshEventJson} className="text-xs bg-white/10 hover:bg-white/15 text-gray-200 rounded px-3 py-1 transition-colors">{t('generate')}</button>
-                      <button type="button" onClick={applyEventJson} className="text-xs bg-[#ff4e00] hover:bg-[#ff6a2b] text-white rounded px-3 py-1 transition-colors">{t('apply')}</button>
+                      <button type="button" disabled={uploadingImage} onClick={applyEventJson} className="text-xs bg-[#ff4e00] hover:bg-[#ff6a2b] text-white rounded px-3 py-1 transition-colors">{t('apply')}</button>
                   </div>
                   <textarea
                     aria-label={t('eventJson')}
@@ -3017,10 +2842,10 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       >
                         {t('chooseExisting')}
                       </button>
-                      <input type="file" accept="image/*" onChange={handleImageUpload} className={`${inputClass} file:mr-4 file:py-1 file:px-3 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
+                      <input type="file" accept="image/*" disabled={uploadingImage} onChange={handleImageUpload} className={`${inputClass} file:mr-4 file:py-1 file:px-3 file:rounded file:border-0 file:text-xs file:bg-white/10 file:text-white hover:file:bg-white/20`} />
                     </div>
                   ) : (
-                    <input placeholder={t('imageUrlPlaceholder')} value={formData.image_url} onChange={e => setFormData({...formData, image_url: e.target.value})} className={inputClass} />
+                    <input placeholder={t('imageUrlPlaceholder')} disabled={uploadingImage} value={formData.image_url} onChange={e => setFormData({...formData, image_url: e.target.value})} className={inputClass} />
                   )}
                 </div>
                 {formData.image_url && (
@@ -3028,7 +2853,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                     <img src={formData.image_url} alt="Preview" className="h-20 w-auto rounded border border-white/10 object-cover" />
                     <button
                       type="button"
-                      onClick={handleRemoveImage}
+                      disabled={uploadingImage} onClick={handleRemoveImage}
                       className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 hover:bg-red-600 shadow-lg transition-colors"
                       title="Remove Image"
                     >
@@ -3086,19 +2911,20 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         </div>
       </div>
 
-      <BulkImportModal
-        isOpen={isBulkImportOpen}
-        onClose={() => setIsBulkImportOpen(false)}
+      {BulkImportModal && <BulkImportModal
+        isOpen
+        onClose={() => setBulkImportModal(null)}
         activeTab={activeTab}
         currentList={currentList}
         locations={locations}
         token={token}
+        onPartialImport={fetchData}
         onImportComplete={() => {
-          setIsBulkImportOpen(false);
+          setBulkImportModal(null);
           fetchData();
           showMessage('Bulk import successful', 'success');
         }}
-      />
+      />}
 
       {!isAccountTab && assetPicker}
     </div>

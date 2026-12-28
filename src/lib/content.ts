@@ -51,9 +51,9 @@ export const emptyDraft = (contentType: ContentType = "article"): PostDraft => (
   updatedAt: null
 });
 
-export const tokenHeaders = () => {
-  const token = localStorage.getItem("adminToken");
-  return token ? { Authorization: `Bearer ${token}` } : {};
+export const tokenHeaders = (token: string | null) => {
+  if (!token || localStorage.getItem("adminToken") !== token) throw new Error("账号已切换，请重新打开页面。");
+  return { Authorization: `Bearer ${token}` };
 };
 
 export const postStatus = (post: Post) => {
@@ -69,15 +69,16 @@ export const statusMeta = {
   archived: { label: "已归档", className: "text-white/42 border-white/10 bg-black/15" }
 };
 
+const postDate = new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" });
+const postTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false
+});
+
 export const formatPostDate = (value?: string | null, withTime = false) => {
   if (!value) return "未发布";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "未设置";
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "short",
-    day: "numeric",
-    ...(withTime ? { hour: "2-digit", minute: "2-digit", hour12: false } : {})
-  }).format(date);
+  return (withTime ? postTime : postDate).format(date);
 };
 
 export const dateTimeInputValue = (value?: string | null) => {

@@ -1,0 +1,450 @@
+// Run with node --test scripts/server-regression.test.mjs.
+// Spawn a fresh local-only service with disposable DB, files and credentials.
+// Never inherit a .env, deploy paths, signing keys or real user sessions.
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import Database from 'better-sqlite3';
+import jwt from 'jsonwebtoken';
+
+const root = mkdtempSync(path.join(tmpdir(), 'map-regression-'));
+const dbPath = path.join(root, 'test.db');
+const uploads = path.join(root, 'uploads');
+const players = path.join(root, 'players');
+const adminKey = randomUUID();
+const userKey = randomUUID();
+const admin = jwt.sign({ role: 'admin', username: 'admin' }, adminKey);
+const label = jwt.sign({ role: 'label', accountId: 1 }, adminKey);
+const viewer = jwt.sign({ role: 'user', userId: 1 }, userKey);
+let db, server, api;
+
+before(async () => {
+  const entry = fileURLToPath(new URL('../server.ts', import.meta.url));
+  // PATH contains only this directory. The fake git binary creates a tiny
+  // HTML fixture, never executes Git or opens a network connection.
+  writeFileSync(path.join(root, 'git'), `#!${process.execPath}
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const directory = process.argv.at(-1);
+    if (path.dirname(directory) !== process.env.PLAYER_SITES_DIR) process.exit(1);
+    fs.mkdirSync(directory);
+    fs.writeFileSync(path.join(directory, 'index.html'), 'new');
+    if (fs.existsSync('hold')) {
+      fs.writeFileSync('ready', '');
+      const interval = setInterval(() => { if (!fs.existsSync('hold')) clearInterval(interval); }, 10);
+      setTimeout(() => process.exit(1), 4000).unref();
+    }
+  `, { mode: 0o700 });
+  const preflight = path.join(root, 'fixture.mjs');
+  writeFileSync(preflight, `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    globalThis.fetch = () => { throw new Error('External requests disabled in fixtures'); };
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (fs.existsSync('fail-swap') && path.basename(from).startsWith('.sync-')) throw new Error('Fixture failed swap');
+      return rename(from, to);
+    };
+  `);
+  server = spawn(process.execPath, ['--import', pathToFileURL(preflight).href, '--import', import.meta.resolve('tsx'), entry], {
+    cwd: root, stdio: ['ignore', 'pipe', 'inherit'],
+    env: {
+      NODE_ENV: 'production', HOST: '127.0.0.1', PORT: '0', PATH: root,
+      DATABASE_PATH: dbPath, UPLOADS_DIR: uploads, PLAYER_SITES_DIR: players,
+      ADMIN_PASSWORD_HASH: randomUUID(), JWT_SECRET: adminKey, USER_JWT_SECRET: userKey,
+      APPLE_CLIENT_ID: 'fixture.invalid',
+    },
+  });
+  await new Promise((resolve, reject) => {
+    let log = '';
+    server.once('error', reject);
+    server.once('exit', code => reject(new Error(`Server exited with ${code}`)));
+    server.stdout.on('data', chunk => {
+      if (api) return;
+      log += chunk;
+      const port = log.match(/Server running on http:\/\/localhost:(\d+)\s/);
+      if (port) {
+        api = `http://127.0.0.1:${port[1]}/api`;
+        resolve();
+      }
+    });
+  });
+  db = new Database(dbPath, { fileMustExist: true });
+  db.exec(`
+    INSERT INTO accounts (id, account_type, username, display_name, password_hash)
+      VALUES (1, 'label', 'test-label', '测试厂牌', 'fixture');
+    INSERT INTO users(id, display_name) VALUES (1, '听众');
+    UPDATE bands SET label_account_id = 1;
+    INSERT INTO band_cheers(user_id, band_id) SELECT 1, id FROM bands WHERE band_id = 'hedgehog';
+  `);
+  await writeEvent('', concert);
+  await writeEvent('', { ...concert, slug: 'two' });
+}, { timeout: 20000 });
+
+after(async () => {
+  db?.close();
+  if (server?.pid && server.exitCode == null && !server.signalCode) {
+    const exited = once(server, 'exit');
+    server.kill();
+    await exited;
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+async function request(url, { method = 'GET', token, body, status = 200 } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body != null && !(body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(body);
+  }
+  const response = await fetch(api + url, { method, headers, body, redirect: 'error', signal: AbortSignal.timeout(8000) });
+  const data = await response.json();
+  assert.equal(response.status, status, `${method} ${url} returned ${response.status} ${data?.error ?? ''}`);
+  if (token) assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+  return data;
+}
+
+const concert = {
+  slug: 'one', title: '测试演出', date_str: '2026', location: '北京', address: '测试地址', description: '测试介绍',
+  is_active: true, label_account_id: 1,
+  lineup: [{ day: '第一天', bandIds: ['hedgehog', 'carsick-cars', 'hedgehog'] }],
+  stops: [{ venue_id: 'school-bar', guestBandIds: ['hedgehog'] }],
+};
+
+const writeEvent = (url, body, status = 200, token = admin) => request('/featured_events' + url, {
+  method: url ? 'PUT' : 'POST', token, body, status,
+});
+
+test('failed edits and label edits preserve the featured slot', async () => {
+  const { id } = await request('/featured_events/one');
+  await writeEvent('/' + id, concert);
+  await writeEvent('', concert, 400);
+  await writeEvent('/99999', { ...concert, slug: 'missing' }, 404);
+  await writeEvent('/' + id, { ...concert, is_active: false, title: '厂牌修改' }, 200, label);
+  assert.equal((await request('/featured_events/active')).title, '厂牌修改');
+  const second = await request('/featured_events/two');
+  await writeEvent('/' + second.id, { ...concert, slug: 'two' });
+  await writeEvent('/' + second.id, concert, 400);
+  assert.equal((await request('/featured_events/active')).id, second.id);
+  assert.equal(db.prepare('SELECT count(*) FROM featured_events WHERE is_active = 1').pluck().get(), 1);
+  const csv = await writeEvent('', { title: '第三场', location: '成都', date_str: '2027', intro: 'CSV 介绍' });
+  assert.equal((await request('/featured_events/' + csv.id)).description, 'CSV 介绍');
+});
+
+test('event, label and band responses preserve order and separate liked state by listener', async () => {
+  const active = await request('/featured_events/active', { token: viewer });
+  assert.deepEqual(active.lineup[0].bands.map(b => b.id), concert.lineup[0].bandIds);
+  assert.equal(active.stops[0].venue.id, 'school-bar');
+  assert.equal(active.stops[0].guestBands[0].label.display_name, '测试厂牌');
+  assert.equal(active.stops[0].guestBands[0].viewerHasCheered, true);
+  const guest = await request('/featured_events/two');
+  assert.equal(guest.lineup[0].bands[0].cheerCount, 1);
+  assert.equal(guest.lineup[0].bands[0].viewerHasCheered, false);
+  const bands = await request('/bands', { token: viewer });
+  const band = bands.find(b => b.band_id === 'hedgehog');
+  assert.equal(band.viewerHasCheered, true);
+  assert.equal(band.id, active.stops[0].guestBands[0].dbId);
+  assert.equal(band.label.display_name, '测试厂牌');
+  assert.ok(!('public_slug' in band));
+  const { events } = await request('/labels/test-label/archive');
+  assert.equal(events[0].slug, 'two');
+  assert.equal(events[1].slug, 'one');
+  db.prepare('UPDATE featured_events SET lineup = ?, stops = ? WHERE slug = ?')
+    .run('[null,{"bandIds":"typo"},{"bandIds":["missing","hedgehog"]}]', '[null,{"venue_id":"missing"}]', 'one');
+  const legacy = (await request('/events/archive')).events.find(row => row.slug === 'one');
+  assert.deepEqual(legacy.lineup[0].bands, []);
+  assert.equal(legacy.lineup[1].bands[0].id, 'hedgehog');
+  assert.equal(legacy.stops[0].venue, null);
+});
+
+test('feed, post and bookmarks agree on scheduled visibility without deleting saves', async () => {
+  db.exec(`
+    INSERT INTO posts(slug, title, content_type, status, featured_event_id) SELECT 'published','测试','event','published',id FROM featured_events WHERE slug = 'two';
+    INSERT INTO posts(slug, title, content_type, status, published_at) VALUES ('later', '未来', 'article', 'published', datetime('now', '+1 day'));
+    INSERT INTO user_saved_posts(user_id, post_id) SELECT 1, id FROM posts;
+  `);
+  const { posts } = await request('/feed?limit=1.5', { token: viewer });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].viewerHasSaved, true);
+  assert.equal(posts[0].event.slug, 'two');
+  assert.deepEqual((await request('/account/bookmarks', { token: viewer })).posts, posts);
+  await request('/posts/later', { status: 404 });
+  const id = db.prepare("SELECT id FROM posts WHERE slug = 'later'").pluck().get();
+  await request('/account/bookmarks/' + id, { method: 'POST', token: viewer, status: 404 });
+  db.prepare('UPDATE posts SET published_at = NULL WHERE id = ?').run(id);
+  assert.equal((await request('/account/bookmarks', { token: viewer })).posts.length, 2);
+});
+
+test('upload paths, nested inventories and shared images stay consistent', async () => {
+  for (const [url, prefix] of [
+    ['/upload', '/uploads/'],
+    ['/events/one/upload/qr', '/uploads/events/one/qr/'],
+    ['/events/one/upload/recap/first', '/uploads/events/one/recap/first/'],
+  ]) {
+    const body = new FormData();
+    body.set('image', new Blob(['fixture'], { type: 'image/png' }), 'fixture.png');
+    const result = await request(url, { token: admin, body, method: 'POST' });
+    assert.ok(result.url.startsWith(prefix));
+  }
+  const url = '/uploads/shared.png';
+  writeFileSync(path.join(uploads, 'shared.png'), 'fixture');
+  db.prepare('UPDATE bands SET image_url = ? WHERE band_id = ?').run(url, 'hedgehog');
+  const { summary, assets } = await request('/admin/assets', { token: admin });
+  assert.equal(summary.totalCount, 4);
+  assert.equal(summary.usedCount, 1);
+  assert.equal(assets.find(asset => asset.url === url).used, true);
+  await request('/admin/assets', { token: admin, method: 'DELETE', body: { url }, status: 409 });
+  assert.ok(existsSync(path.join(uploads, 'shared.png')));
+  const { lastInsertRowid } = db.prepare("INSERT INTO album_players(slug, title, github_url, site_url) VALUES ('test', 'Test', '', '')").run();
+  const storage = () => request('/album_players/' + lastInsertRowid + '/storage', { token: admin });
+  assert.deepEqual(await storage(), { synced: false, bytes: 0, file_count: 0 });
+  mkdirSync(path.join(players, 'test', 'nested'), { recursive: true });
+  writeFileSync(path.join(players, 'test', 'nested', 'example.txt'), 'example');
+  assert.deepEqual(await storage(), { synced: true, bytes: 7, file_count: 1 });
+});
+
+test('invalid forms return JSON errors and the service remains responsive', async () => {
+  await request('/login', { body: { password: 123 }, method: 'POST', status: 400 });
+  await request('/accounts', { token: admin, body: { username: [] }, method: 'POST', status: 400 });
+  await request('/accounts/1', { token: admin, method: 'PUT', body: {
+    account_type: 'label', username: 'test-label', display_name: '已修改',
+  } });
+  assert.equal(db.prepare('SELECT password_hash FROM accounts WHERE id = 1').pluck().get(), 'fixture');
+  assert.equal((await request('/featured_events/two')).label.display_name, '已修改');
+  assert.equal((await request('/account/me', { token: viewer })).user.displayName, '听众');
+});
+
+test('competing writes cannot replace, remove or redirect a syncing player', { skip: process.platform === 'win32' }, async () => {
+  const body = { slug: 'live', title: '目录测试', github_url: 'https://github.com/example/fixture' };
+  const { id } = await request('/album_players', { token: admin, method: 'POST', body });
+  const endpoint = '/album_players/' + id;
+  const read = slug => readFileSync(path.join(players, slug, 'index.html'), 'utf8');
+  const row = () => db.prepare('SELECT slug, site_url FROM album_players WHERE id = ?').get(id);
+  writeFileSync(path.join(players, 'live', 'index.html'), 'old');
+  const hold = path.join(root, 'hold');
+  writeFileSync(hold, '');
+  const renamed = { ...body, slug: 'renamed' };
+  const pending = request(endpoint, { token: admin, method: 'PUT', body: renamed });
+  try {
+    for (let i = 0; i < 200 && !existsSync(path.join(root, 'ready')); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(existsSync(path.join(root, 'ready')));
+    await request(endpoint, { method: 'DELETE', token: admin, status: 409 });
+    await request(endpoint + '/sync', { method: 'POST', token: admin, status: 409 });
+    await request('/album_players', { method: 'POST', token: admin, body: renamed, status: 409 });
+    assert.equal(read('live'), 'old');
+    assert.equal(row().slug, 'live');
+  } finally {
+    rmSync(hold);
+    await pending;
+  }
+  assert.equal(read('renamed'), 'new');
+  assert.equal(row().site_url, '/player-sites/renamed/index.html');
+  assert.ok(!existsSync(path.join(players, 'live')));
+
+  writeFileSync(path.join(players, 'renamed', 'index.html'), 'working');
+  writeFileSync(path.join(root, 'fail-swap'), '');
+  await request(endpoint, { method: 'PUT', token: admin, body, status: 400 });
+  await request(endpoint + '/sync', { method: 'POST', token: admin, status: 400 });
+  assert.equal(read('renamed'), 'working');
+  assert.equal(row().slug, 'renamed');
+  rmSync(path.join(root, 'fail-swap'));
+  await request(endpoint + '/sync', { method: 'POST', token: admin });
+  assert.equal(read('renamed'), 'new');
+  await request(endpoint, { method: 'DELETE', token: admin });
+  assert.ok(!existsSync(path.join(players, 'renamed')));
+  assert.equal(row(), undefined);
+});
+
+test('a new or renamed player never claims an existing directory, even between clone and save', { skip: process.platform === 'win32' }, async () => {
+  const body = { slug: 'unregistered', title: '测试', github_url: 'https://github.com/example/fixture' };
+  const create = () => request('/album_players', { method: 'POST', token: admin, body, status: 409 });
+  const directory = path.join(players, body.slug);
+  const file = path.join(directory, 'index.html');
+  rmSync(path.join(root, 'ready'), { force: true });
+  writeFileSync(path.join(root, 'hold'), '');
+  const pending = create();
+  try {
+    for (let i = 0; i < 200 && !existsSync(path.join(root, 'ready')); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(existsSync(path.join(root, 'ready')));
+    mkdirSync(directory);
+    writeFileSync(file, 'untouched');
+  } finally {
+    rmSync(path.join(root, 'hold'));
+    await pending;
+  }
+  await create();
+  const { id } = await request('/album_players', { method: 'POST', token: admin, body: { ...body, slug: 'valid' } });
+  await request('/album_players/' + id, { method: 'PUT', token: admin, body, status: 409 });
+  assert.equal(readFileSync(file, 'utf8'), 'untouched');
+  assert.equal(readFileSync(path.join(players, 'valid', 'index.html'), 'utf8'), 'new');
+  assert.equal(db.prepare('SELECT slug FROM album_players WHERE id = ?').pluck().get(id), 'valid');
+  assert.equal(db.prepare('SELECT 1 FROM album_players WHERE slug = ?').get(body.slug), undefined);
+});
+
+test('legacy slugs sharing a normalized path cannot overwrite or delete one another', { skip: process.platform === 'win32' }, async () => {
+  const insert = db.prepare("INSERT INTO album_players(slug, title, github_url, site_url) VALUES (?, 'Test', 'https://github.com/example/fixture', '')");
+  const first = insert.run('Old Alias').lastInsertRowid;
+  const second = insert.run('old-alias').lastInsertRowid;
+  const directory = path.join(players, 'old-alias');
+  mkdirSync(directory);
+  writeFileSync(path.join(directory, 'index.html'), 'legacy');
+  for (const id of [first, second]) {
+    await request('/album_players/' + id + '/sync', { token: admin, method: 'POST', status: 409 });
+    await request('/album_players/' + id, { token: admin, method: 'DELETE', status: 409 });
+    assert.ok(db.prepare('SELECT 1 FROM album_players WHERE id = ?').get(id));
+  }
+  assert.equal(readFileSync(path.join(directory, 'index.html'), 'utf8'), 'legacy');
+});
+
+test('account registration, login and password updates return the same user', async () => {
+  const username = '测试用户';
+  const password = randomUUID();
+  const newPassword = randomUUID();
+  const credentials = (action, body, token, status = 200) => request('/auth/password/' + action, {
+    method: 'POST', body, token, status,
+  });
+  const session = await credentials('register', { username, password }, undefined, 201);
+  assert.equal(session.needsCredentials, false);
+  assert.equal(session.user.username, username);
+  const { user } = await request('/account/me', { token: session.token });
+  assert.deepEqual(user, session.user);
+  await credentials('change', { currentPassword: password, newPassword }, session.token);
+  const next = await credentials('login', { username, password: newPassword });
+  assert.deepEqual(next.user, user);
+});
+
+test('editing a removed map record is reported instead of claiming success', async () => {
+  for (const resource of ['bands', 'venues', 'rehearsal_rooms', 'spots']) {
+    await request('/' + resource + '/99999', { method: 'PUT', token: admin, body: {}, status: 404 });
+  }
+});
+
+test('post edits reject stale saves, archives and deletes without dropping newer text or bookmarks', async () => {
+  const original = { title: 'First', slug: 'editing', body: 'Original', status: 'published', contentType: 'article' };
+  const { id } = await request('/admin/posts', { token: admin, method: 'POST', status: 201, body: original });
+  const path = '/admin/posts/' + id;
+  const read = async () => (await request(path, { token: admin })).post;
+  const first = await read();
+  const stale = { ...first, expectedUpdatedAt: first.updatedAt };
+  const { updatedAt } = await request(path, { token: admin, method: 'PUT', body: { ...stale, body: 'New content' } });
+  assert.ok(updatedAt && updatedAt !== first.updatedAt);
+  db.prepare('INSERT INTO user_saved_posts(user_id,post_id) VALUES (1,?)').run(id);
+  for (const method of ['PUT', 'PATCH', 'DELETE']) {
+    await request(path, { token: admin, method, body: { ...stale, status: 'archived' }, status: 409 });
+  }
+  assert.ok(db.prepare('SELECT 1 FROM user_saved_posts WHERE post_id=?').get(id));
+  assert.equal((await read()).status, 'published');
+  await request(path, { token: admin, method: 'PATCH', body: { status: 'archived', expectedUpdatedAt: updatedAt, body: 'Stale' } });
+  const archived = await read();
+  assert.equal(archived.status, 'archived');
+  assert.equal(archived.body, 'New content');
+  assert.notEqual(archived.updatedAt, updatedAt);
+  await request(path, { token: admin, method: 'PUT', body: original });
+  assert.equal((await read()).body, original.body);
+  await request(path, { token: admin, method: 'DELETE' });
+});
+
+test('updating band contact details preserves the label, visible name and listener state', async () => {
+  const find = async () => (await request('/bands', { token: viewer })).find(row => row.band_id === 'hedgehog');
+  const band = await find();
+  const contact = 'test@music.example';
+  await request('/bands/' + band.id, { method: 'PUT', token: admin, body: { ...band, contact_info: contact } });
+  const edited = await find();
+  assert.equal(edited.contact_info, contact);
+  assert.deepEqual({ ...edited, contact_info: band.contact_info }, band);
+});
+
+test('guest lists revalidate across both local and external writes and never mix viewer state', async () => {
+  const getGuest = () => request('/bands');
+  const band = rows => rows.find(row => row.band_id === 'hedgehog');
+  const initial = band(await getGuest());
+  const detail = '/bands/' + initial.id + '/cheers';
+  assert.equal(initial.viewerHasCheered, false);
+  assert.equal(band(await request('/bands', { token: viewer })).viewerHasCheered, true);
+  assert.deepEqual(band(await getGuest()), initial);
+
+  const first = await fetch(api + '/bands');
+  const etag = first.headers.get('etag');
+  assert.ok(etag);
+  assert.match(first.headers.get('vary'), /Authorization/);
+  assert.deepEqual(band(await first.json()), initial);
+  const headers = { 'If-None-Match': etag, 'Cache-Control': 'max-age=0' };
+  assert.equal((await fetch(api + '/bands', { headers })).status, 304);
+
+  await request(detail, { method: 'DELETE', token: viewer });
+  const changed = await fetch(api + '/bands', { headers });
+  assert.equal(changed.status, 200);
+  assert.equal(band(await changed.json()).cheerCount, initial.cheerCount - 1);
+  await request(detail, { method: 'POST', token: viewer, status: 201 });
+  assert.deepEqual(band(await getGuest()), initial);
+
+  // The test DB handle is a second connection, not the server's writer.
+  const archive = async () => (await request('/events/archive')).events.find(event => event.slug === 'two');
+  const old = await archive();
+  assert.deepEqual(await archive(), old);
+  db.prepare('UPDATE accounts SET display_name = ? WHERE id = 1').run('新厂牌名');
+  assert.equal((await archive()).label.display_name, '新厂牌名');
+  assert.equal(band(await getGuest()).label.display_name, '新厂牌名');
+  db.prepare('UPDATE accounts SET display_name = ? WHERE id = 1').run(initial.label.display_name);
+});
+
+test('repeated post reads always check the exact body, publication and viewer', async () => {
+  const id = db.prepare("INSERT INTO posts(slug,title,body,content_type,status) VALUES ('memo','Test',?,'article','published')")
+    .run('<p>first</p><script>ignored</script>').lastInsertRowid;
+  const read = async token => (await request('/posts/memo', { token })).post;
+  assert.equal((await read()).body, '<p>first</p>');
+  await request('/account/bookmarks/' + id, { method: 'POST', token: viewer, status: 201 });
+  assert.equal((await read(viewer)).viewerHasSaved, true);
+  assert.equal((await read()).viewerHasSaved, false);
+  db.prepare('UPDATE posts SET body = ? WHERE id = ?').run('<p>changed</p><iframe>ignored</iframe>', id);
+  assert.equal((await read()).body, '<p>changed</p>ignored');
+  db.prepare("UPDATE posts SET status = 'archived' WHERE id = ?").run(id);
+  await request('/posts/memo', { status: 404 });
+});
+
+test('app user pagination orders equal timestamps and preserves identity, status and nickname filters', async () => {
+  const insert = db.prepare('INSERT INTO users(display_name, status) VALUES (?, ?)');
+  const ids = db.transaction(() => Array.from({ length: 52 }, (_, n) =>
+    insert.run('PageSample-' + n, n === 0 ? 'deleted' : 'active').lastInsertRowid))();
+  db.prepare("INSERT INTO auth_identities(user_id, provider, provider_subject) VALUES (?, 'apple', 'fixture-subject')").run(ids[51]);
+  const page = n => request('/admin/app-users?q=pagesample&page=' + n, { token: admin });
+  const first = await page(0), second = await page(1);
+  assert.deepEqual(first.users.map(row => row.id), ids.slice(2).reverse());
+  assert.equal(first.users[0].hasApple, true);
+  assert.equal(first.users[1].hasApple, false);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(second.users.map(row => row.id), [ids[1]]);
+  assert.equal(second.hasMore, false);
+});
+
+test('only fingerprinted build outputs are immutable, never a fallback response or editable files', async () => {
+  for (const name of ['dist/assets/app-12Efgh_X.js', 'dist/assets/style-1234AbCd.css', 'dist/assets/plain.js',
+    'dist/index.html', 'dist/brand/icon-1234AbCd.png', 'uploads/photo-1234AbCd.png', 'players/file-1234AbCd.js']) {
+    const file = path.join(root, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, 'sample');
+  }
+  const headers = async url => {
+    const response = await fetch(new URL(url, api));
+    assert.equal(await response.text(), 'sample');
+    return response.headers.get('cache-control') || '';
+  };
+  for (const url of ['/assets/app-12Efgh_X.js', '/assets/style-1234AbCd.css']) {
+    assert.equal(await headers(url), 'public, max-age=31536000, immutable');
+  }
+  for (const url of ['/assets/plain.js', '/assets/missing-1234AbCd.js', '/', '/events', '/brand/icon-1234AbCd.png',
+    '/uploads/photo-1234AbCd.png', '/player-sites/file-1234AbCd.js']) {
+    assert.doesNotMatch(await headers(url), /immutable/);
+  }
+});

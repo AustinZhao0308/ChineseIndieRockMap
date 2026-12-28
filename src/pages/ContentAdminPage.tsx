@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import ProgressiveRows from "../components/ProgressiveRows";
+import { useSession } from "../hooks/useSession";
+import { useRef, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Archive, ChevronRight, Copy, Eye, FilePlus2, MoreHorizontal, Pencil, Search, Trash2 } from "lucide-react";
 import { ContentType, Post, composerContentTypes, contentTypeMeta, formatPostDate, postStatus, statusMeta, tokenHeaders } from "../lib/content";
@@ -19,6 +21,7 @@ const typeFilters: { value: "all" | ContentType; label: string }[] = [
 ];
 
 export default function ContentAdminPage() {
+  const { adminToken } = useSession();
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -28,30 +31,37 @@ export default function ContentAdminPage() {
   const [isCreateMenuOpen, setIsCreateMenuOpen] = useState(false);
   const [openActionID, setOpenActionID] = useState<number | null>(null);
 
+  const pending = useRef<AbortController | null>(null);
   const load = async () => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    setError("");
     setLoading(true);
     try {
-      const response = await fetch("/api/admin/posts", { headers: tokenHeaders() });
+      const response = await fetch("/api/admin/posts", { signal, headers: tokenHeaders(adminToken) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "没有内容管理权限，请使用管理员账号登录。");
-      setPosts(data.posts || []);
+      if (!signal.aborted) setPosts(data.posts || []);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "加载失败");
+      if (!signal.aborted) setError(loadError instanceof Error ? loadError.message : "加载失败");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); return () => pending.current?.abort(); }, []);
 
   const visiblePosts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
+    if (!normalizedQuery && statusFilter === "all" && typeFilter === "all") return posts;
     return posts.filter(post => {
-      const derivedStatus = postStatus(post);
-      const matchesStatus = statusFilter === "all" || derivedStatus === statusFilter;
-      const matchesType = typeFilter === "all" || post.contentType === typeFilter;
+      if (statusFilter !== "all" && postStatus(post) !== statusFilter) return false;
+      if (typeFilter !== "all" && post.contentType !== typeFilter) return false;
+      if (!normalizedQuery) return true;
       const haystack = [post.title, post.summary, post.sourceName, post.city, ...post.tags].filter(Boolean).join(" ").toLowerCase();
-      return matchesStatus && matchesType && (!normalizedQuery || haystack.includes(normalizedQuery));
+      return haystack.includes(normalizedQuery);
     });
   }, [posts, query, statusFilter, typeFilter]);
 
@@ -59,13 +69,13 @@ export default function ContentAdminPage() {
     setOpenActionID(null);
     try {
       const response = await fetch(`/api/admin/posts/${post.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", ...tokenHeaders() },
-        body: JSON.stringify({ ...post, status: "archived" })
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...tokenHeaders(adminToken) },
+        body: JSON.stringify({ status: "archived", expectedUpdatedAt: post.updatedAt })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "归档失败");
-      await load();
+      if (!pending.current?.signal.aborted) await load();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "归档失败");
     }
@@ -75,10 +85,14 @@ export default function ContentAdminPage() {
     setOpenActionID(null);
     if (!window.confirm(`删除“${post.title}”？此操作不可撤销。`)) return;
     try {
-      const response = await fetch(`/api/admin/posts/${post.id}`, { method: "DELETE", headers: tokenHeaders() });
+      const response = await fetch(`/api/admin/posts/${post.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", ...tokenHeaders(adminToken) },
+        body: JSON.stringify({ expectedUpdatedAt: post.updatedAt })
+      });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "删除失败");
-      await load();
+      if (!pending.current?.signal.aborted) await load();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "删除失败");
     }
@@ -96,7 +110,7 @@ export default function ContentAdminPage() {
             <FilePlus2 size={16} />新建内容
           </button>
           {isCreateMenuOpen && (
-            <div className="absolute right-0 z-20 mt-2 w-64 border border-white/10 bg-[#17100d] p-1.5 shadow-2xl shadow-black/60">
+            <div className="absolute left-0 z-20 mt-2 w-64 @[26rem]:left-auto @[26rem]:right-0 border border-white/10 bg-[#17100d] p-1.5 shadow-2xl shadow-black/60">
               {composerContentTypes.map(type => {
                 const meta = contentTypeMeta[type];
                 return (
@@ -113,7 +127,7 @@ export default function ContentAdminPage() {
 
       <section className="mt-6 border-b border-white/[0.08] pb-4">
         <div className="flex flex-col justify-between gap-4 @[52rem]:flex-row @[52rem]:items-center">
-          <div className="scrollbar-hide -mx-1 flex gap-1 overflow-x-auto px-1">
+          <div className="-mx-1 flex flex-wrap gap-1 px-1">
             {filters.map(filter => {
               const active = statusFilter === filter.value;
               const count = filter.value === "all" ? posts.length : posts.filter(post => postStatus(post) === filter.value).length;
@@ -136,26 +150,27 @@ export default function ContentAdminPage() {
           <span>封面</span><span>内容</span><span>状态</span><span>发布时间</span><span>类型</span><span />
         </div>
         {loading ? <p className="py-16 text-center text-sm text-white/38">正在载入内容库...</p> : visiblePosts.length ? (
+          <ProgressiveRows key={statusFilter + ":" + typeFilter + ":" + query} items={visiblePosts}>{(rows, more) => (
           <div>
-            {visiblePosts.map(post => {
+            {rows.map(post => {
               const currentStatus = postStatus(post);
               const status = statusMeta[currentStatus];
               return (
                 <article key={post.id} className="group relative grid gap-4 border-b border-white/[0.075] px-0 py-4 transition-colors hover:bg-white/[0.025] @[40rem]:grid-cols-[68px_minmax(0,1fr)_120px_112px_92px_34px] @[40rem]:px-3 @[40rem]:py-4">
-                  <Link to={`/admin/posts/${post.id}/edit`} className="absolute inset-0 z-0" aria-label={`编辑 ${post.title}`} />
+                  <Link to={`/admin/posts/${post.id}/edit`} className="absolute inset-0 z-[2]" aria-label={`编辑 ${post.title}`} />
                   <div className="relative z-[1] h-16 w-[86px] overflow-hidden border border-white/10 bg-white/[0.04] @[40rem]:w-[68px]">
-                    {post.coverImageURL ? <img src={post.coverImageURL} alt="" className="h-full w-full object-cover" /> : <div className="grid h-full place-items-center text-[10px] font-mono text-white/24">NO IMG</div>}
+                    {post.coverImageURL ? <img loading="lazy" decoding="async" src={post.coverImageURL} alt="" className="h-full w-full object-cover" /> : <div className="grid h-full place-items-center text-[10px] font-mono text-white/24">NO IMG</div>}
                   </div>
                   <div className="relative z-[1] min-w-0 self-center pr-8 @[40rem]:pr-0">
                     <div className="flex items-center gap-2 @[40rem]:hidden"><span className={`border px-1.5 py-0.5 text-[10px] ${status.className}`}>{status.label}</span><span className="text-[11px] text-white/35">{contentTypeMeta[post.contentType].label}</span></div>
-                    <h2 className="mt-1 truncate text-[15px] font-medium text-white group-hover:text-[#ffb18a] @[40rem]:mt-0">{post.title}</h2>
-                    <p className="mt-1 truncate text-sm text-white/38">{post.summary || "尚未填写摘要"}</p>
+                    <h2 className="mt-1 wrap-anywhere text-[15px] font-medium text-white group-hover:text-[#ffb18a] @[40rem]:mt-0">{post.title}</h2>
+                    <p className="mt-1 wrap-anywhere text-sm text-white/38">{post.summary || "尚未填写摘要"}</p>
                     <div className="mt-2 flex flex-wrap gap-x-2 gap-y-1 text-[11px] text-white/30 @[40rem]:hidden"><span>{formatPostDate(post.publishedAt, true)}</span>{post.city && <span>{post.city}</span>}{post.tags.slice(0, 2).map(tag => <span key={tag}>#{tag}</span>)}</div>
                   </div>
                   <div className="relative z-[1] hidden self-center @[40rem]:block"><span className={`inline-flex border px-2 py-1 text-[11px] ${status.className}`}>{status.label}</span></div>
                   <div className="relative z-[1] hidden self-center text-xs text-white/42 @[40rem]:block">{formatPostDate(post.publishedAt, true)}</div>
                   <div className="relative z-[1] hidden self-center text-xs text-white/42 @[40rem]:block">{contentTypeMeta[post.contentType].label}</div>
-                  <div className="relative z-[2] self-center text-right">
+                  <div className="relative z-[3] w-fit justify-self-end self-center text-right">
                     <button type="button" title="更多操作" onClick={() => setOpenActionID(id => id === post.id ? null : post.id)} className="grid h-8 w-8 place-items-center text-white/42 transition-colors hover:bg-white/[0.08] hover:text-white"><MoreHorizontal size={17} /></button>
                     {openActionID === post.id && <div className="absolute right-0 top-9 z-30 w-36 border border-white/10 bg-[#1a110e] p-1.5 text-left shadow-2xl shadow-black/65">
                       <Link to={`/admin/posts/${post.id}/edit`} className="flex items-center gap-2 px-2.5 py-2 text-xs text-white/72 hover:bg-white/[0.07]"><Pencil size={13} />编辑</Link>
@@ -168,7 +183,9 @@ export default function ContentAdminPage() {
                 </article>
               );
             })}
+            {more}
           </div>
+          )}</ProgressiveRows>
         ) : (
           <div className="border-b border-white/[0.08] py-20 text-center">
             <p className="text-base text-white/66">没有找到对应内容</p>
@@ -176,7 +193,7 @@ export default function ContentAdminPage() {
           </div>
         )}
       </section>
-      {!loading && <p className="mt-5 flex items-center gap-1 text-xs text-white/30">正在显示 {visiblePosts.length} / {posts.length} 条 <ChevronRight size={13} /></p>}
+      {!loading && <p className="mt-5 flex items-center gap-1 text-xs text-white/30">匹配 {visiblePosts.length} / {posts.length} 条 <ChevronRight size={13} /></p>}
     </div>
   );
 }

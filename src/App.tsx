@@ -1,99 +1,127 @@
-import React, { useEffect, useState } from "react";
-import { BrowserRouter, Navigate, Routes, Route, Outlet, matchPath, useLocation } from "react-router-dom";
-import MapPage from "./pages/MapPage";
-import AdminPage from "./pages/AdminPage";
-import EventPage from "./pages/EventPage";
-import EventsArchivePage from "./pages/EventsArchivePage";
-import LabelArchivePage from "./pages/LabelArchivePage";
+import { Component, type ReactNode } from "react";
+import { BrowserRouter, Link, Navigate, Routes, Route, Outlet, matchPath, useLocation, useParams } from "react-router-dom";
+import { useRouteScroll } from "./hooks/useRouteScroll";
+import { loadPage } from "./components/loadPage";
+import { useMapRequests } from "./hooks/useMapRequests";
+import { useResource } from "./hooks/useResource";
+import type { ArchiveEvent, LabelSummary } from "./lib/eventArchive";
+import type { EventDetail } from "./pages/EventPage";
 import SiteNav from "./components/SiteNav";
-import LoginPage from "./pages/LoginPage";
-import UserLoginPage from "./pages/UserLoginPage";
-import ContentEditorPage from "./pages/ContentEditorPage";
-import ContentPreviewPage from "./pages/ContentPreviewPage";
-import AlbumPlayersPage from "./pages/AlbumPlayersPage";
-import { BandLandingPage, ReleaseLandingPage } from "./pages/MusicPages";
-import MapSubmissionPage from "./pages/MapSubmissionPage";
+import { SessionProvider, SessionStatus, useSession } from "./hooks/useSession";
 
-export default function App() {
-  return (
-    <BrowserRouter>
-      <AppRoutes />
-    </BrowserRouter>
-  );
+const MapPage = loadPage(() => import("./pages/MapPage"));
+const AdminPage = loadPage(() => import("./pages/AdminPage"));
+const EventPage = loadPage(() => import("./pages/EventPage"));
+const EventsArchivePage = loadPage(() => import("./pages/EventsArchivePage"));
+const LabelArchivePage = loadPage(() => import("./pages/LabelArchivePage"));
+const LoginPage = loadPage(() => import("./pages/LoginPage"));
+const ContentEditorPage = loadPage(() => import("./pages/ContentEditorPage"));
+const ContentPreviewPage = loadPage(() => import("./pages/ContentPreviewPage"));
+const AlbumPlayersPage = loadPage(() => import("./pages/AlbumPlayersPage"));
+const MapSubmissionPage = loadPage(() => import("./pages/MapSubmissionPage"));
+const BandLandingPage = loadPage(() => import("./pages/MusicPages").then(module => ({ default: module.BandLandingPage })));
+const ReleaseLandingPage = loadPage(() => import("./pages/MusicPages").then(module => ({ default: module.ReleaseLandingPage })));
+
+class RouteBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed
+      ? <div role="alert" className="pt-28 text-center">页面加载失败。<button className="underline" onClick={() => window.location.reload()}>重新加载</button></div>
+      : this.props.children;
+  }
 }
 
-function AppRoutes() {
+export default function App() {
+  return <BrowserRouter><Shell /></BrowserRouter>;
+}
+
+function Shell() {
+  useRouteScroll();
   const location = useLocation();
   const isEmbedded = new URLSearchParams(location.search).get("embed") === "ios";
   const isReleaseShare = matchPath("/releases/:slug", location.pathname)
     || matchPath("/admin/music/preview/:slug", location.pathname);
 
   return (
-    <>
+    <SessionProvider verify={!isEmbedded || location.pathname.startsWith("/admin") || location.pathname === "/label-workspace"}>
       {!isEmbedded && !isReleaseShare && <SiteNav />}
-      <Routes>
-        <Route path="/" element={<MapPage />} />
-        <Route path="/events" element={<EventsArchivePage />} />
-        <Route path="/events/:slug" element={<EventPage />} />
-        <Route path="/bands/:slug" element={<BandLandingPage />} />
-        <Route path="/releases/:slug" element={<ReleaseLandingPage />} />
-        <Route path="/admin/music" element={<Navigate to="/admin?tab=releases" replace />} />
-        <Route path="/players" element={<AlbumPlayersPage />} />
-        <Route path="/labels/:username" element={<LabelArchivePage />} />
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/user-login" element={<UserLoginPage />} />
-        <Route path="/admin" element={<AdminPage />} />
-        <Route path="/label-workspace" element={<AdminPage labelWorkspace />} />
-        <Route path="/submit" element={<MapSubmissionPage key="registration" />} />
-        <Route path="/corrections" element={<MapSubmissionPage key="correction" isCorrection />} />
-        <Route path="/admin/map-submissions" element={<Navigate to="/admin?tab=review" replace />} />
-        <Route path="/admin/posts" element={<Navigate to="/admin?tab=posts" replace />} />
-        <Route element={<RequireAdmin />}>
-          <Route path="/admin/music/preview/:slug" element={<ReleaseLandingPage preview />} />
-          <Route path="/admin/posts/new" element={<ContentEditorPage />} />
-          <Route path="/admin/posts/:id/edit" element={<ContentEditorPage />} />
-          <Route path="/admin/posts/:id/preview" element={<ContentPreviewPage />} />
-        </Route>
-      </Routes>
-    </>
+      <RouteBoundary key={location.pathname}>
+        <AppRoutes />
+      </RouteBoundary>
+    </SessionProvider>
+  );
+}
+
+// These route components start IO alongside the corresponding code split.
+// useResource owns cancellation, retries and account isolation as before.
+function MapRoute() {
+  const { search } = useLocation();
+  const requests = useMapRequests(new URLSearchParams(search).get("embed") === "ios");
+  return <MapPage requests={requests} />;
+}
+
+function EventRoute() {
+  const { slug } = useParams();
+  const { appToken } = useSession();
+  const resource = useResource<EventDetail>(`/api/featured_events/${encodeURIComponent(slug || "")}`, appToken);
+  return <EventPage resource={resource} />;
+}
+
+function EventsRoute() {
+  const resource = useResource<{ events: ArchiveEvent[] }>("/api/events/archive");
+  return <EventsArchivePage resource={resource} />;
+}
+
+function LabelRoute() {
+  const { username } = useParams();
+  const resource = useResource<{ label: LabelSummary; events: ArchiveEvent[] }>(
+    `/api/labels/${encodeURIComponent(username || "")}/archive`
+  );
+  return <LabelArchivePage resource={resource} />;
+}
+
+function AppRoutes() {
+  const { adminToken } = useSession();
+  const { search } = useLocation();
+  return (
+    <Routes>
+      <Route path="/" element={<MapRoute />} />
+      <Route path="/events" element={<EventsRoute />} />
+      <Route path="/events/:slug" element={<EventRoute />} />
+      <Route path="/bands/:slug" element={<BandLandingPage />} />
+      <Route path="/releases/:slug" element={<ReleaseLandingPage />} />
+      <Route path="/admin/music" element={<Navigate to="/admin?tab=releases" replace />} />
+      <Route path="/players" element={<AlbumPlayersPage />} />
+      <Route path="/labels/:username" element={<LabelRoute />} />
+      <Route path="/login" element={<LoginPage key={search} />} />
+      <Route path="/user-login" element={<Navigate replace to={{ pathname: "/login", search }} />} />
+      <Route path="/admin" element={<AdminPage key={adminToken} />} />
+      <Route path="/label-workspace" element={<AdminPage key={adminToken} labelWorkspace />} />
+      <Route path="/submit" element={<MapSubmissionPage key="registration" />} />
+      <Route path="/corrections" element={<MapSubmissionPage key="correction" isCorrection />} />
+      <Route path="/admin/map-submissions" element={<Navigate to="/admin?tab=review" replace />} />
+      <Route path="/admin/posts" element={<Navigate to="/admin?tab=posts" replace />} />
+      <Route element={<RequireAdmin />}>
+        <Route path="/admin/music/preview/:slug" element={<ReleaseLandingPage preview />} />
+        <Route path="/admin/posts/new" element={<ContentEditorPage key={search} />} />
+        <Route path="/admin/posts/:id/edit" element={<ContentEditorPage />} />
+        <Route path="/admin/posts/:id/preview" element={<ContentPreviewPage />} />
+      </Route>
+      <Route path="*" element={
+        <main className="grid min-h-dvh place-content-center gap-4 px-6 text-center">
+          <h1 className="text-2xl font-semibold">找不到这个页面</h1>
+          <Link className="py-3 text-orange-300 underline" to={new URLSearchParams(search).get("embed") === "ios" ? "/" + search : "/"}>返回地图</Link>
+        </main>
+      } />
+    </Routes>
   );
 }
 
 function RequireAdmin() {
   const location = useLocation();
-  const [token, setToken] = useState(() => localStorage.getItem("adminToken"));
-  const [verifiedToken, setVerifiedToken] = useState<string | null>(null);
-  const [deniedToken, setDeniedToken] = useState<string | null>(null);
-
-  useEffect(() => {
-    const syncToken = () => setToken(localStorage.getItem("adminToken"));
-    window.addEventListener("authchange", syncToken);
-    window.addEventListener("storage", syncToken);
-    return () => {
-      window.removeEventListener("authchange", syncToken);
-      window.removeEventListener("storage", syncToken);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!token) return;
-    const controller = new AbortController();
-    fetch("/api/me", {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: controller.signal,
-    }).then(async response => {
-      if (!response.ok) throw new Error("Session verification failed");
-      const { user } = await response.json();
-      if (user?.role === "admin") setVerifiedToken(token);
-      else setDeniedToken(token);
-    }).catch(() => {
-      if (!controller.signal.aborted) setDeniedToken(token);
-    });
-    return () => controller.abort();
-  }, [token]);
-
-  if (!token) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
-  if (deniedToken === token) return <Navigate to="/" replace />;
-  if (verifiedToken !== token) return <p className="pt-28 text-center text-sm text-white/65" role="status">正在验证管理员权限…</p>;
-  return <Outlet />;
+  const { adminToken, user } = useSession();
+  if (!adminToken) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  if (!user) return <SessionStatus />;
+  return user.role === "admin" ? <Outlet key={adminToken} /> : <Navigate to="/" replace />;
 }

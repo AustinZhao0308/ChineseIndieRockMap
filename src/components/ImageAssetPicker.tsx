@@ -1,4 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import ProgressiveRows from "./ProgressiveRows";
+import { formatBytes } from "../lib/imageCompression";
+import { useResource } from "../hooks/useResource";
+import { useMemo, useState } from 'react';
 import { Image as ImageIcon, Search, X } from 'lucide-react';
 
 type ImageAssetReference = {
@@ -22,35 +25,10 @@ type ImageAssetPickerProps = {
   onSelect: (url: string) => void;
 };
 
-const formatBytes = (bytes: number) => {
-  if (!bytes) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${(bytes / Math.pow(1024, index)).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
-};
-
 export default function ImageAssetPicker({ isOpen, token, onClose, onSelect }: ImageAssetPickerProps) {
-  const [assets, setAssets] = useState<ImageAsset[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [query, setQuery] = useState('');
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    setLoading(true);
-    setError('');
-    fetch('/api/admin/assets', {
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-      .then(async res => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load image assets');
-        setAssets(data.assets || []);
-      })
-      .catch(err => setError(err.message || 'Failed to load image assets'))
-      .finally(() => setLoading(false));
-  }, [isOpen, token]);
+  const { value, loading, error, retry } = useResource<{ assets: ImageAsset[] }>(isOpen ? "/api/admin/assets" : null, token);
+  const assets = value?.assets ?? [];
 
   const filteredAssets = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -93,12 +71,13 @@ export default function ImageAssetPicker({ isOpen, token, onClose, onSelect }: I
           {loading ? (
             <div className="text-center py-12 text-gray-500">Loading image assets...</div>
           ) : error ? (
-            <div className="text-center py-12 text-red-400">{error}</div>
+            <div className="text-center py-12 text-red-400">{error} <button type="button" onClick={retry}>重试</button></div>
           ) : filteredAssets.length === 0 ? (
             <div className="text-center py-12 text-gray-500">No uploaded images found.</div>
           ) : (
+            <ProgressiveRows key={query} items={filteredAssets}>{(rows, more) => (
             <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
-              {filteredAssets.map(asset => (
+              {rows.map(asset => (
                 <button
                   type="button"
                   key={asset.url}
@@ -109,21 +88,23 @@ export default function ImageAssetPicker({ isOpen, token, onClose, onSelect }: I
                   className="text-left rounded-lg border border-white/10 bg-black/30 overflow-hidden hover:border-[#ff4e00]/60 hover:bg-white/5 transition-colors"
                 >
                   <div className="aspect-[4/3] bg-black/50">
-                    <img src={asset.url} alt={asset.filename} className="h-full w-full object-cover" />
+                    <img loading="lazy" decoding="async" src={asset.url} alt={asset.filename} className="h-full w-full object-cover" />
                   </div>
                   <div className="p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm text-white truncate">{asset.filename}</span>
+                      <span className="text-sm text-white wrap-anywhere">{asset.filename}</span>
                       <span className="text-xs text-gray-500 shrink-0">{formatBytes(asset.size)}</span>
                     </div>
-                    <div className="text-[11px] text-gray-500 font-mono truncate">{asset.path}</div>
+                    <div className="text-[11px] text-gray-500 font-mono wrap-anywhere">{asset.path}</div>
                     <div className={`inline-flex text-[10px] px-2 py-0.5 rounded-full ${asset.used ? 'bg-green-500/10 text-green-400' : 'bg-yellow-500/10 text-yellow-400'}`}>
                       {asset.used ? 'Used' : 'Unused'}
                     </div>
                   </div>
                 </button>
               ))}
+              {more && <div className="col-span-full">{more}</div>}
             </div>
+            )}</ProgressiveRows>
           )}
         </div>
       </div>

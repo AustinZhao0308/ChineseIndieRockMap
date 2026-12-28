@@ -30,17 +30,30 @@ const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(fun
   const editorRef = useRef<HTMLDivElement>(null);
   const selectionRef = useRef<Range | null>(null);
 
+  // The editor already contains its own keystrokes. Replacing its HTML on
+  // every input resets selection and interrupts Chinese IME composition.
+  const emitted = useRef<string | null>(null);
   useEffect(() => {
+    if (value === emitted.current) return;
     const editor = editorRef.current;
     const nextValue = editableHtml(value);
-    if (editor && editor.innerHTML !== nextValue) editor.innerHTML = nextValue;
+    if (editor && editor.innerHTML !== nextValue) {
+      selectionRef.current = null;
+      editor.innerHTML = nextValue;
+    }
+    emitted.current = editor?.innerHTML ?? null;
   }, [value]);
 
-  const emitChange = () => onChange(editorRef.current?.innerHTML || "");
+  const emitChange = () => {
+    const html = editorRef.current?.innerHTML ?? "";
+    if (html === emitted.current) return;
+    emitted.current = html;
+    onChange(html);
+  };
 
   const rememberSelection = () => {
     const selection = window.getSelection();
-    if (selection?.rangeCount) selectionRef.current = selection.getRangeAt(0).cloneRange();
+    if (selection?.rangeCount && editorRef.current?.contains(selection.anchorNode)) selectionRef.current = selection.getRangeAt(0).cloneRange();
   };
 
   const restoreSelection = () => {
@@ -48,7 +61,7 @@ const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(fun
     if (!editor) return;
     editor.focus();
     const selection = window.getSelection();
-    if (selectionRef.current && selection) {
+    if (selectionRef.current && selection && editor.contains(selectionRef.current.commonAncestorContainer)) {
       selection.removeAllRanges();
       selection.addRange(selectionRef.current);
     }

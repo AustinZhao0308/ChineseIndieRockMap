@@ -83,6 +83,7 @@ export default function MusicLinksEditor({ links, onChange, isBand }: { links: C
       update(index, { url: normalizeCatalogLink(text, platform) });
       setRowError(undefined);
     } catch (error) {
+      if (!links[index].url.trim()) update(index, { url: text.trim() });
       setRowError({ index, message: (error as Error).message });
     }
   }
@@ -124,7 +125,7 @@ export default function MusicLinksEditor({ links, onChange, isBand }: { links: C
     {notice && <p role="status" className="flex items-center gap-1.5 text-xs text-emerald-300"><Check size={14} aria-hidden />{notice}</p>}
     <div className="flex flex-wrap gap-1.5">
       {[...commonPlatforms, ...(isBand ? [] : releasePlatforms), "other" as const].map(platform => (
-        <button key={platform} type="button" disabled={limitReached && !links.some(link => link.platform === platform)}
+        <button key={platform} type="button" disabled={limitReached && (platform === "other" || !links.some(link => link.platform === platform))}
           onClick={() => addPlatform(platform)}
           className="inline-flex min-h-8 items-center gap-1 rounded-md border border-white/10 bg-white/[0.035] px-2.5 text-xs text-white/75 transition-colors hover:border-orange-400/35 hover:text-orange-100 disabled:opacity-40">
           <Plus size={12} aria-hidden />{labelFor(platform)}

@@ -1,8 +1,10 @@
-import React, { memo, useState, useEffect, useRef, useMemo } from "react";
-import { geoMercator, geoPath, geoCentroid } from "d3-geo";
+import React, { memo, useEffect, useMemo, useRef } from "react";
+import { geoMercator, geoPath, geoCentroid, type GeoPermissibleObjects } from "d3-geo";
 import { select } from "d3-selection";
-import { zoom as d3Zoom, zoomIdentity, ZoomTransform } from "d3-zoom";
+import { zoom as d3Zoom, zoomIdentity, zoomTransform, type ZoomTransform } from "d3-zoom";
 import "d3-transition";
+import { useReducedMotion } from "motion/react";
+import { LocateFixed } from "lucide-react";
 import chinaGeoJson from "../china.json";
 import { Province } from "../data";
 
@@ -13,286 +15,187 @@ interface ChinaMapProps {
   theme?: 'light' | 'dark';
 }
 
-const normalizeProvinceName = (name: string) => {
-  return name.replace(/(省|市|维吾尔自治区|壮族自治区|回族自治区|自治区|特别行政区)$/, '');
-};
+// Geography is independent of account, directory contents, pan and zoom.
+const projection = geoMercator().scale(650).center([104, 38]).translate([400, 300]);
+const pathGenerator = geoPath(projection);
+const regions = chinaGeoJson.features.map(feature => {
+  const geo = feature as GeoPermissibleObjects;
+  return {
+    name: feature.properties.name.replace(/(省|市|维吾尔自治区|壮族自治区|回族自治区|自治区|特别行政区)$/, ''),
+    path: pathGenerator(geo) || "",
+    center: geoCentroid(geo),
+  };
+});
+const labels = [
+  { name: '香港', coords: [114.1699, 22.3242] as [number, number], dx: 44, dy: 21 },
+  { name: '澳门', coords: [113.5437, 22.1484] as [number, number], dx: 4, dy: 43 },
+];
 
-const hexToRgb = (hex: string) => {
-  const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-  return result ? {
-    r: parseInt(result[1], 16),
-    g: parseInt(result[2], 16),
-    b: parseInt(result[3], 16)
-  } : { r: 0, g: 0, b: 0 };
-};
-
-const interpolateColor = (color1: string, color2: string, factor: number) => {
-  const c1 = hexToRgb(color1);
-  const c2 = hexToRgb(color2);
-  
-  const r = Math.round(c1.r + factor * (c2.r - c1.r));
-  const g = Math.round(c1.g + factor * (c2.g - c1.g));
-  const b = Math.round(c1.b + factor * (c2.b - c1.b));
-  
-  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
+const palettes = {
+  light: {
+    background: '#f6f3ed', empty: '#ded8cd', emptyHover: '#cdc5b8',
+    dataStart: [240, 213, 170], dataEnd: [184, 80, 47], active: '#d84b23',
+    stroke: '#c6bcae', hoverStroke: '#8f7b6a', label: '#4a3c33', inactiveLabel: '#8d8378',
+    atmosphere: 'radial-gradient(circle at 50% 50%, transparent 42%, rgba(133, 106, 79, 0.16) 100%)'
+  },
+  dark: {
+    background: '#0a0502', empty: '#1a1a1a', emptyHover: '#222222',
+    dataStart: [44, 16, 11], dataEnd: [115, 38, 0], active: '#ff4e00',
+    stroke: '#333333', hoverStroke: '#555555', label: '#ffffff', inactiveLabel: '#888888',
+    atmosphere: 'radial-gradient(circle at 50% 50%, transparent 40%, rgba(10, 5, 2, 0.8) 100%)'
+  }
 };
 
 const ChinaMap: React.FC<ChinaMapProps> = ({ onProvinceClick, selectedProvinceId, provinceData, theme = 'dark' }) => {
   const svgRef = useRef<SVGSVGElement>(null);
-  const [transform, setTransform] = useState<ZoomTransform>(zoomIdentity);
-  const [hoveredProvince, setHoveredProvince] = useState<string | null>(null);
-  const colors = theme === 'light'
-    ? {
-        background: '#f6f3ed', empty: '#ded8cd', emptyHover: '#cdc5b8',
-        dataStart: '#f0d5aa', dataEnd: '#b8502f', active: '#d84b23',
-        stroke: '#c6bcae', hoverStroke: '#8f7b6a', label: '#4a3c33', inactiveLabel: '#8d8378',
-        atmosphere: 'radial-gradient(circle at 50% 50%, transparent 42%, rgba(133, 106, 79, 0.16) 100%)'
-      }
-    : {
-        background: '#0a0502', empty: '#1a1a1a', emptyHover: '#222222',
-        dataStart: '#2c100b', dataEnd: '#732600', active: '#ff4e00',
-        stroke: '#333333', hoverStroke: '#555555', label: '#ffffff', inactiveLabel: '#888888',
-        atmosphere: 'radial-gradient(circle at 50% 50%, transparent 40%, rgba(10, 5, 2, 0.8) 100%)'
-      };
+  const mapRef = useRef<SVGGElement>(null);
+  const colors = palettes[theme];
+  const reduceMotion = useReducedMotion();
+  const [moved, setMoved] = React.useState(false);
+  const zoom = useMemo(() => d3Zoom<SVGSVGElement, unknown>()
+    .scaleExtent([1, 4]).translateExtent([[0, 0], [800, 600]]).clickDistance(4), []);
 
-  // Set up projection
-  const projection = useMemo(() => {
-    return geoMercator()
-      .scale(650)
-      .center([104, 38])
-      .translate([400, 300]); // Center of 800x600 viewBox
-  }, []);
-
-  const pathGenerator = useMemo(() => geoPath().projection(projection), [projection]);
-
-  // Set up d3-zoom
-  const zoomBehavior = useMemo(() => {
-    return d3Zoom<SVGSVGElement, unknown>()
-      .scaleExtent([1, 4])
-      .on("zoom", (event) => {
-        setTransform(event.transform);
-      });
-  }, []);
-
-  // Calculate province data counts
-  const { provinceCounts, minCount, maxCount } = useMemo(() => {
-    const counts: Record<string, number> = {};
-    let min = Infinity;
-    let max = -Infinity;
-
-    Object.entries(provinceData).forEach(([provinceName, provData]) => {
-      let count = 0;
-      provData.cities.forEach(c => {
-        count += c.bands?.length || 0;
-        count += c.venues?.length || 0;
-        count += c.rehearsalRooms?.length || 0;
-        count += c.spots?.length || 0;
-      });
-      if (count > 0) {
-        counts[provinceName] = count;
-        if (count < min) min = count;
-        if (count > max) max = count;
-      }
-    });
-
-    return { 
-      provinceCounts: counts, 
-      minCount: min === Infinity ? 0 : min, 
-      maxCount: max === -Infinity ? 0 : max 
-    };
+  const counts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const [name, province] of Object.entries(provinceData)) {
+      const count = province.cities.reduce((n, c) => n + c.bands.length + (c.venues?.length ?? 0)
+        + (c.rehearsalRooms?.length ?? 0) + (c.spots?.length ?? 0), 0);
+      if (count) counts.set(name, count);
+    }
+    return counts;
   }, [provinceData]);
+  const min = Math.min(...counts.values());
+  const max = Math.max(...counts.values());
+
+  // D3 owns these three transforms. A gesture never rebuilds React elements or paths.
+  useEffect(() => {
+    const svg = svgRef.current!;
+    const map = mapRef.current!;
+    const markers = map.querySelectorAll("[data-inverse-zoom]");
+    let previous = zoomTransform(svg);
+    zoom.duration(reduceMotion ? 0 : 250).on("zoom.map", ({ transform }: { transform: ZoomTransform }) => {
+      // D3 still emits move events when dragging against the map bounds.
+      if (previous.x === transform.x && previous.y === transform.y && previous.k === transform.k) return;
+      map.setAttribute("transform", transform.toString());
+      if (previous.k !== transform.k) {
+        markers.forEach(marker => marker.setAttribute("transform", `scale(${1 / transform.k})`));
+      }
+      previous = transform;
+    }).on("end.map", ({ transform }: { transform: ZoomTransform }) => {
+      setMoved(transform.k !== 1 || transform.x !== 0 || transform.y !== 0);
+    });
+    const selection = select(svg).call(zoom);
+    return () => {
+      selection.interrupt().on(".zoom", null);
+      zoom.on(".map", null);
+    };
+  }, [zoom, reduceMotion]);
+
+  const zoomTo = React.useCallback((target: ZoomTransform) => {
+    const selection = select(svgRef.current!).interrupt();
+    if (reduceMotion) selection.call(zoom.transform, target);
+    else selection.transition().duration(360).call(zoom.transform, target);
+  }, [zoom, reduceMotion]);
+
+  const centerProvince = React.useCallback((center: [number, number]) => {
+    const { clientWidth: width, clientHeight: height } = svgRef.current!;
+    const scale = Math.min(width / 800, height / 600) || 1;
+    const desktop = width >= 768;
+    // Offset in screen pixels, then convert to SVG units. The panel occupies the
+    // right 400px on desktop and the lower 55% in a folded mobile view.
+    const targetX = 400 - (desktop ? 200 / scale : 0);
+    const targetY = 300 - (desktop ? 0 : height * 0.18 / scale);
+    const [x, y] = projection(center)!;
+    zoomTo(zoomIdentity.translate(targetX - x * 2.5, targetY - y * 2.5).scale(2.5));
+  }, [zoomTo]);
 
   useEffect(() => {
-    if (svgRef.current) {
-      select(svgRef.current).call(zoomBehavior);
+    if (selectedProvinceId) {
+      const region = regions.find(region => region.name === selectedProvinceId);
+      if (!region) return;
+      const layout = window.matchMedia("(min-width: 768px)");
+      const recenter = () => centerProvince(region.center);
+      recenter();
+      layout.addEventListener("change", recenter);
+      return () => layout.removeEventListener("change", recenter);
     }
-  }, [zoomBehavior]);
+    const { x, y, k } = zoomTransform(svgRef.current);
+    if (x !== 0 || y !== 0 || k !== 1) zoomTo(zoomIdentity);
+  }, [selectedProvinceId, zoomTo, centerProvince]);
 
-  const zoomTo = (targetCoordinates: [number, number], targetZoom: number) => {
-    if (!svgRef.current) return;
-    
-    // Calculate the pixel coordinates of the target center
-    const [x, y] = projection(targetCoordinates) || [400, 300];
-    
-    // Calculate the transform to center (x, y) at the middle of the SVG (400, 300)
-    const tx = 400 - x * targetZoom;
-    const ty = 300 - y * targetZoom;
-    
-    const targetTransform = zoomIdentity.translate(tx, ty).scale(targetZoom);
-    
-    select(svgRef.current)
-      .transition()
-      .duration(800)
-      .call(zoomBehavior.transform, targetTransform);
-  };
-
-  useEffect(() => {
-    if (!selectedProvinceId) {
-      // Reset to default view
-      zoomTo([104, 38], 1);
-    }
-  }, [selectedProvinceId]);
+  function regionProps(name: string, center: [number, number]) {
+    const count = counts.get(name) ?? 0;
+    const factor = max > min ? (count - min) / (max - min) : 0;
+    const fill = selectedProvinceId === name ? colors.active : !count ? colors.empty
+      : `rgb(${colors.dataStart.map((start, i) => Math.round(start + factor * (colors.dataEnd[i] - start))).join(",")})`;
+    const focusProvince = () => {
+      if (!count) return;
+      if (selectedProvinceId === name) centerProvince(center);
+      else onProvinceClick(name);
+    };
+    return {
+      "data-province": name,
+      "aria-label": name,
+      "aria-expanded": count ? selectedProvinceId === name : undefined,
+      role: count ? "button" : undefined,
+      tabIndex: count ? 0 : undefined,
+      fill,
+      stroke: colors.stroke,
+      className: "focus:not-focus-visible:outline-none motion-safe:transition-[fill,stroke] hover:fill-(--hover-fill) hover:stroke-(--hover-stroke) focus-visible:fill-(--hover-fill)",
+      style: {
+        cursor: count ? "pointer" : "default",
+        "--hover-fill": count ? colors.active : colors.emptyHover,
+        "--hover-stroke": colors.hoverStroke,
+      } as React.CSSProperties,
+      onClick: focusProvince,
+      onKeyDown: (event: React.KeyboardEvent) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        focusProvince();
+      },
+    };
+  }
 
   return (
     <div className="w-full h-full flex items-center justify-center relative overflow-hidden" style={{ background: colors.background }}>
-      <svg
-        ref={svgRef}
-        viewBox="0 0 800 600"
-        className="w-full h-full outline-none"
-        style={{ width: "100%", height: "100%", touchAction: "none" }}
-      >
-        <g transform={transform.toString()}>
-          {chinaGeoJson.features.map((geo: any, index: number) => {
-            const rawName = geo.properties.name;
-            const provinceName = normalizeProvinceName(rawName);
-            
-            // Check if there are any bands, venues, rehearsal rooms, or spots in this province
-            const count = provinceCounts[provinceName] || 0;
-            const hasData = count > 0;
-            
-            const isSelected = selectedProvinceId === provinceName;
-            const isHovered = hoveredProvince === provinceName;
-
-            // Determine styles
-            let fill = colors.empty;
-            if (isSelected) fill = colors.active;
-            else if (isHovered && hasData) fill = colors.active;
-            else if (isHovered && !hasData) fill = colors.emptyHover;
-            else if (hasData) {
-              const factor = maxCount > minCount ? (count - minCount) / (maxCount - minCount) : 0;
-              fill = interpolateColor(colors.dataStart, colors.dataEnd, factor);
-            }
-
+      <svg ref={svgRef} viewBox="0 0 800 600" className="w-full h-full outline-none touch-none" onKeyDown={event => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (event.key === "0") zoomTo(zoomIdentity);
+        else if (["+", "=", "-"].includes(event.key)) {
+          select(svgRef.current).interrupt().call(zoom.scaleBy, event.key === "-" ? 0.75 : 4 / 3);
+        } else return;
+        event.preventDefault();
+      }}>
+        <g ref={mapRef}>
+          {regions.map(({ name, path, center }) => (
+            <path key={name} d={path} vectorEffect="non-scaling-stroke" strokeWidth={0.5} {...regionProps(name, center)} />
+          ))}
+          {labels.map(({ name, coords, dx, dy }) => {
+            const [x, y] = projection(coords)!;
             return (
-              <path
-                key={geo.properties.id || index}
-                d={pathGenerator(geo) || ""}
-                fill={fill}
-                stroke={isHovered ? colors.hoverStroke : colors.stroke}
-                strokeWidth={(isHovered ? 1 : 0.5) / transform.k}
-                style={{
-                  cursor: hasData ? "pointer" : "default",
-                  transition: "fill 250ms, stroke 250ms",
-                  outline: "none"
-                }}
-                onMouseEnter={() => setHoveredProvince(provinceName)}
-                onMouseLeave={() => setHoveredProvince(null)}
-                onClick={() => {
-                  if (hasData) {
-                    const centroid = geoCentroid(geo);
-                    const isDesktop = window.innerWidth >= 768;
-                    const longitudeOffset = isDesktop ? 6 : 0;
-                    const latitudeOffset = isDesktop ? 0 : -8;
-                    
-                    zoomTo([centroid[0] + longitudeOffset, centroid[1] + latitudeOffset], 2.5);
-                    onProvinceClick(provinceName);
-                  }
-                }}
-              />
+              <g key={name} transform={`translate(${x},${y})`} {...regionProps(name, coords)} tabIndex={undefined} aria-hidden="true">
+                <g data-inverse-zoom="">
+                  <g className="scale-[1.6] md:scale-100">
+                    <line x2={dx} y2={dy} />
+                    <rect x={dx - 16} y={dy - 9} width={32} height={18} rx={3} strokeWidth={0.5} />
+                    <text x={dx} y={dy + 1} textAnchor="middle" alignmentBaseline="middle" fontSize={10}
+                      fill={counts.has(name) ? colors.label : colors.inactiveLabel} stroke="none" pointerEvents="none">
+                      {name}
+                    </text>
+                  </g>
+                </g>
+              </g>
             );
           })}
-
-          {/* Extra labels for small regions */}
-          {(() => {
-            const regions = [
-              { id: 'Hong Kong', name: '香港', coords: [114.1699, 22.3242] as [number, number], offset: [35, 25] },
-              { id: 'Macau', name: '澳门', coords: [113.5437, 22.1484] as [number, number], offset: [5, 35] }
-            ];
-
-            return regions.map(region => {
-              const count = provinceCounts[region.name] || 0;
-              const hasData = count > 0;
-              const isSelected = selectedProvinceId === region.name;
-              const isHovered = hoveredProvince === region.name;
-
-              // Determine styles
-              let fill = colors.empty;
-              if (isSelected) fill = colors.active;
-              else if (isHovered && hasData) fill = colors.active;
-              else if (isHovered && !hasData) fill = colors.emptyHover;
-              else if (hasData) {
-                const factor = maxCount > minCount ? (count - minCount) / (maxCount - minCount) : 0;
-                fill = interpolateColor(colors.dataStart, colors.dataEnd, factor);
-              }
-
-              const [x, y] = projection(region.coords) || [0, 0];
-              if (x === 0 && y === 0) return null;
-
-              const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-              const sizeMultiplier = isMobile ? 1.6 : 1;
-
-              // Keep label size constant relative to the viewport
-              const scale = 1 / transform.k;
-              // Slightly extend the offset line on mobile to accommodate the larger label
-              const labelX = x + region.offset[0] * scale * (isMobile ? 1.3 : 1);
-              const labelY = y + region.offset[1] * scale * (isMobile ? 1.3 : 1);
-              
-              const rectW = 32 * scale * sizeMultiplier;
-              const rectH = 18 * scale * sizeMultiplier;
-              const fontSize = 10 * scale * sizeMultiplier;
-
-              return (
-                <g 
-                  key={region.id}
-                  style={{ cursor: hasData ? "pointer" : "default" }}
-                  onMouseEnter={() => setHoveredProvince(region.name)}
-                  onMouseLeave={() => setHoveredProvince(null)}
-                  onClick={() => {
-                    if (hasData) {
-                      const isDesktop = window.innerWidth >= 768;
-                      const longitudeOffset = isDesktop ? 6 : 0;
-                      const latitudeOffset = isDesktop ? 0 : -8;
-                      zoomTo([region.coords[0] + longitudeOffset, region.coords[1] + latitudeOffset], 2.5);
-                      onProvinceClick(region.name);
-                    }
-                  }}
-                >
-                  {/* Connection line */}
-                  <line 
-                    x1={x} 
-                    y1={y} 
-                    x2={labelX} 
-                    y2={labelY} 
-                    stroke={isHovered ? colors.hoverStroke : colors.stroke}
-                    strokeWidth={1 * scale}
-                  />
-                  
-                  {/* Label background */}
-                  <rect 
-                    x={labelX - rectW / 2} 
-                    y={labelY - rectH / 2} 
-                    width={rectW} 
-                    height={rectH} 
-                    rx={3 * scale}
-                    fill={fill}
-                    stroke={isHovered ? colors.hoverStroke : colors.stroke}
-                    strokeWidth={(isHovered ? 1.5 : 0.5) * scale}
-                    style={{ transition: "fill 250ms, stroke 250ms" }}
-                  />
-                  
-                  {/* Label text */}
-                  <text
-                    x={labelX}
-                    y={labelY + 1 * scale}
-                    textAnchor="middle"
-                    alignmentBaseline="middle"
-                    fill={hasData ? colors.label : colors.inactiveLabel}
-                    fontSize={fontSize}
-                    style={{ pointerEvents: "none", transition: "fill 250ms" }}
-                  >
-                    {region.name}
-                  </text>
-                </g>
-              );
-            });
-          })()}
         </g>
       </svg>
-      
-      {/* Atmosphere effects */}
-      <div className="absolute inset-0 pointer-events-none" style={{
-        background: colors.atmosphere
-      }} />
+      <div className="absolute inset-0 pointer-events-none" style={{ background: colors.atmosphere }} />
+      {moved && !selectedProvinceId && (
+        <button type="button" onClick={() => zoomTo(zoomIdentity)}
+          className="absolute top-[calc(7rem+env(safe-area-inset-top))] right-5 z-20 flex h-10 items-center gap-2 rounded-full border border-white/15 bg-[#151619]/95 px-3 text-sm text-white md:right-6 md:top-20">
+          <LocateFixed size={16} /> 复位
+        </button>
+      )}
     </div>
   );
 };

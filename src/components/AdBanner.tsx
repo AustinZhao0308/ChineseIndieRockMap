@@ -1,75 +1,42 @@
-import React from "react";
-import { motion, AnimatePresence } from "motion/react";
-import { Megaphone, ChevronRight, X } from "lucide-react";
+import { ChevronRight, Megaphone, X } from "lucide-react";
+import { Link } from "react-router-dom";
+import { eventTimeZone, getEventDateLabel, getEventPath, getEventStatus, getEventYear, hasSharedVenue, statusLabel, stopTime, type ArchiveEvent } from "../lib/eventArchive";
 
-interface AdBannerProps {
-  isPanelOpen: boolean;
-  onClick: () => void;
-  onClose: () => void;
-  event: any;
+function bannerDate(event: ArchiveEvent) {
+  const times = event.stops?.map(stop => stopTime(stop.start_at)).sort((a, b) => a - b);
+  // Only abbreviate consecutive days at the exact same time. A tour may skip dates.
+  if (!hasSharedVenue(event) || !times || times.some((time, i) => !Number.isFinite(time) || (i > 0 && time - times[i - 1] !== 86400000))) {
+    return event.date_str || getEventDateLabel(event);
+  }
+  const hours = new Intl.DateTimeFormat("zh-CN", { timeZone: eventTimeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const range = getEventDateLabel(event);
+  const year = getEventYear(event);
+  return (range.startsWith(year) ? range : year + "/" + range) + " 每天 " + hours.format(times[0]);
 }
 
-const AdBanner: React.FC<AdBannerProps> = ({ isPanelOpen, onClick, onClose, event }) => {
+export default function AdBanner({ event, onClose }: { event: ArchiveEvent; onClose: () => void }) {
+  const places = [...new Set(event.location?.split(/\s+\/\s+/).map(place => place.trim()).filter(Boolean))];
+  const status = getEventStatus(event);
+  const label = status === "ended" ? "过往演出" : status === "cancelled" || status === "postponed" ? statusLabel(status) : "推荐演出";
+  const date = bannerDate(event);
   return (
-    <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0, y: 50 }}
-        animate={{ 
-          opacity: 1, 
-          y: 0,
-        }}
-        transition={{ type: "spring", stiffness: 300, damping: 30 }}
-        className={`absolute z-30 transition-all duration-500 ease-in-out
-          left-4 right-4 md:right-auto md:w-[400px]
-          ${isPanelOpen 
-            ? 'opacity-0 pointer-events-none md:opacity-100 md:pointer-events-auto bottom-[calc(1.5rem+env(safe-area-inset-bottom))] md:bottom-6 md:left-6' 
-            : 'bottom-[calc(1.5rem+env(safe-area-inset-bottom))] md:bottom-6 md:left-6'
-          }
-        `}
-      >
-        <div 
-          className="relative overflow-hidden bg-[#151619]/90 backdrop-blur-xl border border-[#ff4e00]/30 rounded-xl shadow-[0_10px_40px_rgba(0,0,0,0.5)] cursor-pointer group hover:border-[#ff4e00]/60 transition-colors"
-          onClick={onClick}
-        >
-          {/* Background subtle gradient */}
-          <div className="absolute inset-0 bg-gradient-to-r from-[#ff4e00]/10 to-transparent pointer-events-none" />
-          
-          <div className="flex items-center p-3 gap-3">
-            <div className="flex-shrink-0 w-8 h-8 rounded-full bg-[#ff4e00]/20 flex items-center justify-center text-[#ff4e00] group-hover:scale-110 transition-transform">
-              <Megaphone size={14} />
-            </div>
-            
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2 mb-0.5">
-                <span className="text-[9px] font-mono text-[#ff4e00] uppercase tracking-wider border border-[#ff4e00]/30 px-1 py-0.5 rounded backdrop-blur-sm leading-none">
-                  Featured
-                </span>
-                <span className="text-[10px] text-gray-400 truncate">{event.date_str} @ {event.location}</span>
-              </div>
-              <h4 className="text-sm text-white font-medium truncate group-hover:text-[#ff4e00] transition-colors">
-                {event.title}
-              </h4>
-            </div>
-            
-            <div className="flex-shrink-0 flex items-center gap-1.5">
-              <div className="w-6 h-6 rounded-full bg-white/5 flex items-center justify-center text-gray-400 group-hover:bg-[#ff4e00] group-hover:text-white transition-colors">
-                <ChevronRight size={14} />
-              </div>
-              <button 
-                className="p-1.5 text-gray-500 hover:text-white transition-colors"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClose();
-                }}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          </div>
+    <div className="pointer-events-auto flex max-h-[36dvh] w-full overflow-y-auto overscroll-contain max-w-[400px] items-start rounded-xl border border-[#ff4e00]/30 bg-[#151619]/95 text-white">
+      <Link to={getEventPath(event)} className="group flex min-w-0 flex-1 items-center gap-3 p-3 pr-0">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#ff4e00]/20 text-[#ff6a2b]">
+          <Megaphone size={15} />
+        </span>
+        <div className="min-w-0 flex-1 wrap-anywhere">
+          <p className="mb-1 text-xs leading-snug text-white/65">
+            <span className="mr-2 text-[#ff854c]">{label}</span>{places.join(" / ")}
+          </p>
+          <h4 className="text-sm font-medium leading-snug transition-colors group-hover:text-[#ff854c]">{event.title}</h4>
+          {date && <p className="mt-1 text-xs leading-snug text-white/70" title={event.date_str}>{date}</p>}
         </div>
-      </motion.div>
-    </AnimatePresence>
+        <ChevronRight size={16} className="shrink-0 text-white/55" />
+      </Link>
+      <button type="button" aria-label="关闭推荐演出" onClick={onClose} className="sticky top-0 mt-2 grid h-11 w-11 shrink-0 place-items-center text-white/65 hover:text-white">
+        <X size={16} />
+      </button>
+    </div>
   );
-};
-
-export default AdBanner;
+}

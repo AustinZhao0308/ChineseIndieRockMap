@@ -60,7 +60,7 @@ const dateFormats = {
   zh: new Intl.DateTimeFormat('zh-CN', dateOptions),
   en: new Intl.DateTimeFormat('en-GB', dateOptions),
 };
-const tagClass = 'whitespace-nowrap rounded-md bg-white/[0.07] px-2 py-1 text-xs text-white/80';
+const tagClass = 'wrap-anywhere rounded-md bg-white/[0.07] px-2 py-1 text-xs text-white/80';
 const buttonClass = 'rounded-lg border border-white/15 px-3 py-1.5 text-sm text-white/85 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-orange-400 disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent';
 
 export default function AdminAppUsers({ token, language }: { token: string; language: Language }) {
@@ -68,12 +68,19 @@ export default function AdminAppUsers({ token, language }: { token: string; lang
   const [page, setPage] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<UserPage | 'error' | null>(null);
+  const [pending, setPending] = useState(true);
   const t = copy[language];
   const query = nickname.trim();
 
   useEffect(() => {
     const controller = new AbortController();
-    setResult(null);
+    setPending(true);
+    setResult(old => old === 'error' ? null : old);
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setResult('error');
+      setPending(false);
+    }, 20000);
     const timer = window.setTimeout(async () => {
       try {
         const params = new URLSearchParams({ q: query, page: String(page) });
@@ -83,13 +90,18 @@ export default function AdminAppUsers({ token, language }: { token: string; lang
         });
         if (!response.ok) throw new Error('App user request failed');
         const data: UserPage = await response.json();
+        if (!Array.isArray(data?.users)) throw new Error('Missing users');
         if (!controller.signal.aborted) setResult(data);
       } catch {
         if (!controller.signal.aborted) setResult('error');
+      } finally {
+        window.clearTimeout(timeout);
+        if (!controller.signal.aborted) setPending(false);
       }
     }, 200);
     return () => {
       window.clearTimeout(timer);
+      window.clearTimeout(timeout);
       controller.abort();
     };
   }, [token, query, page, attempt]);
@@ -101,6 +113,7 @@ export default function AdminAppUsers({ token, language }: { token: string; lang
         <h2 id="app-user-list-title" className="text-lg font-semibold">{t.title}</h2>
         <label className="relative min-w-40 flex-1 sm:max-w-64">
           <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-white/50" aria-hidden="true" />
+          {pending && data && <span role="status" className="sr-only">{t.loading}</span>}
           <input
             type="search"
             value={nickname}
@@ -122,11 +135,11 @@ export default function AdminAppUsers({ token, language }: { token: string; lang
           <button type="button" className={buttonClass} onClick={() => setAttempt(value => value + 1)}>{t.retry}</button>
         </div>
       )}
-      {data?.users.length === 0 && (
+      {!pending && data?.users.length === 0 && (
         <p role="status" className="p-8 text-center text-sm text-white/60">{query ? t.noMatch : t.empty}</p>
       )}
       {data && data.users.length > 0 && (
-        <div className="overflow-x-auto" role="region" aria-label={t.title} tabIndex={0}>
+        <div className="overflow-x-auto aria-busy:opacity-65" aria-busy={pending} role="region" aria-label={t.title} tabIndex={0}>
           <table className="w-full table-fixed text-left text-sm sm:table-auto">
             <thead className="border-b border-white/10 bg-black/20 text-xs font-medium text-white/65">
               <tr>
@@ -140,9 +153,9 @@ export default function AdminAppUsers({ token, language }: { token: string; lang
             <tbody className="divide-y divide-white/[0.07]">
               {data.users.map(user => (
                 <tr key={user.id} className="hover:bg-white/[0.04]">
-                  <th scope="row" className="break-words px-2.5 py-3 font-medium text-white sm:px-4">{user.nickname}</th>
+                  <th scope="row" className="wrap-anywhere px-2.5 py-3 font-medium text-white sm:px-4">{user.nickname}</th>
                   <td className="px-2.5 py-3 tabular-nums text-white/70 sm:whitespace-nowrap sm:px-4">
-                    {user.registeredAt
+                    {user.registeredAt && Number.isFinite(Date.parse(user.registeredAt))
                       ? <time dateTime={user.registeredAt}>{dateFormats[language].format(new Date(user.registeredAt))}</time>
                       : '—'}
                   </td>
@@ -162,8 +175,8 @@ export default function AdminAppUsers({ token, language }: { token: string; lang
       {(page > 0 || data?.hasMore) && (
         <div className="flex items-center justify-end gap-3 border-t border-white/10 p-4">
           <span className="mr-auto text-sm text-white/60">{t.page(page + 1)}</span>
-          <button type="button" className={buttonClass} disabled={page === 0} onClick={() => setPage(value => value - 1)}>{t.previous}</button>
-          <button type="button" className={buttonClass} disabled={!data?.hasMore} onClick={() => setPage(value => value + 1)}>{t.next}</button>
+          <button type="button" className={buttonClass} disabled={pending || page === 0} onClick={() => setPage(value => value - 1)}>{t.previous}</button>
+          <button type="button" className={buttonClass} disabled={pending || !data?.hasMore} onClick={() => setPage(value => value + 1)}>{t.next}</button>
         </div>
       )}
     </section>

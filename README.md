@@ -34,6 +34,12 @@ Make sure you have [Node.js](https://nodejs.org/) installed on your machine.
 npm install
 ```
 
+### Local regression checks
+
+Use Node.js 22. Run `npm ci`, `npm run lint`, `npm test` and `npm run build`.
+The tests exercise map updates, event dates and search, local drafts and service behavior.
+Server tests create a disposable SQLite database, upload directory, player fixture and loopback listener. They do not require a production .env file, external services or real credentials.
+
 ### Development Server
 
 Start the local development server:

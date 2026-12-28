@@ -1,13 +1,17 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Check, ChevronDown, ExternalLink, Eye, ImagePlus, LibraryBig, LoaderCircle, Save, Send, Settings2, Upload, X } from "lucide-react";
+import { localDraft } from "../lib/localDraft";
+import { useSession } from "../hooks/useSession";
+import { useResource } from "../hooks/useResource";
+import { ChangeEvent, useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ArrowLeft, Check, ChevronDown, Eye, ImagePlus, LibraryBig, LoaderCircle, Save, Send, Settings2, Upload, X } from "lucide-react";
 import ImageAssetPicker from "../components/ImageAssetPicker";
 import RichTextEditor, { RichTextEditorHandle } from "../components/RichTextEditor";
 import { ContentType, EventOption, Post, PostDraft, composerContentTypes, contentTypeMeta, dateTimeInputValue, emptyDraft, serializeDraft, tokenHeaders } from "../lib/content";
 import { compressImageForUpload } from "../lib/imageCompression";
 
 const validType = (value: string | null): value is ContentType => value === "event" || value === "article" || value === "note";
-const toISODate = (value: string) => value ? new Date(value).toISOString() : null;
+const toISODate = (value: string) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+type LocalDraft = { draft: PostDraft; tagsInput: string };
 
 export default function ContentEditorPage() {
   const { id } = useParams();
@@ -18,8 +22,9 @@ export default function ContentEditorPage() {
   const copyID = searchParams.get("copy");
   const [draft, setDraft] = useState<PostDraft>(() => emptyDraft(initialType));
   const [tagsInput, setTagsInput] = useState("");
-  const [events, setEvents] = useState<EventOption[]>([]);
-  const [loading, setLoading] = useState(Boolean(id || copyID));
+  const { value: events = [] } = useResource<EventOption[]>("/api/featured_events");
+  const { user, adminToken } = useSession();
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedState, setSavedState] = useState<"idle" | "local" | "saved">("idle");
   const [error, setError] = useState("");
@@ -31,56 +36,102 @@ export default function ContentEditorPage() {
   const bodyUploadRef = useRef<HTMLInputElement>(null);
   const bodyEditorRef = useRef<RichTextEditorHandle>(null);
   const isNew = !id;
-  const localDraftKey = useMemo(() => isNew ? `catbeer-content-composer:${copyID || requestedType}` : `catbeer-content-composer:${id}`, [copyID, id, isNew, requestedType]);
+  const target = id ? "edit:" + id : copyID ? "copy:" + copyID : "new:" + requestedType;
+  const localDraftKey = `catbeer-content-composer:${user?.accountId ?? user?.username}:${target}`;
+  const [recovery, setRecovery] = useState<(LocalDraft & { legacy?: string }) | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const legacyKey = "catbeer-content-composer:" + requestedType;
+  const cache = useRef<ReturnType<typeof localDraft> | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const pendingSave = useRef<LocalDraft | null>(null);
 
   useEffect(() => {
-    if (!localStorage.getItem("adminToken")) return;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const source = id || copyID;
     const load = async () => {
-      try {
-        const eventRequest = fetch("/api/featured_events");
-        const contentRequest = id || copyID ? fetch(`/api/admin/posts/${id || copyID}`, { headers: tokenHeaders() }) : null;
-        const [eventResponse, contentResponse] = await Promise.all([eventRequest, contentRequest]);
-        const eventData = eventResponse.ok ? await eventResponse.json() : [];
-        if (!cancelled) setEvents(eventData || []);
-        if (contentResponse) {
-          const contentData = await contentResponse.json();
-          if (!contentResponse.ok) throw new Error(contentData.error || "无法加载内容");
-          const post = contentData.post as Post;
-          if (!cancelled) {
-            setDraft(copyID ? { ...post, status: "draft", publishedAt: null, slug: "" } : post);
-            setTagsInput(post.tags.join(", "));
+      if (source) {
+        try {
+          const response = await fetch(`/api/admin/posts/${source}`, { signal, headers: tokenHeaders(adminToken) });
+          const data = await response.json();
+          if (!response.ok || !data.post) throw new Error(data.error || "无法加载内容");
+          if (signal.aborted) return;
+          const post = data.post as Post;
+          setDraft(id ? post : { ...post, status: "draft", publishedAt: null, slug: "" });
+          setTagsInput(post.tags.join(", "));
+        } catch (cause) {
+          if (!signal.aborted) {
+            setLoadFailed(true);
+            setError(cause instanceof Error ? cause.message : "加载失败");
           }
-        } else {
-          const stored = localStorage.getItem(localDraftKey);
-          if (stored) {
-            const restored = JSON.parse(stored) as { draft?: PostDraft; tagsInput?: string };
-            if (restored.draft && !cancelled) {
-              setDraft(restored.draft);
-              setTagsInput(restored.tagsInput || "");
+          return;
+        }
+      }
+      // Only new, unscoped drafts were automatically restored by older versions.
+      try {
+        cache.current = localDraft(localDraftKey, localStorage, sessionStorage);
+        const scoped = cache.current.read();
+        const stored = scoped ?? (!source ? localStorage.getItem(legacyKey) : null);
+        if (stored) {
+          const saved = JSON.parse(stored) as LocalDraft;
+          if (saved?.draft && typeof saved.draft.body === "string" && typeof saved.draft.title === "string") {
+            if (!scoped) setRecovery({ ...saved, legacy: stored });
+            else if (source) setRecovery(saved);
+            else {
+              setDraft(saved.draft);
+              setTagsInput(saved.tagsInput || "");
+              setSavedState("local");
             }
           }
         }
-      } catch (loadError) {
-        if (!cancelled) setError(loadError instanceof Error ? loadError.message : "加载失败");
-      } finally {
-        if (!cancelled) setLoading(false);
+      } catch {
+        setError("无法读取本机草稿，原草稿已保留。");
       }
+      setLoading(false);
     };
     void load();
-    return () => { cancelled = true; };
-  }, [copyID, id, localDraftKey]);
+    return () => controller.abort();
+  }, [id, copyID, localDraftKey, legacyKey, adminToken]);
 
   useEffect(() => {
-    if (loading) return;
+    if (!dirty || loading || recovery) return;
+    pendingSave.current = { draft, tagsInput };
     const timer = window.setTimeout(() => {
-      localStorage.setItem(localDraftKey, JSON.stringify({ draft, tagsInput }));
-      setSavedState("local");
+      if (!pendingSave.current) return;
+      try {
+        if (!cache.current) throw new Error();
+        const result = cache.current.write(JSON.stringify(pendingSave.current));
+        pendingSave.current = null;
+        if (result === "tab") setError("另一页也在编辑。此处的修改只暂存在当前标签页，请在关闭前保存。");
+        else setSavedState("local");
+      } catch { setError("本机空间不足或不可用，请手动保存草稿。"); }
     }, 700);
     return () => window.clearTimeout(timer);
-  }, [draft, loading, localDraftKey, tagsInput]);
+  }, [draft, tagsInput, dirty, recovery, loading, localDraftKey]);
 
-  const updateDraft = (patch: Partial<PostDraft>) => setDraft(current => ({ ...current, ...patch }));
+  useEffect(() => {
+    const flush = () => {
+      if (!pendingSave.current) return;
+      try { cache.current?.write(JSON.stringify(pendingSave.current)); }
+      catch { /* The editor already reports storage errors during normal editing. */ }
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [localDraftKey]);
+
+  const markChanged = () => { setSavedState("idle"); setDirty(true); };
+  const updateDraft = (patch: Partial<PostDraft>) => {
+    markChanged();
+    setDraft(current => ({ ...current, ...patch }));
+  };
 
   const validate = (nextDraft: PostDraft) => {
     if (!nextDraft.title.trim()) return "请先填写标题。";
@@ -88,8 +139,9 @@ export default function ContentEditorPage() {
     return "";
   };
 
-  const save = async (intent: "draft" | "publish" | "archive" = "draft") => {
-    const nextStatus = intent === "archive" ? "archived" : intent === "publish" ? "published" : "draft";
+  const save = async (intent: "draft" | "publish") => {
+    if (saving || isUploadingImage || loading || recovery) return;
+    const nextStatus = intent === "publish" ? "published" : "draft";
     const nextDraft: PostDraft = {
       ...draft,
       status: nextStatus,
@@ -97,7 +149,7 @@ export default function ContentEditorPage() {
       publishedAt: nextStatus === "published" ? (draft.publishedAt || null) : draft.publishedAt
     };
     const validationError = validate(nextDraft);
-    if (validationError && intent !== "archive") {
+    if (validationError) {
       setError(validationError);
       return;
     }
@@ -107,13 +159,17 @@ export default function ContentEditorPage() {
     try {
       const response = await fetch(id ? `/api/admin/posts/${id}` : "/api/admin/posts", {
         method: id ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json", ...tokenHeaders() },
-        body: JSON.stringify(serializeDraft(nextDraft))
+        headers: { "Content-Type": "application/json", ...tokenHeaders(adminToken) },
+        body: JSON.stringify({ ...serializeDraft(nextDraft), expectedUpdatedAt: id ? draft.updatedAt : undefined })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "保存失败");
-      localStorage.removeItem(localDraftKey);
-      setDraft(nextDraft);
+      // The editor may have closed and flushed this exact draft while the save was pending.
+      pendingSave.current = null;
+      try { cache.current?.clearSaved(); } catch { /* Server save already succeeded. */ }
+      if (!mounted.current || localStorage.getItem("adminToken") !== adminToken) return;
+      setDirty(false);
+      setDraft({ ...nextDraft, updatedAt: data.updatedAt ?? nextDraft.updatedAt, publishedAt: data.publishedAt ?? nextDraft.publishedAt });
       setSavedState("saved");
       setIsPublishing(false);
       if (!id) {
@@ -128,16 +184,18 @@ export default function ContentEditorPage() {
 
   const uploadImage = async (event: ChangeEvent<HTMLInputElement>, target: "cover" | "body") => {
     const file = event.target.files?.[0];
-    if (!file) return;
+    if (!file || isUploadingImage || saving) return;
     setError("");
     setIsUploadingImage(true);
     try {
       const compressedFile = await compressImageForUpload(file);
       const payload = new FormData();
       payload.append("image", compressedFile);
-      const response = await fetch("/api/upload", { method: "POST", headers: tokenHeaders(), body: payload });
+      if (!mounted.current || localStorage.getItem("adminToken") !== adminToken) return;
+      const response = await fetch("/api/upload", { method: "POST", headers: tokenHeaders(adminToken), body: payload });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "封面上传失败");
+      if (!mounted.current || localStorage.getItem("adminToken") !== adminToken) return;
       if (target === "cover") updateDraft({ coverImageURL: data.url });
       else bodyEditorRef.current?.insertImage(data.url);
     } catch (uploadError) {
@@ -148,7 +206,31 @@ export default function ContentEditorPage() {
     }
   };
 
-  if (!localStorage.getItem("adminToken")) return <Navigate to="/login?next=/admin/posts" replace />;
+  if (loadFailed) return <main className="grid min-h-[100dvh] place-content-center gap-4 text-center">
+    <p role="alert">{error}</p><button onClick={() => window.location.reload()}>重试</button><Link to="/admin/posts">返回内容库</Link>
+  </main>;
+  if (recovery) return <main className="grid min-h-[100dvh] place-content-center gap-4 p-6 text-center">
+    <h1>发现未保存的本机草稿</h1>
+    {recovery.legacy ? <p>旧版草稿没有记录作者。请确认是自己的草稿后再转入当前账号。</p> : <>
+      <p className="wrap-anywhere">{recovery.draft.title || "无标题"}</p>
+      {id && draft.updatedAt && recovery.draft.updatedAt !== draft.updatedAt && <p>服务器内容可能已经更新。恢复后请先核对，保存时会替换服务器版本。</p>}
+    </>}
+    {error && <p role="alert">{error}</p>}
+    <button className="rounded-lg bg-white py-3 text-black" onClick={() => {
+      if (recovery.legacy) {
+        try {
+          if (localStorage.getItem(legacyKey) !== recovery.legacy || localStorage.getItem("adminToken") !== adminToken ||
+              cache.current?.write(recovery.legacy) !== "local") throw new Error();
+          localStorage.removeItem(legacyKey);
+        } catch { setError("转入失败，原草稿已保留。请刷新后再试。"); return; }
+      }
+      setDraft({ ...recovery.draft, updatedAt: draft.updatedAt });
+      setTagsInput(recovery.tagsInput || "");
+      setRecovery(null);
+      setSavedState("local");
+    }}>{recovery.legacy ? "转入当前账号" : "恢复草稿"}</button>
+    <button onClick={() => setRecovery(null)}>{recovery.legacy ? "暂不转入，开始新稿" : "打开服务器版本"}</button>
+  </main>;
   if (loading) return <main className="grid min-h-[100dvh] place-items-center bg-[#0a0502] text-sm text-white/42">正在打开编辑器...</main>;
 
   const scheduleValue = dateTimeInputValue(draft.publishedAt);
@@ -163,13 +245,13 @@ export default function ContentEditorPage() {
           </div>
           <div className="flex items-center gap-2">
             {id ? <Link to={`/admin/posts/${id}/preview`} title="预览内容" className="grid h-8 w-8 place-items-center border border-white/10 text-white/65 transition-colors hover:bg-white/[0.08] hover:text-white"><Eye size={16} /></Link> : <span title="保存后可预览" className="grid h-8 w-8 place-items-center border border-white/[0.06] text-white/20"><Eye size={16} /></span>}
-            <button type="button" disabled={saving} onClick={() => void save("draft")} className="hidden h-8 items-center gap-1.5 border border-white/12 px-3 text-xs text-white/76 transition-colors hover:bg-white/[0.08] disabled:opacity-45 sm:inline-flex"><Save size={14} />保存草稿</button>
-            <button type="button" disabled={saving} onClick={() => setIsPublishing(true)} className="inline-flex h-8 items-center gap-1.5 bg-[#ff4e00] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#ff681f] disabled:opacity-45"><Send size={14} />发布</button>
+            <button type="button" disabled={saving || isUploadingImage} onClick={() => void save("draft")} className="hidden h-8 items-center gap-1.5 border border-white/12 px-3 text-xs text-white/76 transition-colors hover:bg-white/[0.08] disabled:opacity-45 sm:inline-flex"><Save size={14} />保存草稿</button>
+            <button type="button" disabled={saving || isUploadingImage} onClick={() => setIsPublishing(true)} className="inline-flex h-8 items-center gap-1.5 bg-[#ff4e00] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#ff681f] disabled:opacity-45"><Send size={14} />发布</button>
           </div>
         </div>
       </header>
 
-      <div className="mx-auto grid max-w-[1440px] gap-8 px-5 pt-8 sm:px-8 md:grid-cols-[minmax(0,1fr)_300px] md:px-10 lg:gap-14">
+      <div inert={saving} className="mx-auto grid max-w-[1440px] gap-8 px-5 pt-8 sm:px-8 md:grid-cols-[minmax(0,1fr)_300px] md:px-10 lg:gap-14">
         <section className="min-w-0 md:max-w-[800px]">
           <div className="border-b border-white/[0.08] pb-7">
             <p className="text-xs font-mono uppercase tracking-[0.14em] text-[#ffb18a]">发布形式</p>
@@ -196,16 +278,16 @@ export default function ContentEditorPage() {
             <section>
               <p className="editor-label">封面</p>
               <div className="mt-2 overflow-hidden border border-white/10 bg-white/[0.035]">
-                {draft.coverImageURL ? <div className="group relative aspect-[16/10]"><img src={draft.coverImageURL} alt="内容封面" className="h-full w-full object-cover" /><button type="button" onClick={() => updateDraft({ coverImageURL: "" })} title="移除封面" className="absolute right-2 top-2 grid h-7 w-7 place-items-center bg-black/65 text-white/75 opacity-0 transition-opacity group-hover:opacity-100"><X size={14} /></button></div> : <button type="button" onClick={() => uploadRef.current?.click()} className="grid aspect-[16/10] w-full place-items-center text-center text-xs text-white/36 transition-colors hover:bg-white/[0.04] hover:text-white/72"><span><ImagePlus size={18} className="mx-auto mb-2" />上传一张封面</span></button>}
+                {draft.coverImageURL ? <div inert={isUploadingImage} className="group relative aspect-[16/10]"><img src={draft.coverImageURL} alt="内容封面" className="h-full w-full object-cover" /><button type="button" onClick={() => updateDraft({ coverImageURL: "" })} title="移除封面" className="absolute right-2 top-2 grid h-7 w-7 place-items-center bg-black/65 text-white/75 opacity-0 transition-opacity group-hover:opacity-100"><X size={14} /></button></div> : <button type="button" onClick={() => uploadRef.current?.click()} className="grid aspect-[16/10] w-full place-items-center text-center text-xs text-white/36 transition-colors hover:bg-white/[0.04] hover:text-white/72"><span><ImagePlus size={18} className="mx-auto mb-2" />上传一张封面</span></button>}
               </div>
               <input ref={uploadRef} type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" onChange={event => void uploadImage(event, "cover")} className="hidden" />
-              <div className="mt-2 grid grid-cols-2 gap-2"><button type="button" disabled={isUploadingImage} onClick={() => uploadRef.current?.click()} className="editor-utility disabled:opacity-45"><Upload size={13} />{isUploadingImage ? "处理中" : "上传"}</button><button type="button" onClick={() => { setImageTarget("cover"); setIsAssetPickerOpen(true); }} className="editor-utility"><LibraryBig size={13} />素材库</button></div>
+              <div className="mt-2 grid grid-cols-2 gap-2"><button type="button" disabled={isUploadingImage} onClick={() => uploadRef.current?.click()} className="editor-utility disabled:opacity-45"><Upload size={13} />{isUploadingImage ? "处理中" : "上传"}</button><button type="button" disabled={isUploadingImage} onClick={() => { setImageTarget("cover"); setIsAssetPickerOpen(true); }} className="editor-utility"><LibraryBig size={13} />素材库</button></div>
               <input value={draft.coverImageURL || ""} onChange={event => updateDraft({ coverImageURL: event.target.value })} placeholder="或粘贴图片地址" className="editor-input mt-2" />
             </section>
 
             <section className="space-y-4 border-t border-white/[0.08] pt-5">
               <label className="block"><span className="editor-label">城市</span><input value={draft.city || ""} onChange={event => updateDraft({ city: event.target.value })} placeholder="上海 / 武汉" className="editor-input" /></label>
-              <label className="block"><span className="editor-label">标签</span><input value={tagsInput} onChange={event => setTagsInput(event.target.value)} placeholder="演出, 后朋克, 推荐" className="editor-input" /></label>
+              <label className="block"><span className="editor-label">标签</span><input value={tagsInput} onChange={event => { markChanged(); setTagsInput(event.target.value); }} placeholder="演出, 后朋克, 推荐" className="editor-input" /></label>
               <label className="block"><span className="editor-label">来源</span><input value={draft.sourceName || ""} onChange={event => updateDraft({ sourceName: event.target.value })} placeholder="Catbeer / 媒体或创作者" className="editor-input" /></label>
               <label className="block"><span className="editor-label">原文链接（可选）</span><input value={draft.externalURL || ""} onChange={event => updateDraft({ externalURL: event.target.value })} placeholder="https://" className="editor-input" /></label>
             </section>
@@ -222,10 +304,10 @@ export default function ContentEditorPage() {
         </aside>
       </div>
 
-      {error && <p className="fixed bottom-5 left-1/2 z-50 w-[min(92vw,480px)] -translate-x-1/2 border border-red-400/25 bg-[#2e100e] px-4 py-3 text-sm text-red-100 shadow-2xl shadow-black/60">{error}</p>}
+      {error && <p className="fixed bottom-5 left-1/2 z-[60] w-[min(92vw,480px)] -translate-x-1/2 border border-red-400/25 bg-[#2e100e] px-4 py-3 text-sm text-red-100 shadow-2xl shadow-black/60">{error}</p>}
 
-      {isPublishing && <div className="fixed inset-0 z-50 flex items-end bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:justify-center sm:p-6"><div className="w-full border border-white/10 bg-[#160d0a] shadow-2xl shadow-black/65 sm:max-w-md"><div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4"><div><h2 className="text-base font-medium">发布设置</h2><p className="mt-1 text-xs text-white/40">确认信息流的可见时间与排序。</p></div><button type="button" onClick={() => setIsPublishing(false)} title="关闭发布设置" className="grid h-8 w-8 place-items-center text-white/50 hover:bg-white/[0.07] hover:text-white"><X size={16} /></button></div><div className="space-y-5 px-5 py-5"><label className="block"><span className="editor-label">发布时间</span><input type="datetime-local" value={scheduleValue} onChange={event => updateDraft({ publishedAt: toISODate(event.target.value) })} className="editor-input" /><span className="mt-2 block text-[11px] leading-5 text-white/35">留空即立即发布；选择未来时间将自动进入定时发布。</span></label><div className="border border-[#ff4e00]/20 bg-[#ff4e00]/[0.06] px-3 py-3 text-xs leading-5 text-white/62">发布后会进入公开信息流。草稿与定时内容不会在公开接口中展示。</div></div><div className="flex items-center justify-between border-t border-white/[0.08] px-5 py-4"><button type="button" onClick={() => void save("draft")} className="text-sm text-white/55 hover:text-white">保存草稿</button><button type="button" disabled={saving} onClick={() => void save("publish")} className="inline-flex h-9 items-center gap-2 bg-[#ff4e00] px-4 text-sm font-semibold disabled:opacity-45">{saving ? <LoaderCircle size={15} className="animate-spin" /> : <Check size={15} />}确认发布</button></div></div></div>}
-      <ImageAssetPicker isOpen={isAssetPickerOpen} token={localStorage.getItem("adminToken") || ""} onClose={() => setIsAssetPickerOpen(false)} onSelect={url => imageTarget === "cover" ? updateDraft({ coverImageURL: url }) : bodyEditorRef.current?.insertImage(url)} />
+      {isPublishing && <div inert={saving} className="fixed inset-0 z-50 flex overflow-y-auto items-end bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:justify-center sm:p-6"><div className="w-full border border-white/10 bg-[#160d0a] shadow-2xl shadow-black/65 sm:max-w-md"><div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4"><div><h2 className="text-base font-medium">发布设置</h2><p className="mt-1 text-xs text-white/40">确认信息流的可见时间与排序。</p></div><button type="button" onClick={() => setIsPublishing(false)} title="关闭发布设置" className="grid h-8 w-8 place-items-center text-white/50 hover:bg-white/[0.07] hover:text-white"><X size={16} /></button></div><div className="space-y-5 px-5 py-5"><label className="block"><span className="editor-label">发布时间</span><input type="datetime-local" value={scheduleValue} onChange={event => updateDraft({ publishedAt: toISODate(event.target.value) })} className="editor-input" /><span className="mt-2 block text-[11px] leading-5 text-white/35">留空即立即发布；选择未来时间将自动进入定时发布。</span></label><div className="border border-[#ff4e00]/20 bg-[#ff4e00]/[0.06] px-3 py-3 text-xs leading-5 text-white/62">发布后会进入公开信息流。草稿与定时内容不会在公开接口中展示。</div></div><div className="flex items-center justify-between border-t border-white/[0.08] px-5 py-4"><button type="button" disabled={saving || isUploadingImage} onClick={() => void save("draft")} className="text-sm text-white/55 hover:text-white">保存草稿</button><button type="button" disabled={saving || isUploadingImage} onClick={() => void save("publish")} className="inline-flex h-9 items-center gap-2 bg-[#ff4e00] px-4 text-sm font-semibold disabled:opacity-45">{saving ? <LoaderCircle size={15} className="animate-spin" /> : <Check size={15} />}确认发布</button></div></div></div>}
+      <ImageAssetPicker isOpen={isAssetPickerOpen} token={adminToken || ""} onClose={() => setIsAssetPickerOpen(false)} onSelect={url => imageTarget === "cover" ? updateDraft({ coverImageURL: url }) : bodyEditorRef.current?.insertImage(url)} />
     </main>
   );
 }
