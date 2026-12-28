@@ -1,44 +1,53 @@
 .artist-page {
   min-height:100dvh;
   padding:calc(3.2rem + env(safe-area-inset-top)) 5vw 5rem;
-  background:#f6f4ed;
-  color:#181716;
+  background:#100e0d;
+  color:#faf8f5;
   overflow-wrap:anywhere;
-  color-scheme:light;
+  color-scheme:dark;
 }
 .artist-page article { max-width:1160px; margin:auto }
-.artist-tools { display:flex;align-items:center;justify-content:space-between;font-size:14px;padding:6px 0;border-bottom:1px solid #191816 }
-.artist-page header { display:grid;gap:20px;padding:24px 0 32px }
+.artist-tools { display:flex;align-items:center;justify-content:space-between;font-size:14px;padding:6px 0;border-bottom:1px solid rgb(255 255 255 / 14%) }
+.artist-page header { display:grid;gap:16px;padding:22px 0 26px }
 .artist-name h1 { font: 800 clamp(2.7rem,12vw,5rem)/.99 "Helvetica Neue",Arial,"PingFang SC",sans-serif;letter-spacing:-.032em;margin:12px 0 0;text-wrap:balance }
 .artist-name h1.long {font-size:clamp(2.1rem,8vw,4rem)}
 .artist-name p {font-size:20px; margin-top:10px;font-weight:500}
-.artist-page figure {aspect-ratio:1.48; width:100%; position:relative}
+.artist-page figure {border-radius:14px;overflow:hidden;aspect-ratio:1.68; width:100%; position:relative}
 .artist-page figure > * {position:absolute;inset:0;object-position:center 40%}
-.artist-actions p {color:#58544f; font-size:15px}
-.artist-links {display:flex;flex-wrap:wrap;align-items:center;gap:6px 22px;margin-top:16px}
-.artist-links a {display:inline-flex;min-height:46px;align-items:center;gap:6px;font-size:15px;font-weight:600}
+.artist-actions p {color:#e1ba9e; font-size:15px}
+.artist-links {display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:16px}
+.artist-links a {display:inline-flex;min-height:44px;border-radius:999px;border:1px solid #ffffff29;padding:0 18px;align-items:center;gap:6px;font-size:15px;font-weight:600}
 .artist-links a:hover,.artist-show:hover strong {text-decoration:underline}
-.artist-links .listen {background:#ff6026;color:#160f09;padding:0 21px;border-radius:5px;gap:10px}
+.artist-links .listen {background:#ff6026;color:#160f09;padding:0 21px;border-color:transparent;gap:10px}
 .artist-links .listen:hover {background:#ff7746;text-decoration:none}
-.artist-page section {border-top:1px solid #191816;padding:20px 0 32px}
-.artist-page h2 {display:flex;align-items:center;gap:10px;font-size:20px;font-weight:650;margin-bottom:16px}
-.artist-page h2::before {content:"";width:10px;height:10px;border-radius:50%;background:#fc5820}
-.artist-info p {white-space:pre-wrap;line-height:1.95;max-width:45em;color:#393632}
+.artist-page section {border-top:1px solid rgb(255 255 255 / 14%);padding:20px 0 32px}
+.artist-page h2 {display:flex;align-items:center;gap:10px;font-size:18px;font-weight:600;margin-bottom:16px}
+.artist-page h2::before {content:"";width:8px;height:8px;border-radius:50%;background:#fc5820}
+.artist-info p {white-space:pre-wrap;line-height:1.85;max-width:45em;color:#d2cfcc}
 .artist-show {display:flex;align-items:center;gap:16px;padding:6px 0 16px}
 .artist-show img {width:70px;max-height:104px;object-fit:contain}
 .artist-show strong {display:block;line-height:1.45;margin:5px 0}
-.artist-show small {color:#655f57;font-variant-numeric:tabular-nums}
+.artist-show small {color:#aaa5a1;font-variant-numeric:tabular-nums}
 @media(min-width:768px){
   .artist-page {padding-top:3.65rem}
   .artist-tools {padding:12px 0}
-  .artist-page header {grid-template-columns:minmax(0,42fr) minmax(0,58fr);gap:24px 4%;padding:40px 0 48px}
+  .artist-page header {grid-template-columns:minmax(0,45fr) minmax(0,55fr);gap:24px 4%;padding:30px 0 34px}
   .artist-page figure {grid-area:1/2/3;align-self:center}
   .artist-name {align-self:end}
-  .artist-name h1 {font-size:clamp(4rem,7.6vw,6.6rem)}
+  .artist-name h1 {font-size:clamp(3rem,6vw,5.2rem)}
   .artist-name h1.long {font-size:clamp(2.6rem,4.5vw,4rem)}
   .artist-name p {font-size:24px}
   .artist-info {display:grid;grid-template-columns:minmax(0,58fr) minmax(0,42fr);gap:6%}
-  .artist-info section:only-child {grid-column:1/-1}
-  .artist-info section:only-child p {max-width:55em}
+  .artist-info > :only-child {grid-column:1/-1}
+  .artist-info > section:only-child p {max-width:55em}
 }
 .artist-page[data-embed] {padding-top:env(safe-area-inset-top)}
+
+.artist-tools {color:#cbc5c1}
+.artist-name p {color:#ccc7c3}
+.artist-info > * {min-width:0}
+.artist-release-list {display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,295px),1fr))}
+.artist-release-list a {display:grid;grid-template-columns:80px minmax(0,1fr) auto;align-items:center;gap:16px;min-width:0}
+.artist-release-list a:only-child {grid-template-columns:clamp(88px,9vw,124px) minmax(0,1fr) auto}
+.artist-release-list svg {color:#aaa5a1}
+.artist-release-list a:hover strong,.artist-release-list a:hover svg,.artist-tools a:hover,.artist-tools button:hover {color:#ff7539}
