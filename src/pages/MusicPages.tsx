@@ -1,11 +1,12 @@
-import { RelatedShows } from "../components/MapActions";
+import { getEventDateLabel, getEventPath, getEventPlaceLabel, getEventStatus, getEventYear, relatedEvent, statusLabel, type ArchiveEvent } from "../lib/eventArchive";
+import "./ArtistPage.css";
 import { mapShareUrl } from "../lib/shareUrl";
 import { mark as playerMark } from "../lib/navImages";
 import { copyText } from "../lib/copyText";
 import { useResource } from "../hooks/useResource";
 import { useLayoutEffect, useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
-import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Music2, BookHeart } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Play, MapPin } from "lucide-react";
 import { detectCatalogPlatform, linkPlatforms, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
 import "./ReleaseShare.css";
 
@@ -43,7 +44,7 @@ function Cover({ src, name, className = "" }: { src?: string | null; name: strin
 
 function ShareButton({ canonicalPath }: { canonicalPath: string }) {
   const [label, setLabel] = useState("复制链接");
-  return <button type="button" className="inline-flex shrink-0 items-center gap-2 rounded-full border border-white/15 px-4 py-2 text-sm text-white/75 hover:bg-white/5"
+  return <button type="button" className="inline-flex min-h-11 items-center gap-2 hover:underline"
     onClick={async () => {
       const copied = await copyText(canonicalPath);
       setLabel(copied ? "已复制" : "复制失败");
@@ -56,16 +57,32 @@ function PlatformLinks({ links }: { links: CatalogLink[] }) {
   const primary = links.find(link => link.platform === "netease") ??
     links.find(link => ["spotify", "apple", "bandcamp", "qq", "player"].includes(link.platform));
   const ordered = primary ? [primary, ...links.filter(link => link !== primary)] : links;
-  return <ul className="flex flex-wrap gap-2">
-    {ordered.map((link, index) => <li key={index} className="max-w-full">
-      <a href={link.url} target="_blank" rel="noopener noreferrer"
-        className={`inline-flex min-h-11 items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-colors ${link === primary
-          ? "bg-[#ff733b] text-black hover:bg-orange-300" : "border border-white/20 hover:bg-white/10"}`}>
-        {link.platform === "xiaohongshu" ? <BookHeart size={16}/> : link === primary ? <Music2 size={16}/> : <ArrowUpRight size={16}/>}
+  return <ul className="artist-links">
+    {ordered.map((link, index) => <li key={index}>
+      <a href={link.url} target="_blank" rel="noopener noreferrer" className={link === primary ? "listen" : ""}>
+        {link === primary && <Play size={15} fill="currentColor"/>}
         {link.label || (link.platform === "netease" ? "网易云试听" : linkPlatforms[link.platform] || "其他链接")}
+        {link !== primary && <ArrowUpRight size={16}/>}
       </a>
     </li>)}
   </ul>;
+}
+
+function ArtistShows({ events, retry }: { events: ArchiveEvent[]; retry?: () => void }) {
+  if (!events.length && !retry) return null;
+  return <section>
+    <h2>相关演出</h2>
+    {retry && <button onClick={retry}>重新加载演出</button>}
+    {events.map(event => <Link to={getEventPath(event)} key={event.id} className="artist-show">
+      {event.image_url && <img loading="lazy" alt="" src={event.image_url} onError={e => e.currentTarget.hidden = true}/>}
+      <span className="min-w-0 flex-1">
+        <small>{[getEventYear(event), getEventDateLabel(event), statusLabel(getEventStatus(event))].filter(Boolean).join(" · ")}</small>
+        <strong>{event.title}</strong>
+        <span className="text-sm text-black/65">{getEventPlaceLabel(event)}</span>
+      </span>
+      <ArrowUpRight size={20} className="shrink-0"/>
+    </Link>)}
+  </section>;
 }
 
 export function ReleaseTile({ release, query = "" }: { release: Release; query?: string }) {
@@ -233,39 +250,53 @@ export function BandLandingPage() {
   const { slug } = useParams();
   const query = useEmbedQuery();
   const state = useResource<BandPageData>(slug ? `/api/band-hubs/${encodeURIComponent(slug)}` : null);
+  const archive = useResource<{ events: ArchiveEvent[] }>("/api/events/archive");
   usePageTitle(state.value?.band.name_zh || state.value?.band.name);
-  if (!state?.value) return <StatusPage error={state.error} retry={state.retry} />;
+  if (!state.value) return <main className="artist-page" data-embed={query || undefined}>
+    <article>
+      <div className="artist-tools"><Link to={`/${query}`} className="inline-flex min-h-11 items-center gap-2"><ArrowLeft size={16}/>返回地图</Link></div>
+      <p role="status" className="mt-10">{state.error || "正在加载乐队资料…"}</p>
+      {state.error && <button onClick={state.retry} className="py-3 underline">重试</button>}
+    </article>
+  </main>;
   const { band } = state.value;
   const links = publicLinks(state.value.links);
   const releases = (state.value.releases ?? []).filter(release => release?.slug);
   const name = band.name_zh || band.name;
-  return <main className={`min-h-dvh bg-[#0c0c0e] text-white wrap-anywhere pb-14 sm:px-6 ${query ? "" : "pt-[calc(3.25rem+env(safe-area-inset-top))] md:pt-20"}`}>
-    <article className="mx-auto max-w-4xl overflow-hidden bg-[#17181b] sm:rounded-3xl sm:border sm:border-white/10">
-      <header className="relative isolate flex min-h-[19rem] flex-col justify-between gap-16 p-5 pb-3 sm:min-h-[23rem] sm:px-9 sm:pt-7">
-        <Cover key={band.image_url} src={band.image_url} name={name} className="absolute inset-0 -z-20 h-full w-full object-[center_38%]" />
-        <div className="absolute inset-0 -z-10 bg-gradient-to-t from-[#17181b] via-black/40 to-black/15" />
-        <div className="flex items-center justify-between gap-3">
-          <Link to={`/${query}`} className="inline-flex min-h-10 items-center gap-2 rounded-full bg-black/55 px-4 text-sm hover:bg-black/80"><ArrowLeft size={16}/>返回地图</Link>
-          <ShareButton key={band.slug} canonicalPath={mapShareUrl("bands", band.id, name)} />
+  const shows = (archive.value?.events ?? []).map(event => relatedEvent(event, "band", band.id)).filter(Boolean);
+  const alias = band.name?.trim();
+  const long = Array.from(name).length > 18;
+  return <main className="artist-page" data-embed={query || undefined}>
+    <article>
+      <div className="artist-tools">
+        <Link to={`/${query}`} className="inline-flex min-h-11 items-center gap-2 hover:underline"><ArrowLeft size={16}/>返回地图</Link>
+        <ShareButton key={band.slug} canonicalPath={mapShareUrl("bands", band.id, name)} />
+      </div>
+      <header>
+        <div className="artist-name">
+          {band.city_zh && <span className="inline-flex items-center gap-1.5 text-sm font-medium"><MapPin size={16} color="#df4913"/>{band.city_zh}</span>}
+          <h1 className={long ? "long" : ""}>{name}</h1>
+          {alias && alias !== name && <p>{alias}</p>}
         </div>
-        <div>
-          {band.city_zh && <span className="inline-block rounded-full border border-white/25 bg-black/50 px-3 py-1 text-xs">{band.city_zh}</span>}
-          <h1 className="mt-3 text-4xl font-semibold leading-tight tracking-tight sm:text-6xl">{name}</h1>
-          {band.name?.trim() && band.name.trim() !== name && <p className="mt-1 text-white/80">{band.name}</p>}
-          {band.genre && <p className="mt-2 text-sm leading-6 text-orange-200">{band.genre}</p>}
+        <figure><Cover key={band.image_url} src={band.image_url} name={name} className="w-full h-full"/></figure>
+        <div className="artist-actions">
+          {band.genre && <p>{band.genre}</p>}
+          {!!links.length && <PlatformLinks links={links}/>}
         </div>
       </header>
-      <div className="space-y-7 px-5 pt-3 pb-9 sm:px-9">
-        {!!links.length && <PlatformLinks links={links}/>}
-        {!!releases.length && <section>
-          <h2 className="mb-3 text-sm text-white/65">发行作品</h2>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">{releases.map(release => <ReleaseTile key={release.id} release={release} query={query} />)}</div>
-        </section>}
-        <RelatedShows kind="band" id={band.id}/>
-        {band.intro && <section>
-          <h2 className="mb-3 flex items-center gap-2 text-sm text-white/65"><Disc3 size={16}/>乐队介绍</h2>
-          <p className="whitespace-pre-wrap text-[15px] leading-7 text-white/80 sm:text-base sm:leading-8">{band.intro}</p>
-        </section>}
+      {!!releases.length && <section className="artist-records">
+        <h2>发行作品</h2>
+        <div className="flex flex-wrap gap-5">
+          {releases.map(release => <Link key={release.id} to={`/releases/${release.slug}${query}`} className="w-[calc(50%-10px)] max-w-52 hover:underline">
+            <Cover src={release.cover_url} name={release.title} className="aspect-square w-full"/>
+            <strong className="block mt-3">{release.title}</strong>
+            <span className="text-sm text-black/65">{[releaseKinds[release.kind], release.release_date?.slice(0,4)].filter(Boolean).join(" · ")}</span>
+          </Link>)}
+        </div>
+      </section>}
+      <div className="artist-info">
+        {band.intro && <section><h2>乐队介绍</h2><p>{band.intro}</p></section>}
+        <ArtistShows events={shows} retry={archive.error ? archive.retry : undefined}/>
       </div>
     </article>
   </main>;
