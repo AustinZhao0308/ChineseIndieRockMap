@@ -1,3 +1,4 @@
+import GenrePicker from "../genres/GenrePicker";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { RecordEditSection, inputClass } from "../components/RecordEditSection";
@@ -136,8 +137,8 @@ function Cover({ file, onFile, original, url, link }: {
   </div>;
 }
 
-function Fields({ kind, values, regions, onChange, original, upload, problem }: {
-  kind: SubmissionKind; values: SubmissionFields; regions: Region[];
+function Fields({ bandId, kind, values, regions, onChange, original, upload, problem }: {
+  bandId?: number | null; kind: SubmissionKind; values: SubmissionFields; regions: Region[];
   onChange: (values: SubmissionFields) => void; original?: SubmissionFields | null;
   upload?: { file: File | null; set: (file: File | null) => void };
   problem?: { key: string; message: string };
@@ -157,7 +158,7 @@ function Fields({ kind, values, regions, onChange, original, upload, problem }: 
   const changed = original && upload ? changedMapKeys(kind, values, original, !!upload.file) : [];
   const placeholders: SubmissionFields = {
     name_zh: band ? "乐队在地图上的名称" : "主标题 / 中文名", name: band ? "留空时沿用地图显示名" : "副标题 / English name",
-    genre: "例如 Indie Rock / 后朋克", intro: band ? "介绍乐队的风格、成员或创作背景" : "介绍" + submissionLabels[kind],
+    intro: band ? "介绍乐队的风格、成员或创作背景" : "介绍" + submissionLabels[kind],
     type: "例如 唱片店、摇滚酒吧", address: "街道、门牌号、楼层", capacity: "例如 300", business_hours: "例如 周二至周日 12:00–20:00",
     equipment: "例如 Marshall JCM900", price_info: "例如 80 元 / 小时",
   };
@@ -179,6 +180,7 @@ function Fields({ kind, values, regions, onChange, original, upload, problem }: 
     // A duplicated display name is the legacy fallback, not a second alias.
     const fallback = key === "name" && original?.name && original.name === original.name_zh && values.name === original.name;
     const value = fallback ? "" : values[key] || "";
+    if (key === "genre") return wrap(key, <GenrePicker value={value} bandId={bandId} onChange={next => set(key, next)} />);
     if (key === "contact_info") return wrap(key, <ContactFields value={value} original={original?.[key]} onChange={next => set(key, next)} />);
     if (f.link) {
       const link = <LinkField field={{ ...f, link: f.link }} value={value}
@@ -219,7 +221,7 @@ function Fields({ kind, values, regions, onChange, original, upload, problem }: 
       </select>
     </label>
       </div>)}
-      {band && <div className="sm:w-[calc(50%-0.5rem)]">{field("genre")}</div>}
+      {band && field("genre")}
     </RecordEditSection>
     {!band && <RecordEditSection id="entry-details" title="详细信息">
       {kind === "spot" && field("type")}
@@ -454,7 +456,7 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
         setProblem({key, message});
         const el = document.querySelector<HTMLElement>(`[data-field="${key}"]`);
         el?.scrollIntoView({block: "center"});
-        el?.querySelector<HTMLElement>("input,textarea,select")?.focus({preventScroll:true});
+        el?.querySelector<HTMLElement>("input,textarea,select,.gp-open")?.focus({preventScroll:true});
       }
     } finally {
       pending.current = null;
@@ -493,7 +495,7 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
         </div>}
         </div>
         {showFields && <>
-          <Fields key={`${kind}:${targetId ?? "new"}`} kind={kind} values={values} regions={regions} onChange={edit} original={original} problem={problem} upload={{file: image, set: replaceImage}} />
+          <Fields bandId={targetId} key={`${kind}:${targetId ?? "new"}`} kind={kind} values={values} regions={regions} onChange={edit} original={original} problem={problem} upload={{file: image, set: replaceImage}} />
           <RecordEditSection id="entry-review" title="提交审核">
           <label className="block">{isCorrection ? "修改说明或依据" : "给审核员的补充说明"}（选填）
             <span className="float-right text-xs text-white/45">{values.submission_note?.length || 0} / 500</span>
@@ -678,7 +680,7 @@ function ReviewCard({ item, token, regions, onReviewed, busy, setBusy }: {
       if (!isRejecting && !busy) setIsConfirming(true);
     }}>
       <fieldset disabled={busy || isConfirming || item.status !== "pending"} className="min-w-0 space-y-4">
-        <Fields kind={item.kind} values={values} regions={regions} onChange={setValues} original={original && mapEntrySnapshot(item.kind, original)} />
+        <Fields bandId={item.target_id} kind={item.kind} values={values} regions={regions} onChange={setValues} original={original && mapEntrySnapshot(item.kind, original)} />
         <div className="flex items-center gap-4 border-t border-white/10 pt-4">
           <button className={action} disabled={!regions.length || isRejecting}>通过并上线</button>
           <button type="button" className="px-3 py-2 text-white/75 hover:text-white" onClick={() => setIsRejecting(value => !value)}>

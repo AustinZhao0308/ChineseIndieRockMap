@@ -36,3 +36,7 @@ export function searchableGenres(tags: readonly string[]) {
     return g ? [g.name, g.zh, ...g.aliases] : [name];
   }).join(" ");
 }
+
+export const vocabulary = genres.map(genre => ({
+  genre, keys: [genre.name, genre.zh, ...genre.aliases].filter(Boolean).map(normalizeLabel),
+}));

@@ -1,4 +1,4 @@
-import { bandTags, findGenre, genres, type Genre } from "./catalog";
+import { bandTags, findGenre, vocabulary, type Genre } from "./catalog";
 import { normalizeLabel } from "./matching";
 import relations from "./relations.json";
 
@@ -73,9 +73,6 @@ export function withSubgenres(name: string, groups: Network) {
   return [...artists.values()].sort(compare);
 }
 
-const vocabulary = genres.map(genre => ({
-  genre, keys: [genre.name, genre.zh, ...genre.aliases].filter(Boolean).map(normalizeLabel),
-}));
 export function searchGenres(phrase: string, groups: Network, all: boolean) {
   const q = normalizeLabel(phrase);
   return vocabulary.flatMap(({ genre, keys }) => {

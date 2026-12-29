@@ -1,3 +1,5 @@
+import { selectedGenres } from "../genres/selection";
+import GenrePicker from "../genres/GenrePicker";
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { X, Upload, Download, AlertCircle, CheckCircle2, Image as ImageIcon, Edit2, Trash2 } from 'lucide-react';
 import Papa from 'papaparse';
@@ -253,6 +255,14 @@ function ImportSession({ onClose, activeTab, currentList, locations, token, onIm
 
     if (activeTab === 'bands') {
       checkRequired('genre', getFieldLabel('genre', activeTab));
+      if (row.genre) {
+        try { row.genre = selectedGenres(row.genre); }
+        catch (error) {
+          fieldErrors.genre = (error as Error).message;
+          errors.push(fieldErrors.genre);
+          status = 'error';
+        }
+      }
     } else if (activeTab === 'venues') {
       checkRequired('address', getFieldLabel('address', activeTab));
       checkRequired('capacity', getFieldLabel('capacity', activeTab));
@@ -742,8 +752,7 @@ function ImportSession({ onClose, activeTab, currentList, locations, token, onIm
                 {activeTab === 'bands' && (
                   <>
                     <div className="col-span-2">
-                      <label className="block text-xs text-gray-500 mb-1 uppercase">{getFieldLabel('genre', activeTab)}</label>
-                      <input type="text" value={editFormData.genre || ''} onChange={e => setEditFormData({...editFormData, genre: e.target.value})} className={`w-full bg-black/50 border ${fieldErrors.genre ? 'border-red-500 focus:border-red-500' : 'border-white/10 focus:border-[#ff4e00]'} rounded px-3 py-2 text-sm text-white focus:outline-none`} />
+                      <GenrePicker value={String(editFormData.genre || '')} onChange={genre => setEditFormData({...editFormData, genre})} />
                       {fieldErrors.genre && <span className="text-red-500 text-xs mt-1">{fieldErrors.genre}</span>}
                     </div>
                     <div>

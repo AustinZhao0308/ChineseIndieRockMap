@@ -1,3 +1,4 @@
+import { selectedGenres } from "./src/genres/selection";
 import { mapShareUrl, siteOrigin } from "./src/lib/shareUrl";
 import compression from "compression";
 import { mapThumbnails } from "./server/mapThumbnails";
@@ -2071,10 +2072,13 @@ app.delete('/api/bands/:id/cheers', requireAppUser, (req, res) => {
 const writeBand = db.transaction((req: express.Request, id: number | null) => {
   const body = req.body;
   if (id != null) ensureLabelResourceAccess(req, 'bands', String(id));
+  const previous = id == null ? undefined : db.prepare('SELECT genre FROM bands WHERE id = ?').get(id) as { genre: string } | undefined;
+  if (id != null && !previous) return null;
+  const genre = selectedGenres(body.genre, previous?.genre);
   const labelAccountId = normalizeScopedLabelAccountId(req, body.label_account_id);
   const values = [
     body.province_id, body.province_zh, body.city_id, body.city_zh, body.band_id, body.name, body.name_zh,
-    body.genre, body.intro, body.image_url, body.contact_info, body.netease_url, body.xiaohongshu_url, labelAccountId,
+    genre, body.intro, body.image_url, body.contact_info, body.netease_url, body.xiaohongshu_url, labelAccountId,
   ];
   if (id == null) {
     const result = db.prepare(`INSERT INTO bands (province_id, province_zh, city_id, city_zh, band_id, name, name_zh, genre, intro, image_url, contact_info, netease_url, xiaohongshu_url, label_account_id)
@@ -2389,7 +2393,7 @@ const parseHttpUrl = (value: any, fieldName: string) => {
   }
 };
 
-const normalizeAlbumPlayerPayload = (body: any) => {
+const normalizeAlbumPlayerPayload = (body: any, previous?: string) => {
   const title = String(body.title || '').trim();
   const githubUrl = parseHttpUrl(body.github_url, 'GitHub URL');
   if (!title) throw new Error('Title is required.');
@@ -2401,7 +2405,7 @@ const normalizeAlbumPlayerPayload = (body: any) => {
     description: String(body.description || '').trim(),
     githubUrl,
     coverImageUrl: String(body.cover_image_url || '').trim() || null,
-    styleLabel: String(body.style_label || '').trim(),
+    styleLabel: selectedGenres(body.style_label ?? '', previous, true),
     status: ['draft', 'published', 'archived'].includes(body.status) ? body.status : 'draft',
     sortOrder: Number.isFinite(Number(body.sort_order)) ? Number(body.sort_order) : 0
   };
@@ -2468,9 +2472,9 @@ app.post('/api/album_players', authenticateToken, requireAdmin, async (req, res)
 
 app.put('/api/album_players/:id', authenticateToken, requireAdmin, async (req, res) => {
   try {
-    const player = normalizeAlbumPlayerPayload(req.body);
-    const existing = db.prepare('SELECT id, slug FROM album_players WHERE id = ?').get(req.params.id) as PlayerOwner | undefined;
+    const existing = db.prepare('SELECT id, slug, style_label FROM album_players WHERE id = ?').get(req.params.id) as (PlayerOwner & { style_label: string }) | undefined;
     if (!existing?.slug) return res.status(404).json({ error: 'Album player not found' });
+    const player = normalizeAlbumPlayerPayload(req.body, existing.style_label);
     await replaceLocalAlbumPlayerProject(player.slug, player.githubUrl, siteUrl => db.prepare(`
       UPDATE album_players
       SET slug = ?, title = ?, artist = ?, description = ?, github_url = ?, site_url = ?, cover_image_url = ?, style_label = ?, status = ?, sort_order = ?, updated_at = CURRENT_TIMESTAMP
