@@ -1,12 +1,12 @@
 # Indie Rock Map · Les scènes indépendantes en Chine
 
-[简体中文](README.md) · [繁體中文](README.zh-Hant.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · **Français** · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
+[简体中文](../../README.md) · [繁體中文](README.zh-Hant.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · **Français** · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
 Quels groupes écouter à Hangzhou ? Qui partageait l’affiche avec votre groupe préféré l’an dernier ? Avec **Indie Rock Map**, **Catbeer Records** rassemble sur une carte les groupes, les salles de concert, les studios de répétition et les disquaires de Chine. Partez d’une ville ou suivez un courant musical.
 
 [Ouvrir la carte](https://indierockmap.top/) · [Explorer les genres](https://indierockmap.top/genres) · [Archives des concerts](https://indierockmap.top/events) · [Lecteurs d’albums](https://indierockmap.top/players)
 
-[![La province du Zhejiang et la liste des groupes de Hangzhou à droite.](docs/zhejiang.jpg)](https://indierockmap.top/)
+[![La province du Zhejiang et la liste des groupes de Hangzhou à droite.](../zhejiang.jpg)](https://indierockmap.top/)
 
 ## Un jour de concert à Hangzhou
 
@@ -24,7 +24,7 @@ Si vous avez vu The Farmers, c’était le troisième jour, le 21 juin 2026. Rem
 
 Suivez la ligne entre [Shoegaze](https://indierockmap.top/genres/shoegaze) et [Dream Pop](https://indierockmap.top/genres/dream-pop) pour repérer les groupes qui figurent dans les deux listes. Chaque genre s’accompagne d’une courte présentation et de liens vers les sources. Vous pouvez filtrer les groupes par ville.
 
-[![Le réseau du shoegaze, sa présentation et les groupes associés.](docs/genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
+[![Le réseau du shoegaze, sa présentation et les groupes associés.](../genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
 
 La couleur des lignes distingue les sous-genres (子风格), les fusions (融合), les influences (影响) et les autres liens (关联). Un groupe peut figurer à plusieurs stations. Décochez 只看有乐队的风格 pour afficher aussi les genres sans groupe référencé.
 
@@ -48,4 +48,4 @@ Conservez le numéro de votre demande. Les propositions sont vérifiées avant p
 
 ---
 
-[Développement et déploiement (anglais)](docs/DEVELOPMENT.md) · [Guide des genres (chinois)](src/genres/README.md) · [Signaler un problème](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)
+[Développement et déploiement (anglais)](../DEVELOPMENT.md) · [Guide des genres (chinois)](../../src/genres/README.md) · [Signaler un problème](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)

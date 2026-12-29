@@ -1,12 +1,12 @@
 # Indie Rock Map · Chinas unabhängige Musikszene
 
-[简体中文](README.md) · [繁體中文](README.zh-Hant.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · **Deutsch** · [Português (Brasil)](README.pt-BR.md)
+[简体中文](../../README.md) · [繁體中文](README.zh-Hant.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · **Deutsch** · [Português (Brasil)](README.pt-BR.md)
 
 Welche Bands kommen aus Hangzhou? Wer stand letztes Jahr mit deiner Lieblingsband auf der Bühne? Auf der **Indie Rock Map** von **Catbeer Records** findest du Bands, Konzertorte, Proberäume und Plattenläden in ganz China. Fang mit einer Stadt an oder folge einem Sound, der dir gefällt.
 
 [Karte öffnen](https://indierockmap.top/) · [Genres entdecken](https://indierockmap.top/genres) · [Konzertarchiv](https://indierockmap.top/events) · [Albumplayer](https://indierockmap.top/players)
 
-[![Auf der Karte ist Zhejiang ausgewählt. Rechts stehen die Bands aus Hangzhou.](docs/zhejiang.jpg)](https://indierockmap.top/)
+[![Auf der Karte ist Zhejiang ausgewählt. Rechts stehen die Bands aus Hangzhou.](../zhejiang.jpg)](https://indierockmap.top/)
 
 ## Ein Konzerttag in Hangzhou
 
@@ -24,7 +24,7 @@ Wenn du The Farmers gesehen hast, warst du am dritten Tag dort, dem 21. Juni 202
 
 Folge der Linie von [Shoegaze](https://indierockmap.top/genres/shoegaze) zu [Dream Pop](https://indierockmap.top/genres/dream-pop) und vergleiche, welche Bands in beiden Listen auftauchen. Zu jedem Genre gibt es eine kurze Einführung mit Quellenlinks. Die Bands lassen sich nach Stadt filtern.
 
-[![Der Linienplan rund um Shoegaze mit Einführung und Bandübersicht.](docs/genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
+[![Der Linienplan rund um Shoegaze mit Einführung und Bandübersicht.](../genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
 
 Die Linienfarben stehen für Subgenres (子风格), Fusionen (融合), Einflüsse (影响) und weitere Verbindungen (关联). Eine Band kann an mehreren Stationen auftauchen. Entferne das Häkchen bei 只看有乐队的风格, um auch Genres ohne eingetragene Bands zu sehen.
 
@@ -48,4 +48,4 @@ Bewahre die Vorgangsnummer auf. Alle Vorschläge werden vor der Veröffentlichun
 
 ---
 
-[Entwicklung und Betrieb (Englisch)](docs/DEVELOPMENT.md) · [Genredaten pflegen (Chinesisch)](src/genres/README.md) · [Problem melden](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)
+[Entwicklung und Betrieb (Englisch)](../DEVELOPMENT.md) · [Genredaten pflegen (Chinesisch)](../../src/genres/README.md) · [Problem melden](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)

@@ -1,6 +1,6 @@
 # 独立摇滚地图 · Indie Rock Map
 
-**简体中文** · [繁體中文](README.zh-Hant.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
+**简体中文** · [繁體中文](docs/readme/README.zh-Hant.md) · [English](docs/readme/README.en.md) · [日本語](docs/readme/README.ja.md) · [한국어](docs/readme/README.ko.md) · [Español](docs/readme/README.es.md) · [Français](docs/readme/README.fr.md) · [Deutsch](docs/readme/README.de.md) · [Português (Brasil)](docs/readme/README.pt-BR.md)
 
 杭州有哪些乐队？听完一张盯鞋唱片，还能去哪里找相似的声音？一年前那场演出，跟你喜欢的乐队同台的还有谁？
 

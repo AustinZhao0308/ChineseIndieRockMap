@@ -1,12 +1,12 @@
 # 인디 록 지도 · Indie Rock Map
 
-[简体中文](README.md) · [繁體中文](README.zh-Hant.md) · [English](README.en.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
+[简体中文](../../README.md) · [繁體中文](README.zh-Hant.md) · [English](README.en.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
 항저우에서는 어떤 밴드가 활동할까요? 작년에 본 공연에서 첫 무대를 맡았던 팀은 누구였을까요? **Catbeer Records**가 만든 인디 록 지도에서 중국 각지의 밴드와 공연장, 합주실, 음반 가게를 찾아보세요. 좋아하는 장르에서 출발해 새로운 밴드를 만날 수도 있습니다.
 
 [지도 열기](https://indierockmap.top/) · [장르 탐색](https://indierockmap.top/genres) · [공연 기록](https://indierockmap.top/events) · [앨범 플레이어](https://indierockmap.top/players)
 
-[![저장성을 선택하면 오른쪽에 항저우의 밴드 목록이 나타납니다.](docs/zhejiang.jpg)](https://indierockmap.top/)
+[![저장성을 선택하면 오른쪽에 항저우의 밴드 목록이 나타납니다.](../zhejiang.jpg)](https://indierockmap.top/)
 
 ## 항저우에서 공연을 보는 날
 
@@ -24,7 +24,7 @@ The Farmers가 게스트로 나온 날은 셋째 날인 2026년 6월 21일입니
 
 [Shoegaze](https://indierockmap.top/genres/shoegaze)에서 [Dream Pop](https://indierockmap.top/genres/dream-pop)으로 이어지는 선을 따라가며 두 목록에 모두 등장하는 밴드를 찾아보세요. 장르별로 짧은 해설과 참고 링크가 있고, 밴드는 도시별로 좁혀 볼 수 있습니다.
 
-[![슈게이즈를 중심으로 한 노선도와 장르 소개, 밴드 목록](docs/genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
+[![슈게이즈를 중심으로 한 노선도와 장르 소개, 밴드 목록](../genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
 
 선의 색은 하위 장르(子风格), 융합(融合), 영향(影响), 기타 연관성(关联)을 구분합니다. 한 밴드가 여러 역에 등장할 수 있습니다. ‘只看有乐队的风格’의 체크를 해제하면 아직 등록된 밴드가 없는 장르도 보입니다.
 
@@ -48,4 +48,4 @@ The Farmers가 게스트로 나온 날은 셋째 날인 2026년 6월 21일입니
 
 ---
 
-[개발 및 배포(영어)](docs/DEVELOPMENT.md) · [장르 자료 관리(중국어)](src/genres/README.md) · [사이트 오류 신고](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)
+[개발 및 배포(영어)](../DEVELOPMENT.md) · [장르 자료 관리(중국어)](../../src/genres/README.md) · [사이트 오류 신고](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)

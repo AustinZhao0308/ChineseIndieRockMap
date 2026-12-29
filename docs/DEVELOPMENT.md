@@ -1,6 +1,6 @@
 # Indie Rock Map · Development and deployment
 
-[中文](../README.md) · [English](../README.en.md) · [日本語](../README.ja.md)
+[中文](../README.md) · [English](readme/README.en.md) · [日本語](readme/README.ja.md)
 
 ## 🛠️ Tech Stack
 

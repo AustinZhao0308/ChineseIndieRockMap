@@ -1,12 +1,12 @@
 # 獨立搖滾地圖 · Indie Rock Map
 
-[简体中文](README.md) · **繁體中文** · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
+[简体中文](../../README.md) · **繁體中文** · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
 想知道杭州有哪些樂團，或是找回去年那場演出的共演名單？**獨立搖滾地圖**由貓啤唱片 Catbeer Records 製作，從中國各地的樂團、演出場地、練團室到唱片行，都可以在地圖上找到。也可以沿著曲風之間的連結，認識下一個想聽的樂團。
 
 [打開地圖](https://indierockmap.top/) · [探索曲風](https://indierockmap.top/genres) · [演出檔案](https://indierockmap.top/events) · [專輯播放器](https://indierockmap.top/players)
 
-[![選取浙江後，右側按城市列出杭州的樂團。](docs/zhejiang.jpg)](https://indierockmap.top/)
+[![選取浙江後，右側按城市列出杭州的樂團。](../zhejiang.jpg)](https://indierockmap.top/)
 
 ## 去杭州看一場演出
 
@@ -24,7 +24,7 @@
 
 從 [Shoegaze](https://indierockmap.top/genres/shoegaze) 沿線走到 [Dream Pop](https://indierockmap.top/genres/dream-pop)，看看哪些樂團同時出現在兩邊。每個曲風都有簡介與參考連結，也能依城市篩選樂團。
 
-[![左邊是以 Shoegaze 為中心的路線圖，右邊是介紹和樂團名單。](docs/genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
+[![左邊是以 Shoegaze 為中心的路線圖，右邊是介紹和樂團名單。](../genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
 
 線條顏色區分子風格、融合、影響與其他關聯。同一個樂團可以出現在好幾站。取消勾選「只看有乐队的风格」，也能查看還沒有收錄樂團的曲風。
 
@@ -48,4 +48,4 @@
 
 ---
 
-[開發與部署（英文）](docs/DEVELOPMENT.md) · [曲風資料維護（簡體中文）](src/genres/README.md) · [回報網站問題](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)
+[開發與部署（英文）](../DEVELOPMENT.md) · [曲風資料維護（簡體中文）](../../src/genres/README.md) · [回報網站問題](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)

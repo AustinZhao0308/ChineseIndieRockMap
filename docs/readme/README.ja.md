@@ -1,6 +1,6 @@
 # インディーロックマップ · 独立摇滚地图
 
-[简体中文](README.md) · [繁體中文](README.zh-Hant.md) · [English](README.en.md) · **日本語** · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
+[简体中文](../../README.md) · [繁體中文](README.zh-Hant.md) · [English](README.en.md) · **日本語** · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
 杭州にはどんなバンドがいる？　シューゲイザーが気に入ったら、次は何を聴こう？　去年のライブで、好きなバンドと対バンしたのは誰だっけ？
 
@@ -8,7 +8,7 @@
 
 [地図を開く](https://indierockmap.top/) · [ジャンルをたどる](https://indierockmap.top/genres) · [ライブアーカイブ](https://indierockmap.top/events) · [アルバムプレイヤー](https://indierockmap.top/players)
 
-[![浙江省を選ぶと右側に杭州のバンドが並びます。](docs/zhejiang.jpg)](https://indierockmap.top/)
+[![浙江省を選ぶと右側に杭州のバンドが並びます。](../zhejiang.jpg)](https://indierockmap.top/)
 
 ## こんな楽しみ方があります
 
@@ -16,7 +16,7 @@
 
 **シューゲイザーからドリームポップへ。** [Shoegaze](https://indierockmap.top/genres/shoegaze) から路線をたどって [Dream Pop](https://indierockmap.top/genres/dream-pop) へ。両方の一覧に登場するバンドを探してみましょう。各ジャンルには短い解説と参考資料へのリンクがあり、バンドは都市別に絞り込めます。
 
-[![左にシューゲイザーを中心とした路線図、右にジャンルの解説とバンド一覧が並ぶ画面](docs/genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
+[![左にシューゲイザーを中心とした路線図、右にジャンルの解説とバンド一覧が並ぶ画面](../genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
 
 **あの日の対バンを思い出す。** [ライブアーカイブ](https://indierockmap.top/events)で会場名、都市名、バンド名から当日の出演者を探せます。バンドのページには、登録されている作品や関連ライブ、試聴リンクがまとまっています。一部の作品は専用の[アルバムプレイヤー](https://indierockmap.top/players)でも楽しめます。
 
@@ -55,4 +55,4 @@ The Farmers を観た日を探すなら、3日目の2026年6月21日です。前
 
 ---
 
-[開発とデプロイ（英語）](docs/DEVELOPMENT.md) · [ジャンル情報の管理（中国語）](src/genres/README.md) · [サイトの不具合を報告](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)
+[開発とデプロイ（英語）](../DEVELOPMENT.md) · [ジャンル情報の管理（中国語）](../../src/genres/README.md) · [サイトの不具合を報告](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)

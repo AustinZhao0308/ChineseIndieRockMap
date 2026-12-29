@@ -1,6 +1,6 @@
 # Indie Rock Map · 独立摇滚地图
 
-[简体中文](README.md) · [繁體中文](README.zh-Hant.md) · **English** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
+[简体中文](../../README.md) · [繁體中文](README.zh-Hant.md) · **English** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
 
 Who’s playing in Hangzhou? Where do you go after your first shoegaze record? And who shared the bill with your favorite band at that show last year?
 
@@ -8,7 +8,7 @@ Who’s playing in Hangzhou? Where do you go after your first shoegaze record? A
 
 [Explore the map](https://indierockmap.top/) · [Browse genres](https://indierockmap.top/genres) · [Show archive](https://indierockmap.top/events) · [Album players](https://indierockmap.top/players)
 
-[![Zhejiang selected on the map, with bands in Hangzhou listed on the right.](docs/zhejiang.jpg)](https://indierockmap.top/)
+[![Zhejiang selected on the map, with bands in Hangzhou listed on the right.](../zhejiang.jpg)](https://indierockmap.top/)
 
 ## Three ways in
 
@@ -16,7 +16,7 @@ Who’s playing in Hangzhou? Where do you go after your first shoegaze record? A
 
 **Follow shoegaze into dream pop.** Start with [Shoegaze](https://indierockmap.top/genres/shoegaze), follow the line to [Dream Pop](https://indierockmap.top/genres/dream-pop) and see which bands appear in both lists. Each genre has a short introduction with linked references. Filter the bands by city to narrow the search.
 
-[![The genre explorer shows a route map centered on Shoegaze alongside a short introduction and a grid of bands.](docs/genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
+[![The genre explorer shows a route map centered on Shoegaze alongside a short introduction and a grid of bands.](../genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
 
 **Track down a name from an old gig poster.** Search the [show archive](https://indierockmap.top/events) by venue, city or band to revisit the lineup. Band pages bring together releases, shows and listening links where available. For an interactive take on selected records, visit the [album players](https://indierockmap.top/players).
 
@@ -55,4 +55,4 @@ Keep the number shown after submission. If a venue has moved, put the new addres
 
 ---
 
-[Development and deployment](docs/DEVELOPMENT.md) · [Genre data guide (Chinese)](src/genres/README.md) · [Report a website issue](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)
+[Development and deployment](../DEVELOPMENT.md) · [Genre data guide (Chinese)](../../src/genres/README.md) · [Report a website issue](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)
