@@ -1,13 +1,13 @@
 .atlas {
   width:100%; height:100%; isolation:isolate; position:relative;
-  background:#111110;
+  background:#100e0d;
   overflow:hidden;
 }
 .atlas canvas { width:100%; height:100%; display:block; touch-action:none; cursor:grab }
 .atlas canvas:active { cursor:grabbing!important }
 .atlas::after {
   content:""; inset:0; position:absolute; pointer-events:none; z-index:1;
-  background:linear-gradient(#111110 0%,transparent 15%,transparent 84%,#111110 100%);
+  background:linear-gradient(#100e0d 0%,transparent 15%,transparent 84%,#100e0d 100%);
 }
 .atlas-top,.atlas-legend,.atlas-tools,.atlas h1,.atlas button { display:flex; align-items:center }
 .atlas-top,.atlas-legend,.atlas-tools { position:absolute; z-index:2; gap:10px }
@@ -17,16 +17,27 @@
 .atlas button { justify-content:center; width:40px; height:40px; color:#f5ede7; pointer-events:auto }
 .atlas button:hover { background:#ffffff12; color:var(--accent) }
 .atlas-tools,.atlas-top button { border:1px solid #ffffff24; background:#1b1917f2; border-radius:12px }
-.atlas-top button:not(.atlas-close) { gap:9px; width:auto; padding:0 16px; font-size:14px; border-radius:40px }
+.atlas-top button { gap:9px; width:auto; padding:0 16px; font-size:14px; border-radius:40px }
 .atlas-tools { right:5%; bottom:24px; gap:0; overflow:hidden }
 .atlas-tools button + button { border-left:1px solid #ffffff12 }
 .atlas-legend { left:5%; bottom:35px; color:#d6cbc2; font-size:12px; gap:14px; pointer-events:none }
-.atlas-legend i { display:inline-block; width:7px; height:7px; border-radius:50%; margin:0 6px 1px 0 }
-@media(max-width:490px) {
+.atlas-legend i { display:inline-block; width:15px; height:3px; border-radius:4px; margin:0 6px 1px 0 }
+@container (max-width:540px) {
   .atlas-legend { bottom:calc(24px + env(safe-area-inset-bottom)); gap:9px }
   .atlas-tools { bottom:calc(19px + env(safe-area-inset-bottom)); flex-direction:column }
   .atlas-tools button { width:44px; height:44px }
   .atlas-tools button + button { border-top:1px solid #ffffff14; border-left:none }
   .atlas-top { top:calc(17px + env(safe-area-inset-top)) }
   .atlas-top h1 { font-size:17px }
+}
+.atlas{container-type:inline-size}
+.atlas h1{letter-spacing:-.02em}
+@container (max-width:540px){
+ .atlas-tools{flex-direction:row;bottom:10px;right:3%}
+ .atlas-tools button{width:34px;height:36px}
+ .atlas-tools button + button{border-left:1px solid #ffffff14;border-top:none}
+ .atlas-top{top:10px;left:4%;right:4%}
+ .atlas-top button{height:36px}
+ .atlas-legend{font-size:11px;gap:8px;left:4%;bottom:21px}
+ .atlas-legend i{width:10px;margin-right:4px}
 }

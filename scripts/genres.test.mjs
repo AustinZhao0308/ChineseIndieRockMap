@@ -104,3 +104,22 @@ test("the atlas covers the catalogue exactly and keeps nearby styles within reac
     }
   }
 });
+
+test("transit graph retains every edge and never invents a shortcut", async () => {
+  const { buildScene, relationColors } = await import("../src/genres/atlas.ts");
+  const data = JSON.parse(readFileSync(new URL("../src/genres/relations.json", import.meta.url)));
+  const notes = JSON.parse(readFileSync(new URL("../src/genres/listening.json", import.meta.url)));
+  for (const [name, copy] of Object.entries(notes)) {
+    assert.equal(findGenre(name)?.name, name);
+    assert.ok(copy.length > 20);
+  }
+  for (const name of ["Shoegaze", "Punk", "Rock"]) {
+    const scene = buildScene(findGenre(name), new Map(), 392, 410);
+    assert.equal(scene.edges.length, data.length);
+    assert.ok(scene.edges.every(e => relationColors[e.kind]));
+    assert.ok(scene.points.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)));
+    const local = scene.edges.filter(e => e.a === scene.center || e.b === scene.center);
+    assert.equal(local.length, data.filter(([a,,b]) => a === name || b === name).length);
+    assert.ok(scene.neighbors.every(p => local.some(e => e.a === p || e.b === p)));
+  }
+});
