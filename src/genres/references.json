@@ -1,0 +1,72 @@
+{
+  "Shoegaze": {
+    "Rolling Stone": "https://music.apple.com/us/playlist/essential-shoegaze-tracks/pl.5f52523b5ec64177934c089be9af75c3",
+    "维基百科": "https://en.wikipedia.org/wiki/Shoegaze"
+  },
+  "Dream Pop": {
+    "维基百科": "https://en.wikipedia.org/wiki/Dream_pop"
+  },
+  "Indie Rock": {
+    "Apple Music": "https://music.apple.com/jp/playlist/indie-rock-essentials/pl.15715388d59545aca206a966842392df?l=en-US",
+    "维基百科": "https://en.wikipedia.org/wiki/Indie_rock"
+  },
+  "Alternative Rock": {
+    "维基百科": "https://en.wikipedia.org/wiki/Alternative_rock"
+  },
+  "Post-Punk": {
+    "维基百科": "https://en.wikipedia.org/wiki/Post-punk"
+  },
+  "Math Rock": {
+    "Apple Music": "https://music.apple.com/us/playlist/math-rock/pl.407ea34e3ab74f56852abe3a0a1e6229",
+    "维基百科": "https://en.wikipedia.org/wiki/Math_rock"
+  },
+  "Emo": {
+    "Apple Music": "https://music.apple.com/us/playlist/emo-essentials/pl.f4137772f69f48b59dc6654935e7e718",
+    "维基百科": "https://en.wikipedia.org/wiki/Emo"
+  },
+  "Punk": {
+    "维基百科": "https://en.wikipedia.org/wiki/Punk_rock"
+  },
+  "Rock": {
+    "维基百科": "https://en.wikipedia.org/wiki/Rock_music"
+  },
+  "Grunge": {
+    "维基百科": "https://en.wikipedia.org/wiki/Grunge"
+  },
+  "Garage Rock": {
+    "维基百科": "https://en.wikipedia.org/wiki/Garage_rock"
+  },
+  "Instrumental Rock": {
+    "维基百科": "https://en.wikipedia.org/wiki/Instrumental_rock"
+  },
+  "Art Rock": {
+    "维基百科": "https://en.wikipedia.org/wiki/Art_rock"
+  },
+  "Free Improvisation": {
+    "维基百科": "https://en.wikipedia.org/wiki/Free_improvisation"
+  },
+  "Sludge Metal": {
+    "维基百科": "https://en.wikipedia.org/wiki/Sludge_metal"
+  },
+  "Lo-Fi": {
+    "维基百科": "https://en.wikipedia.org/wiki/Lo-fi_music"
+  },
+  "Pop Punk": {
+    "维基百科": "https://en.wikipedia.org/wiki/Pop_punk"
+  },
+  "Alternative Pop": {
+    "维基百科": "https://en.wikipedia.org/wiki/Alternative_pop"
+  },
+  "Neo-Psychedelia": {
+    "维基百科": "https://en.wikipedia.org/wiki/Neo-psychedelia"
+  },
+  "Shitgaze": {
+    "维基百科": "https://en.wikipedia.org/wiki/Shitgaze"
+  },
+  "Noise": {
+    "维基百科": "https://en.wikipedia.org/wiki/Noise_music"
+  },
+  "Reggae": {
+    "联合国教科文组织": "https://ich.unesco.org/en/RL/reggae-music-of-jamaica-01398?RL=01398"
+  }
+}

@@ -4,15 +4,15 @@ import { select } from "d3-selection";
 import { zoom, zoomIdentity, zoomTransform, type ZoomTransform } from "d3-zoom";
 import "d3-transition";
 import { useReducedMotion } from "motion/react";
-import { Focus, Minus, Orbit, Plus, Search } from "lucide-react";
+import { Check, Focus, Minus, Orbit, Plus, Search } from "lucide-react";
 import { buildScene, paint, relationColors, type Point } from "./atlas";
 import { genrePath, type Genre } from "./catalog";
-import type { Network } from "./explore";
+import { connections, type Network } from "./explore";
 import "./GenreMap.css";
 
 type Action = "in" | "out" | "center";
 
-function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Network, choose: (genre: Genre) => void) {
+function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Network, all: boolean, choose: (genre: Genre) => void) {
   const reduce = useReducedMotion();
   const control = useRef<(action: Action) => void>(() => {});
   const onSelect = useRef(choose);
@@ -56,10 +56,10 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
       el.width = Math.round(width * deviceScale);
       el.height = Math.round(height * deviceScale);
       ctx.setTransform(deviceScale, 0, 0, deviceScale, 0, 0);
-      scene = buildScene(genre, groups, width, height);
+      scene = buildScene(genre, groups, width, height, !all);
       const xs = scene.points.map(p=>p.x), ys = scene.points.map(p=>p.y);
       const span = Math.max(Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys));
-      const minZoom = Math.min(width,height)*.9/span;
+      const minZoom = Math.min(width,height)*.9/Math.max(span, 180);
       behavior.extent([[0, 0], [width, height]]).scaleExtent([minZoom, 6])
         .translateExtent([[Math.min(...xs)-180,Math.min(...ys)-180],[Math.max(...xs)+180,Math.max(...ys)+180]]);
       if (previous) {
@@ -115,24 +115,31 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
       behavior.on(".atlas", null);
       cancelAnimationFrame(frame);
     };
-  }, [canvas, genre, groups, reduce]);
+  }, [canvas, genre, groups, reduce, all]);
   return control;
 }
 
-export default function GenreMap({ genre, groups, search }: {
+export default function GenreMap({ genre, groups, search, all, toggle }: {
+  all: boolean; toggle: () => void;
   genre: Genre; groups: Network; search: () => void;
 }) {
   const navigate = useNavigate();
   const canvas = useRef<HTMLCanvasElement>(null);
-  const control = useAtlas(canvas, genre, groups, next => {
-    navigate(genrePath(next));
+  const isolated = !all && groups.has(genre.name) &&
+    !Object.values(connections(genre.name, groups)).some(rows => rows.some(row => groups.has(row.genre.name)));
+  const control = useAtlas(canvas, genre, groups, all, next => {
+    navigate(genrePath(next) + (all ? "?view=all" : ""));
   });
   return <div className="atlas" role="region" aria-label="风格地图">
-    <canvas ref={canvas} role="img" aria-label={genre.name + " 的风格地图。用搜索选择任意风格，或通过谱系链接浏览。"}/>
+    <canvas ref={canvas} role="img" aria-label={genre.name + " 的风格地图。拖动、缩放或搜索风格。"}/>
     <div className="atlas-top">
       <h1><Orbit size={20}/>风格线路</h1>
-      <button onClick={search} aria-haspopup="dialog"><Search size={16}/>搜索风格</button>
+      <button className="atlas-filter" aria-pressed={!all} onClick={toggle}>
+        <span>{!all && <Check size={12} strokeWidth={3}/>}</span>只看有乐队的风格
+      </button>
+      <button onClick={search} aria-label="搜索风格" aria-haspopup="dialog"><Search size={16}/><span>搜索风格</span></button>
     </div>
+    {isolated && <p className="atlas-hint">当前筛选下没有相连的风格，可关闭筛选查看。</p>}
     <div className="atlas-legend">
       {["分支", "融合", "影响", "关联"].map(kind => <span key={kind}><i style={{ background: relationColors[kind] }}/>{kind==="分支"?"子风格":kind}</span>)}
     </div>

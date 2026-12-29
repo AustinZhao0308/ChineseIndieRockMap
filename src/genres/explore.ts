@@ -77,7 +77,7 @@ export function searchGenres(phrase: string, groups: Network, all: boolean) {
   const q = normalizeLabel(phrase);
   return vocabulary.flatMap(({ genre, keys }) => {
     const count = groups.get(genre.name)?.length ?? 0;
-    if (!q && !all && !count) return [];
+    if (!all && !count) return [];
     const rank = !q || keys.includes(q) ? 0 : keys.some(key => key.startsWith(q)) ? 1 : 2;
     if (rank === 2 && !keys.some(key => key.includes(q))) return [];
     return [{ genre, count, rank }];

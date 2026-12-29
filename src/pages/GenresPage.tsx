@@ -1,16 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { ArrowUpRight, ChevronDown, Disc3, MapPin, Search, X } from "lucide-react";
 import type { Resource } from "../hooks/useResource";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { thumbnail } from "../lib/mapDirectory";
 import ProgressiveRows from "../components/ProgressiveRows";
-import { findGenre, genreFromSlug, genrePath, type Genre } from "../genres/catalog";
+import { genreFromSlug, genrePath, type Genre } from "../genres/catalog";
 import {
-  connections, groupBands, searchGenres, withSubgenres,
+  groupBands, searchGenres, withSubgenres,
   type Artist, type BandRow, type Network,
 } from "../genres/explore";
-import { relationColors } from "../genres/atlas";
 import GenreMap from "../genres/GenreMap";
 import SplitHandle from "../genres/SplitHandle";
 import { Intro } from "../genres/Intro";
@@ -18,9 +17,8 @@ import "./GenresPage.css";
 
 const startingGenre = genreFromSlug("shoegaze")!;
 
-function GenreIndex({ groups, current, close }: { groups: Network; current?: Genre; close: () => void }) {
+function GenreIndex({ groups, current, all, close }: { all: boolean; groups: Network; current?: Genre; close: () => void }) {
   const [q, setQ] = useState("");
-  const [all, setAll] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const hits = useMemo(() => searchGenres(q, groups, all), [q, groups, all]);
   useEffect(() => { list.current?.scrollTo(0, 0); }, [q, all]);
@@ -36,15 +34,11 @@ function GenreIndex({ groups, current, close }: { groups: Network; current?: Gen
           if (e.key === "Enter" && !e.nativeEvent.isComposing) list.current?.querySelector("a")?.click();
         }} aria-label="搜索风格" placeholder="搜索风格或别名" />
     </label>
-    {q.trim() ? <p role="status" className="gx-summary">全部风格中找到 {hits.length} 项</p> :
-      <div className="gx-modes">
-        <button aria-pressed={!all} onClick={() => setAll(false)}>有乐队</button>
-        <button aria-pressed={all} onClick={() => setAll(true)}>全部风格</button>
-      </div>}
+    <p role="status" className="gx-summary">{all ? "全部风格" : "只看有乐队的风格"} · {hits.length} 项</p>
     <div className="gx-scroll" ref={list}>
       <ProgressiveRows key={q + ":" + all} items={hits}>{(rows, more) => <>
         {rows.map(({ genre, count }) =>
-          <Link key={genre.slug} to={genrePath(genre)} onClick={() => close()}
+          <Link key={genre.slug} to={genrePath(genre) + (all ? "?view=all" : "")} onClick={() => close()}
             aria-current={current === genre ? "page" : undefined}>
             <span>{genre.name}{genre.zh && <small>{genre.zh}</small>}</span>
             <span className="gx-count">{count || "–"}</span>
@@ -64,54 +58,31 @@ function MapPanel({ groups, current }: { groups: Network; current?: Genre }) {
     setSearching(true);
     index.current?.showModal();
   };
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
   const focus = current ?? startingGenre;
+  // Direct links to unrepresented genres still open their own station.
+  const all = params.get("view") === "all" || (groups.size > 0 && !groups.has(focus.name));
+  function toggle() {
+    if (all && !groups.has(focus.name)) {
+      const fallback = groups.has(startingGenre.name) ? startingGenre : searchGenres("", groups, false)[0]?.genre;
+      if (fallback) return navigate(genrePath(fallback));
+    }
+    const next = new URLSearchParams(params);
+    if (all) next.delete("view"); else next.set("view", "all");
+    setParams(next, { replace: true });
+  }
   return <>
-    <aside><GenreMap groups={groups} genre={focus} search={search}/></aside>
+    <aside><GenreMap groups={groups} genre={focus} search={search} all={all} toggle={toggle}/></aside>
     <SplitHandle/>
     <dialog ref={index} className="gx-picker" onClose={() => setSearching(false)} aria-label="选择风格"
       onClick={event => { if (event.target === index.current) index.current?.close(); }}>
-      {searching && <GenreIndex groups={groups} current={current} close={() => {
+      {searching && <GenreIndex all={all} groups={groups} current={current} close={() => {
         index.current?.close();
         setSearching(false);
       }}/>}
     </dialog>
   </>;
-}
-
-function Family({ genre, groups }: { genre: Genre; groups: Network }) {
-  const { parents, children } = connections(genre.name, groups);
-  const total = parents.length + children.length;
-  const [pairs,setPairs] = useState(false);
-  const counts = new Map<string,number>();
-  for (const artist of groups.get(genre.name) || []) {
-    for (const tag of artist.tags) {
-      if (tag !== genre.name && findGenre(tag)) counts.set(tag,(counts.get(tag) || 0)+1);
-    }
-  }
-  return <section className="gx-family" aria-label="风格谱系">
-    <div className="gx-heading"><h1>{genre.name}</h1><span>{genre.zh}</span></div>
-    <Intro genre={genre} parents={parents} children={children}/>
-    <div className="gx-tabs">
-      <button aria-pressed={!pairs} onClick={()=>setPairs(false)}>谱系关系 <b>{total}</b></button>
-      <button aria-pressed={pairs} onClick={()=>setPairs(true)}>共同标注 <b>{counts.size}</b></button>
-    </div>
-    {pairs ? <div className="gx-relations">
-      <h3>{counts.size ? "同时标注这两种风格的乐队" : "暂无共同标注"}</h3>
-      <div>{[...counts].sort((a,b)=>b[1]-a[1]).map(([tag,count])=>
-        <Link key={tag} to={genrePath(findGenre(tag)!)}>{tag}<small>{count} 支</small></Link>)}</div>
-    </div> : total ? <>
-      <details className="gx-more">
-      <summary>全部关联 · {total}<ChevronDown size={15}/></summary>
-      {[parents, children].map((list, i) => list.length > 0 &&
-        <div key={i} className="gx-relations">
-          <h3>{i ? "延伸风格" : "风格来源"}</h3>
-          <div>{list.map(({ genre: next, kind }) =>
-            <Link to={genrePath(next)} key={next.slug + kind}>
-              {next.name}<small><span style={{ color: relationColors[kind] }}>{kind}</span> · {groups.get(next.name)?.length ?? 0} 支</small>
-            </Link>)}</div>
-        </div>)}
-    </details></> : <p className="gx-summary">这个风格暂未收录谱系关系</p>}
-  </section>;
 }
 
 function BandTile({ artist }: { artist: Artist }) {
@@ -183,7 +154,10 @@ export default function GenresPage({ resource }: { resource: Resource<BandRow[]>
       <MapPanel groups={groups} current={current}/>
       <div className="gx-main">
         {current ? <>
-          <Family genre={current} groups={groups} key={current.slug}/>
+          <section className="gx-family" aria-label="风格介绍">
+            <div className="gx-heading"><h1>{current.name}</h1><span>{current.zh}</span></div>
+            <Intro genre={current}/>
+          </section>
           {resource.loading ? <p className="gx-empty delayed-status" role="status">正在加载乐队…</p>
             : resource.error || !Array.isArray(resource.value) ? <div className="gx-empty" role="alert">
               乐队列表暂时无法加载。<button onClick={resource.retry}>重试</button>
