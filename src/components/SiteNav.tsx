@@ -8,6 +8,7 @@ import { changeSession, useSession } from "../hooks/useSession";
 
 const baseNavItems = [
   { to: "/", label: "地图", match: (path: string) => path === "/" },
+  { to: "/genres", label: "风格探索", match: (path: string) => path === "/genres" || path.startsWith("/genres/") },
   { to: "/events", label: "演出档案", match: (path: string) => path.startsWith("/events") || path.startsWith("/labels") },
   { to: "/players", label: "专辑播放器", match: (path: string) => path.startsWith("/players") }
 ];
@@ -79,7 +80,7 @@ export default function SiteNav() {
     }} className="fixed left-0 right-0 top-0 z-50 pointer-events-none">
       {isMenuOpen && <div aria-hidden="true" onClick={() => setIsMenuOpen(false)}
         className="pointer-events-auto fixed inset-0 touch-none bg-black/30 lg:hidden" />}
-      {pathname.startsWith("/bands/") ? <div className="absolute inset-x-0 top-0 h-[calc(3.2rem+env(safe-area-inset-top))] md:h-[3.65rem] bg-[#100d0b]" /> : <div className="absolute inset-x-0 top-0 h-[calc(5.3rem+env(safe-area-inset-top))] bg-[linear-gradient(180deg,rgba(10,5,2,0.94)_0%,rgba(10,5,2,0.6)_50%,rgba(10,5,2,0)_100%)]" />}
+      {pathname.startsWith("/bands/") || pathname.startsWith("/genres") ? <div className="absolute inset-x-0 top-0 h-[calc(3.2rem+env(safe-area-inset-top))] md:h-[3.65rem] bg-[#100d0b]" /> : <div className="absolute inset-x-0 top-0 h-[calc(5.3rem+env(safe-area-inset-top))] bg-[linear-gradient(180deg,rgba(10,5,2,0.94)_0%,rgba(10,5,2,0.6)_50%,rgba(10,5,2,0)_100%)]" />}
       <div className="pointer-events-auto relative flex h-[calc(3.2rem+env(safe-area-inset-top))] items-end justify-between border-b border-white/[0.045] px-6 pb-2.5 backdrop-blur-[18px] sm:px-7 md:h-[3.65rem] md:items-center md:px-12 md:pb-0 lg:px-14 xl:px-16">
         <Link
           to="/"

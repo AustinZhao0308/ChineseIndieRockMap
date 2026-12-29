@@ -204,7 +204,7 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
       count += rows.length;
       const matches = terms.length ? rows.filter(item => {
         const keywords = [city.name_zh, city.name, item.name, item.name_zh,
-          "genre" in item ? item.genre : item.address, "type" in item ? item.type : null].join(" ").toLowerCase();
+          "genre" in item ? item.genreKeywords ?? item.genre : item.address, "type" in item ? item.type : null].join(" ").toLowerCase();
         return terms.every(term => keywords.includes(term));
       }) : rows;
       const offset = total;

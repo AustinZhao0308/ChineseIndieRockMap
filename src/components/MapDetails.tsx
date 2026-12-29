@@ -1,4 +1,5 @@
 import "./Discovery.css";
+import { GenreLinks } from "../genres/GenreLinks";
 import { MapActions, RelatedShows, ShareDetail } from "./MapActions";
 import { useEffect, useId, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 import { Shuffle, Disc, Info, Mail, MapPin, MessageCircle, Phone, X, CheckCircle2, Copy } from "lucide-react";
@@ -182,7 +183,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, o
                 </div>
                 {action}
               </div>
-              {"genre" in item && item.genre && <p className="mt-2 text-sm leading-5 text-orange-200">{item.genre}</p>}
+              {"genre" in item && item.genre && <p className="mt-2 text-sm leading-5 text-orange-200"><GenreLinks raw={item.genre} embedded={embedded}/></p>}
             </div>
           </div>
 

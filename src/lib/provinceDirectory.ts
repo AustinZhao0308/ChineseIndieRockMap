@@ -1,4 +1,5 @@
-import { publicBandLinks, uniqueGenre } from "./mapDirectory";
+import { bandTags, searchableGenres } from "../genres/catalog";
+import { publicBandLinks } from "./mapDirectory";
 import { provinceData as initialProvinceData, type Province, type City, type Band } from "../data";
 
 type Directory = Record<string, Province>;
@@ -46,11 +47,13 @@ export function buildDirectory(bands: Row[], venues: Row[], rehearsalRooms: Row[
   for (const b of bands) {
     const city = cityFor(b);
     const links = publicBandLinks(b.netease_url, b.xiaohongshu_url);
+    const tags = bandTags(b.id, b.genre);
     city.bands.push({
       id: b.band_id,
       name: b.name,
       name_zh: b.name_zh,
-      genre: uniqueGenre(b.genre),
+      genre: tags.join(" / "),
+      genreKeywords: searchableGenres(tags),
       intro: b.intro,
       city: b.city_id,
       city_zh: city.name_zh,

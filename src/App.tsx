@@ -4,11 +4,13 @@ import { useRouteScroll } from "./hooks/useRouteScroll";
 import { loadPage } from "./components/loadPage";
 import { useMapRequests } from "./hooks/useMapRequests";
 import { useResource } from "./hooks/useResource";
+import type { BandRow } from "./genres/explore";
 import type { ArchiveEvent, LabelSummary } from "./lib/eventArchive";
 import type { EventDetail } from "./pages/EventPage";
 import SiteNav from "./components/SiteNav";
 import { SessionProvider, SessionStatus, useSession } from "./hooks/useSession";
 
+const GenresPage = loadPage(() => import("./pages/GenresPage"));
 const MapPage = loadPage(() => import("./pages/MapPage"));
 const AdminPage = loadPage(() => import("./pages/AdminPage"));
 const EventPage = loadPage(() => import("./pages/EventPage"));
@@ -46,7 +48,7 @@ function Shell() {
   return (
     <SessionProvider verify={!isEmbedded || location.pathname.startsWith("/admin") || location.pathname === "/label-workspace"}>
       {!isEmbedded && !isReleaseShare && <SiteNav />}
-      <RouteBoundary key={location.pathname}>
+      <RouteBoundary key={matchPath("/genres/:genre?", location.pathname) ? "/genres" : location.pathname}>
         <AppRoutes />
       </RouteBoundary>
     </SessionProvider>
@@ -59,6 +61,11 @@ function MapRoute() {
   const { search } = useLocation();
   const requests = useMapRequests(new URLSearchParams(search).get("embed") === "ios");
   return <MapPage requests={requests} />;
+}
+
+function GenresRoute() {
+  const resource = useResource<BandRow[]>("/api/genres/bands");
+  return <GenresPage resource={resource}/>;
 }
 
 function EventRoute() {
@@ -87,6 +94,7 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/" element={<MapRoute />} />
+      <Route path="/genres/:genre?" element={<GenresRoute />} />
       <Route path="/events" element={<EventsRoute />} />
       <Route path="/events/:slug" element={<EventRoute />} />
       <Route path="/bands/:slug" element={<BandLandingPage />} />

@@ -2009,6 +2009,17 @@ app.post('/api/admin/map-submissions/:id/review', authenticateToken, requireAdmi
   res.json({ success: true });
 });
 
+// A visitor navigating the genre graph needs only the small public cards.
+// Never include contacts, artist biographies or per-viewer cheer state here.
+const genreBands = db.prepare(`
+  SELECT id, name, name_zh, city_zh, image_url, genre,
+    (SELECT COUNT(*) FROM band_cheers WHERE band_id = bands.id) AS cheerCount
+  FROM bands ORDER BY id
+`);
+app.get('/api/genres/bands', (req, res) => {
+  sendDirectory('genreBands', req, res, () => genreBands.all());
+});
+
 const directoryBands = db.prepare(`
   SELECT bands.*, (SELECT COUNT(*) FROM band_cheers WHERE band_id = bands.id) AS cheer_count,
     EXISTS(

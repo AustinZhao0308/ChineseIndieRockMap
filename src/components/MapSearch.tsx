@@ -1,6 +1,8 @@
 import { motion, useIsPresent, useReducedMotion } from "motion/react";
 import { useMemo, useRef, useState, useEffect } from "react";
 import { ArrowUpRight, Search, Disc3, MapPin } from "lucide-react";
+import { findGenre, genrePath } from "../genres/catalog";
+import { Link } from "react-router-dom";
 import type { Province } from "../data";
 import { categories, kinds, searchDirectory, thumbnail, type Kind, type Hit } from "../lib/mapDirectory";
 import { handleDialogKey } from "./MapDetails";
@@ -23,6 +25,7 @@ export default function MapSearch({ data, onSelect, close, covered, pending, una
   const [limit, setLimit] = useState(24);
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const genre = (!kind || kind === "bands") && query.trim() ? findGenre(query) : undefined;
   const hits = useMemo(() => query.trim() || kind ? searchDirectory(data, query, kind) : [], [data, query, kind]);
   useEffect(() => { setLimit(24); list.current?.scrollTo(0, 0); }, [query, kind]);
   useEffect(() => {
@@ -62,11 +65,18 @@ export default function MapSearch({ data, onSelect, close, covered, pending, una
         {unavailable && <p className="pt-4 text-xs text-orange-200">{unavailable}暂时无法加载</p>}
         {!query.trim() && !kind ? <>
           {["城市", "风格"].map((section, i) => <div key={section} className="mt-6">
-            <h3 className="mb-3 text-sm text-white/60">{section}</h3>
+            <div className="mb-3 flex items-center justify-between text-sm">
+              <h3 className="text-white/60">{section}</h3>
+              {i === 1 && <Link to="/genres" className="inline-flex items-center gap-1 py-2 text-[#ff925e] hover:underline">
+                按风格探索 <ArrowUpRight size={15}/>
+              </Link>}
+            </div>
             <div className="flex gap-2 flex-wrap">{(i ? ["Indie Rock", "Shoegaze", "Emo", "Math Rock", "Post-Punk"] : ["北京", "上海", "杭州", "成都", "武汉", "广州", "宁波"]).map(t =>
               <button key={t} onClick={() => setQuery(t)} className="rounded-full border border-white/15 px-4 py-2 text-sm hover:border-orange-500">{t}</button>)}</div>
           </div>)}
         </> : <>
+          {genre && <Link className="flex items-center justify-between gap-3 border-b border-white/10 py-4 text-sm text-[#ff925e]"
+            to={genrePath(genre)}>查看 {genre.name} 的风格谱系 <ArrowUpRight size={16}/></Link>}
           <p role="status" className="py-4 text-xs text-white/60">{hits.length ? hits.length + " 条结果" : pending ? "正在查找…" : "没有匹配的结果，试试其他名称或切换分类"}</p>
           {hits.slice(0, limit).map(hit => {
             const { item, kind } = hit;

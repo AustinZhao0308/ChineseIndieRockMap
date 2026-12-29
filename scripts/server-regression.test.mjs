@@ -365,6 +365,22 @@ test('updating band contact details preserves the label, visible name and listen
   assert.deepEqual({ ...edited, contact_info: band.contact_info }, band);
 });
 
+test('genre exploration exposes only small public cards, distinct from the main directory', async () => {
+  const cards = await request('/genres/bands');
+  const full = await request('/bands');
+  assert.ok(cards.length);
+  assert.deepEqual(cards, full.map(({ id, name, name_zh, city_zh, image_url, genre, cheerCount }) =>
+    ({ id, name, name_zh, city_zh, image_url, genre, cheerCount })));
+  const first = cards[0];
+  const change = db.prepare('UPDATE bands SET genre = ? WHERE id = ?');
+  try {
+    change.run('Test genre', first.id);
+    assert.equal((await request('/genres/bands'))[0].genre, 'Test genre');
+  } finally {
+    change.run(first.genre, first.id);
+  }
+});
+
 test('guest lists revalidate across both local and external writes and never mix viewer state', async () => {
   const getGuest = () => request('/bands');
   const band = rows => rows.find(row => row.band_id === 'hedgehog');
