@@ -163,7 +163,7 @@ export default function GenresPage({ resource }: { resource: Resource<BandRow[]>
               乐队列表暂时无法加载。<button onClick={resource.retry}>重试</button>
             </div> : <Results genre={current} groups={groups}/>}
         </> : <div className="gx-empty" role="alert">未找到这个风格。<Link to="/genres">回到风格探索</Link></div>}
-        <footer>谱系参考 <a href="https://musicbrainz.org/genres" target="_blank" rel="noopener noreferrer">MusicBrainz</a> 与本站整理资料</footer>
+        <footer>谱系参考 <a href="https://musicbrainz.org/genres" target="_blank" rel="noopener noreferrer">MusicBrainz</a></footer>
       </div>
     </div>
   </main>;
