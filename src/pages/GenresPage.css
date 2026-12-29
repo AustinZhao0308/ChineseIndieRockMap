@@ -59,6 +59,7 @@
 .gx-city { position:relative }
 .gx-city svg { pointer-events:none; position:absolute; right:0 }
 .gx-city select { appearance:none; background:#100e0d; max-width:100px; padding:10px 18px 10px 2px; text-align:right }
+.gx-main { container:genre-panel / inline-size }
 .gx-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px 14px }
 .gx-photo { position:relative; overflow:hidden; border-radius:10px; background:#211d1a; display:grid; place-items:center; aspect-ratio:1.33; color:#756456 }
 .gx-photo img { position:absolute; inset:0; object-fit:cover; width:100%; height:100%; transition:transform .25s }
@@ -72,7 +73,7 @@
 .gx footer a { text-decoration:underline; text-underline-offset:3px }
 @media(hover:hover) { .gx-tile:hover img { transform:scale(1.04) } }
 @media(min-width:560px) {
-  .gx-grid { grid-template-columns:repeat(3,minmax(0,1fr)); gap:28px 18px }
+  .gx-grid { gap:28px 18px }
   .gx-controls label { font-size:14px }
   .gx-name { font-size:17px }
 }
@@ -91,11 +92,12 @@
   .gx-controls h2 { font-size:21px }
   .gx-name { font-size:16px }
 }
-@media(min-width:900px) and (max-width:1180px) {
-  .gx-grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+@container genre-panel (min-width:528px) {
+  .gx-grid { grid-template-columns:repeat(3,minmax(0,1fr)) }
 }
-
-@media(min-width:1800px) { .gx-grid { grid-template-columns:repeat(4,minmax(0,1fr)) } }
+@container genre-panel (min-width:780px) {
+  .gx-grid { grid-template-columns:repeat(4,minmax(0,1fr)) }
+}
 .gx-heading{display:flex;align-items:baseline;gap:7px 16px;flex-wrap:wrap;padding:clamp(20px,2vw,40px) 0 12px;color:#bfb6af}
 .gx-heading h1{font:700 clamp(42px,4.4vw,82px)/1.12 Arial,sans-serif;color:#faf6ef;letter-spacing:-.055em}
 .gx-handle{position:sticky;top:var(--top);width:18px;margin-left:-9px;height:calc(100dvh - var(--top));display:grid;place-items:center;touch-action:none;cursor:col-resize;user-select:none;z-index:3}
