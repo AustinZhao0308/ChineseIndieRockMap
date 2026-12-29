@@ -88,11 +88,9 @@
   .gx-name { font-size:17px }
 }
 @media(min-width:768px) { .gx { --top:3.65rem } }
-.gx-map-dialog { inset:0; width:100%; height:100dvh; max-height:none; max-width:none; margin:0; background:#100e0d; color:inherit; padding:0; border:0 }
-.gx-map-dialog::backdrop { background:#100e0d }
 @media(min-width:900px) {
   .gx { padding:var(--top) 0 0 }
-  .gx-layout { max-width:none; display:grid; grid-template-columns:1fr 1fr; align-items:start }
+  .gx-layout { max-width:none; display:grid; grid-template-columns:clamp(380px,var(--split,50%),100% - 380px) 0 minmax(0,1fr); align-items:start }
   .gx-main { min-width:0; padding:0 clamp(22px,2.7vw,52px) 6rem }
   .gx-layout aside { display:block; min-width:0; position:sticky; top:var(--top); height:calc(100dvh - var(--top)); border-right:1px solid var(--line) }
   .gx-picker { width:min(400px,42vw); height:min(75dvh,740px); margin:calc(var(--top) + 16px) auto 0 2vw; border-radius:18px; border:1px solid #ffffff15 }
@@ -109,43 +107,23 @@
 }
 
 @media(min-width:1800px) { .gx-grid { grid-template-columns:repeat(4,minmax(0,1fr)) } }
-.gt{isolation:isolate;height:100%;position:relative;background:#090706;overflow:hidden}
-.gt>svg{width:100%;height:100%;overflow:visible;cursor:grab;touch-action:none}
-.gt>svg:active{cursor:grabbing}
-.gt text,.gr text{paint-order:stroke;stroke:#090706;stroke-width:6px;stroke-linejoin:round;font-family:Arial,sans-serif}
-.gt a text,.gr a text{fill:#fff4e5}
-.gt a:hover text,.gt a:focus text,.gr a:hover text,.gr a:focus text{fill:var(--accent)}
-.gt button,.gt-tools{display:flex;align-items:center;justify-content:center;gap:6px}
-.gt-search,.gt-all,.gt-tools{position:absolute;border:1px solid var(--line);background:#161311ee;border-radius:10px;font-size:13px}
-.gt button{min-height:40px;padding:0 12px}
-.gt button:hover{color:var(--accent)}
-.gt-search{top:3%;left:4%}
-.gt-all{bottom:3%;left:4%}
-.gt-tools{right:4%;bottom:3%}
 .gx-heading{display:flex;align-items:baseline;gap:7px 16px;flex-wrap:wrap;padding:clamp(20px,2vw,40px) 0 12px;color:#bfb6af}
 .gx-heading h1{font:700 clamp(42px,4.4vw,82px)/1.12 Arial,sans-serif;color:#faf6ef;letter-spacing:-.055em}
-.gx-tabs,.gr-key{display:flex;align-items:center;gap:20px;font-size:14px;color:#b1a69c}
+.gx-tabs{display:flex;align-items:center;gap:20px;font-size:14px;color:#b1a69c}
 .gx-tabs{border-bottom:1px solid var(--line)}
 .gx-tabs button{min-height:44px;border-bottom:2px solid transparent}
 .gx-tabs button[aria-pressed=true]{border-color:var(--accent);color:#fff}
 .gx-tabs b{font:12px monospace;color:var(--accent);margin-left:4px}
-.gr svg{margin:15px auto 8px;width:100%;display:block;overflow:visible}
-.gr path{pointer-events:none;stroke-linecap:round;stroke-linejoin:round}
-.gr text{text-anchor:middle;font-weight:550;font-size:17px;stroke:#100e0d}
-.gr .gr-center{font-size:21px;fill:#ff6927;font-weight:700}
-.gr-key{font-size:12px;flex-wrap:wrap;gap:6px 14px}
-.gr-key i{display:inline-block;width:14px;height:3px;border-radius:4px;margin:0 6px 3px 0}
-.gr-key div{margin-left:auto}
-.gr-key button{font-size:18px;padding:6px 12px}
-.gr-key button:disabled{opacity:.3}
+.gx-handle{position:sticky;top:var(--top);width:18px;margin-left:-9px;height:calc(100dvh - var(--top));display:grid;place-items:center;touch-action:none;cursor:col-resize;user-select:none;z-index:3}
+.gx-handle::before{content:"";position:absolute;inset:0 8px}
+.gx-handle i{width:9px;height:50px;background:#28241f;border:1px solid #ffffff29;border-radius:10px;position:relative}
+.gx-handle i::before{content:"";position:absolute;inset:13px 2px;border-inline:1px solid #d0c3b3}
+.gx-handle:is(:hover,:active,:focus-visible)::before,.gx-handle:is(:hover,:active,:focus-visible) i{background:#f96424}
+.gx-intro{color:#d4cdc6;line-height:1.9;font-size:15px;max-width:46em;margin:4px 0 20px;text-wrap:pretty}
+.gx-intro a{color:#f4ad74}
+.gx-heading h1{font-size:clamp(36px,4.3vw,80px)}
 @media(max-width:899px){
- .gx-layout aside{display:block;margin:0 -5vw;height:min(102vw,60dvh)}
- .gt button{min-height:34px;font-size:12px;padding:0 10px}
- .gt-tools,.gt-all{bottom:1%}
- .gt-search{top:1%}
- .gt>svg{touch-action:pan-y}
- .gt text{font-size:19px}
- .gt text[fill]{font-size:27px}
- .gr-key{font-size:11px;gap:6px 10px}
- .gr a text{font-size:20px}
+ .gx-handle{display:none}
+ .gx-layout aside{display:block;margin:0 -5vw;height:min(114vw,56dvh);min-height:320px}
+ .gx-intro{font-size:14px;margin:0 0 12px}
 }

@@ -5,170 +5,198 @@ import relations from "./relations.json";
 
 const coords: Record<string, number[]> = positions;
 export const relationColors: Record<string, string> = {
-  "分支": "#ff8044", "融合": "#7edac7", "影响": "#e8c590",
-  "场景": "#c6b0ec", "地域": "#c6b0ec", "关联": "#c6b0ec",
+  分支: "#ff6424", 融合: "#70c7b6", 影响: "#eeb873",
+  场景: "#b49cdc", 地域: "#b49cdc", 关联: "#b49cdc",
 };
 const degree = new Map<string, number>();
 for (const [a, , b] of relations) {
   for (const name of [a, b]) degree.set(name, (degree.get(name) ?? 0) + 1);
 }
 
+export type Point = {
+  genre: Genre; x: number; y: number; px: number; py: number;
+  degree: number; count: number; relation?: string;
+  pin?: { x: number; y: number; color: string };
+};
 export function buildScene(current: Genre, groups: Network, width: number, height: number) {
-  // Global coordinates are precomputed once. Spread just the nearest
-  // neighbours in a lens at reading zoom so dense clusters stay tappable.
-  const zoom = Math.min(1.15, Math.max(.65, width / 880));
-  const [x, y] = coords[current.name];
+  const zoom = Math.max(.55, Math.min(1.25, width / 750, height / 700));
+  const [cx,cy] = coords[current.name];
   const { parents, children } = connections(current.name, groups);
-  const unique = new Map([...parents, ...children].map(row => [row.genre.name, row]));
-  const limit = Math.max(3, Math.min(4, Math.floor((height - 145) / 82), Math.floor(width / 106)));
-  const near = [...unique.values()].sort((a, b) =>
-    Number(groups.has(b.genre.name)) - Number(groups.has(a.genre.name))).slice(0, limit * 2);
-  const pins = new Map<string, { color: string; x: number; y: number }>();
-  // Distribute neighbouring nodes along two arcs. Keep their relative order
-  // from the global graph to make zooming out easier to follow.
-  near.sort((a, b) => coords[a.genre.name][0] - coords[b.genre.name][0]);
-  const half = Math.ceil(near.length / 2);
-  for (const side of [-1, 1]) {
-    const row = side < 0 ? near.slice(0, half) : near.slice(half);
-    row.sort((a, b) => coords[a.genre.name][1] - coords[b.genre.name][1]);
-    row.forEach(({ genre, kind }, i) => {
-      const angle = row.length === 1 ? side * .31 : (i / (row.length - 1) - .5) * (row.length > 3 ? 2.48 : 1.7);
-      const r = .94;
-      const dx = (Math.cos(angle) * .245 * r + .096) * width;
-      const dy = Math.sin(angle) * (height - 160) * .425;
-      pins.set(genre.name, { x: x + side * dx / zoom, y: y + dy / zoom, color: relationColors[kind] });
+  const unique = new Map([...parents,...children].map(row=>[row.genre.name,row.kind]));
+  // Reserve platforms around the selected station. The coordinates are stable
+  // across all zoom levels. On large hubs the other branches continue off-screen.
+  const capacity = Math.min(7, Math.max(3, Math.floor((height-130)/78)));
+  const sides: string[][] = [[],[]];
+  for (const [side, rows] of [parents,children].entries()) {
+    for (const {genre} of rows) {
+      if (sides.some(s=>s.includes(genre.name))) continue;
+      const lane = sides[side].length >= capacity && sides[1-side].length < capacity ? 1-side : side;
+      sides[lane].push(genre.name);
+    }
+  }
+  const pins = new Map<string, NonNullable<Point['pin']>>();
+  const gap = Math.min(115,Math.max(24,(height-184)/(capacity-1)));
+  for (const [side,names] of sides.entries()) {
+    const size = Math.min(names.length, capacity);
+    // Put the busiest station on the central trunk.
+    const order = Array.from({length:size},(_,i)=>i).sort((a,b)=>Math.abs(a-(size-1)/2)-Math.abs(b-(size-1)/2));
+    names.slice(0,size).forEach((name,index)=>{
+      const i=order[index];
+      pins.set(name,{
+        x:(side?1:-1)*width*(i%2 ? .308 : .238)/zoom,
+        y:(i-(size-1)/2)*gap/zoom,
+        color:relationColors[unique.get(name)!],
+      });
     });
   }
-  const points = genres.map(genre => {
-    const [x, y] = coords[genre.name];
-    const n = degree.get(genre.name) ?? 0;
-    const count = groups.get(genre.name)?.length ?? 0;
-    return { genre, x, y, px: 0, py: 0, count, degree: n, pin: pins.get(genre.name), relation: unique.get(genre.name)?.kind };
-  }).sort((a, b) => (b.degree + b.count * 2) - (a.degree + a.count * 2));
-  const lookup = new Map(points.map(point => [point.genre.name, point]));
-  const neighbors = points.filter(p => p.pin);
-  return { points, neighbors, center: lookup.get(current.name)!, zoom, width, height };
+  const points: Point[] = genres.map(genre=>{
+    const [u,v] = coords[genre.name];
+    const pin=pins.get(genre.name);
+    let x=(u-cx)*3.8, y=(v-cy)*3.8;
+    // Open a local reading area without dropping the rest of the network.
+    const radius=Math.hypot(x*zoom/(width*.435),y*zoom/(height*.455));
+    if (radius>0) {
+      const spread=Math.sqrt(1+1/(radius*radius));
+      x*=spread; y*=spread;
+    }
+    return {genre,x:pin?.x??x,y:pin?.y??y,px:0,py:0,pin,
+      count:groups.get(genre.name)?.length??0,degree:degree.get(genre.name)??0,
+      relation:unique.get(genre.name)};
+  }).sort((a,b)=> (b.degree+b.count*2)-(a.degree+a.count*2));
+  const lookup=new Map(points.map(p=>[p.genre.name,p]));
+  const center=lookup.get(current.name)!;
+  const neighbors=points.filter(p=>p.pin);
+  const edges=relations.map(([start,kind,end])=>{
+    const a=lookup.get(start)!,b=lookup.get(end)!;
+    const direct=a===center||b===center;
+    const local=a.relation||b.relation;
+    const length=Math.hypot(a.x-b.x,a.y-b.y);
+    const level=direct?(a.pin||b.pin?3:2):local?1:0;
+    return {a,b,kind,length,level};
+  }).sort((a,b)=>a.level-b.level||b.length-a.length);
+  return {points,center,neighbors,edges,zoom,width,height};
 }
 
 type Scene = ReturnType<typeof buildScene>;
-export type Point = Scene["points"][number];
-type View = { x: number; y: number; k: number };
-type Box = { x: number; y: number; w: number; h: number; point: Point };
-const tau = 2 * Math.PI;
-function circle(ctx: CanvasRenderingContext2D, x: number, y: number, r: number) {
-  ctx.moveTo(x + r, y);
-  ctx.arc(x, y, r, 0, tau);
+type View = { x:number; y:number; k:number };
+type Box = { x:number; y:number; w:number; h:number; point:Point };
+const tau=2*Math.PI;
+
+// Two rounded corners and a diagonal between parallel horizontal tracks.
+function track(ctx:Path2D,a:Point,b:Point) {
+  const x=a.px,y=a.py,u=b.px,v=b.py;
+  const dx=Math.abs(u-x),dy=Math.abs(v-y),sx=Math.sign(u-x),sy=Math.sign(v-y);
+  ctx.moveTo(x,y);
+  const run=Math.min(dx*.61,dy);
+  const lead=(dx-run)*.5;
+  const rise=(dy-run)*.5;
+  const r=Math.min(18,lead,run*.36);
+  const p=x+sx*lead, q=u-sx*lead;
+  if (rise>0) {
+    // For steep routes use a vertical middle segment with two curved turns.
+    const mid=(x+u)/2;
+    const bend=Math.min(dx*.36,dy*.32,40);
+    ctx.lineTo(mid-sx*bend,y);
+    ctx.quadraticCurveTo(mid,y,mid,y+sy*bend);
+    ctx.lineTo(mid,v-sy*bend);
+    ctx.quadraticCurveTo(mid,v,mid+sx*bend,v);
+  } else {
+    ctx.lineTo(p-sx*r,y);
+    ctx.quadraticCurveTo(p,y,p+sx*r,y+sy*r);
+    ctx.lineTo(q-sx*r,v-sy*r);
+    ctx.quadraticCurveTo(q,v,q+sx*r,v);
+  }
+  ctx.lineTo(u,v);
 }
 
-// Use a single canvas for the 2,240 points. Labels have hit areas, and the
-// same neighbours are available as ordinary links in the adjacent detail.
-export function paint(ctx: CanvasRenderingContext2D, scene: Scene, view: View, hover?: Point) {
-  const { center, width, height } = scene;
-  const { k } = view;
-  const focus = Math.min(1, Math.max(0, (k / scene.zoom - .5) * 2));
-  const boxes: Box[] = [];
-  const visible: Point[] = [];
-  ctx.clearRect(0, 0, width, height);
-  const project = (p: Point) => {
-    p.px = view.x + (p.x + (p.pin ? (p.pin.x - p.x) * focus : 0)) * k;
-    p.py = view.y + (p.y + (p.pin ? (p.pin.y - p.y) * focus : 0)) * k;
-    return p.px >= 0 && p.py >= 0 && p.px <= width && p.py <= height;
-  };
-  const inFrame = project(center);
-  const pins = scene.neighbors.filter(project);
-  // Only draw a line when both ends of the selected relationship are on screen.
-  // When panned away or zoomed out, the unlinked overview stays navigable.
-  const detail = inFrame && pins.length > 0 && focus > .65;
-  if (detail) {
-    visible.push(center, ...pins);
-    for (const p of pins) {
-      const dx = p.px - center.px, dy = p.py - center.py;
-      ctx.beginPath();
-      ctx.moveTo(center.px, center.py);
-      ctx.quadraticCurveTo(center.px + .5 * dx - .11 * dy, center.py + .5 * dy + .11 * dx, p.px, p.py);
-      ctx.strokeStyle = p === hover ? p.pin!.color : "#494643";
-      ctx.lineWidth = p === hover ? 1.6 : 1;
-      ctx.stroke();
+export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:Point) {
+  const {center,points,edges,width,height}=scene;
+  const scale=view.k/scene.zoom;
+  const visible:Point[]=[],boxes:Box[]=[];
+  ctx.clearRect(0,0,width,height);
+  for (const p of points) {
+    p.px=view.x+p.x*view.k; p.py=view.y+p.y*view.k;
+    if(p.px>=0&&p.px<=width&&p.py>=0&&p.py<=height)visible.push(p);
+  }
+  ctx.lineJoin="round";ctx.lineCap="round";
+  const focus=hover??center;
+  const lit=new Set<Point>();
+  const visibleSet=new Set(visible);
+  const paths=new Map<string,Path2D>();
+  for(const {a,b,length,kind,level} of edges){
+    if(Math.max(a.px,b.px)<0||Math.max(a.py,b.py)<0||Math.min(a.px,b.px)>width||Math.min(a.py,b.py)>height) continue;
+    const hot=a===focus||b===focus;
+    if(hot)lit.add(a===focus?b:a);
+    const both=visibleSet.has(a)&&visibleSet.has(b);
+    // Suppress long-distance through traffic while reading the local stops.
+    if (scale>.7 && !both && (level===2 || (level===1 && length*view.k>width*.88)) && !(hover && hover!==center && hot)) continue;
+    if (level===0 && scale>.7 && !both && length*view.k>width*.4 && !hot)continue;
+    const detailed=level===3 || (hot && focus!==center && both);
+    const active=detailed||level===2;
+    const crossing=!visibleSet.has(a)&&!visibleSet.has(b);
+    if(!active && crossing && length*view.k>width*.75)continue;
+    if(!active && !level && length>1150 && scale>.5)continue;
+    const color=relationColors[kind];
+    const key=detailed?'3'+color:active?'2'+color:level?'1'+color:'0'+color;
+    let path=paths.get(key);
+    if(!path){path=new Path2D();paths.set(key,path)}
+    track(path,a,b);
+  }
+  for(let level=0;level<=3;level++)for(const [key,path] of paths){
+    if(Number(key[0])!==level)continue;
+    ctx.globalAlpha=[.115,.27,.42,1][level];
+    ctx.lineWidth=[Math.min(1.8,scale*2),Math.min(2.6,scale*3),Math.min(2.7,scale*4),Math.min(4.5,scale*5.5)][level];
+    if(level===3 && scale>.55){
+      const size=ctx.lineWidth;
+      ctx.strokeStyle='#100e0d';ctx.lineWidth=size+3;ctx.stroke(path);ctx.lineWidth=size;
     }
-  } else {
-    for (const p of scene.points) if (project(p)) visible.push(p);
+    ctx.strokeStyle=key.slice(1);ctx.stroke(path);
   }
-  for (const p of visible) {
-    const selected = p === center;
-    const accent = selected || p === hover;
-    const color = selected ? "#ff7537" : p === hover ? "#ffffff" : detail ? p.pin!.color : p.count ? "#e5c9b9" : "#686461";
-    const size = selected ? 8 : accent ? 6 : detail ? 4.5 : Math.min(4, 1 + Math.sqrt(p.count + p.degree) * .28);
-    ctx.beginPath();
-    circle(ctx, p.px, p.py, size);
-    ctx.fillStyle = color;
-    ctx.fill();
-    if (accent) {
-      ctx.beginPath();
-      circle(ctx, p.px, p.py, size + 5);
-      ctx.strokeStyle = color + "72";
-      ctx.lineWidth = 1;
-      ctx.stroke();
+  ctx.globalAlpha=1;
+  visible.sort((a,b)=>priority(b)-priority(a));
+  function priority(p:Point){return p===center?10000:p===hover?9000:p.pin?8000:lit.has(p)?7000:p.relation?6000:0}
+  for(let i=visible.length-1;i>=0;i--){
+    const p=visible[i], main=p===center||p===hover;
+    const color=p.relation?relationColors[p.relation]:'#a28c7d';
+    const important=p.pin||lit.has(p)||p.relation;
+    const r=main?9:important?5.5:p.degree>10?3.8:2.4;
+    ctx.globalAlpha=main||important?1:.64;
+    ctx.beginPath();ctx.arc(p.px,p.py,Math.max(main?5:1,r*Math.min(1.15,Math.sqrt(scale))),0,tau);
+    ctx.fillStyle=main?'#fff6e8':'#100e0d';ctx.fill();
+    ctx.strokeStyle=main?'#ff6525':color;
+    ctx.lineWidth=main?4:important?2.6:1.4;ctx.stroke();
+  }
+  ctx.globalAlpha=1;
+  ctx.textAlign="center";ctx.textBaseline="middle";
+  const mobile=width<510;
+  const max=Math.max(12,Math.floor(width*height/12000));
+  const importantPoints=visible.filter(p=>priority(p));
+  for(const p of visible){
+    if(boxes.length>=max)break;
+    const selected=p===center, prominent=selected||p===hover, near=!!priority(p);
+    if(!near && scale>.72 && p.px>width*.12 && p.px<width*.88 && p.py>height*.15 && p.py<height*.85 && Math.hypot(view.x-width/2,view.y-height/2)<80)continue;
+    const size=selected?(mobile?17:23):near?(mobile?12:15):12;
+    ctx.font=(near?'600 ':'450 ')+size+'px "Helvetica Neue",Arial,sans-serif';
+    const w=Math.min(ctx.measureText(p.genre.name).width+12, prominent?width*.59:near?width*.40:140);
+    const h=size+10;
+    const x=Math.max(4,Math.min(width-w-4,p.px-w/2));
+    for(const side of [-1,1]){
+      const y=p.py+(side===-1?-h-10:10);
+      if(y<55||y+h>height-55||boxes.some(b=>x<b.x+b.w+4&&x+w+4>b.x&&y<b.y+b.h+2&&y+h+2>b.y))continue;
+      if(!prominent && importantPoints.some(q=>q!==p&&q.px>x-7&&q.px<x+w+7&&q.py>y-6&&q.py<y+h+6))continue;
+      ctx.lineWidth=6;ctx.strokeStyle='#100e0d';ctx.fillStyle=selected?'#ff753a':near?'#fff5e9':'#ac998c';
+      ctx.strokeText(p.genre.name,x+w/2,y+h/2,w-10);
+      ctx.fillText(p.genre.name,x+w/2,y+h/2,w-10);
+      boxes.push({x,y,w,h,point:p});break;
     }
   }
-
-  const prominent = visible.filter(p => p === center || p === hover || (p.pin && focus > .65));
-  function label(point: Point, size: number, color: string, force = false) {
-    const active = !detail && point === hover;
-    const text = point.genre.name + (active && point.count ? "  ·  " + point.count + " 支" : "");
-    const weight = size >= 18 ? 750 : size >= 13 ? 600 : 500;
-    ctx.font = weight + " " + size + 'px -apple-system, "Helvetica Neue", Arial, sans-serif';
-    // Hovering over a small label must not move it out from under the cursor.
-    const top = point.py + (point === center ? 23 : point.pin && focus > .65 && width > 540 ? 10 : 6);
-    const caption = detail && point.count ? point.count + " 支乐队" : "";
-    const h = size + 10 + (caption ? 18 : 0);
-    // Slide the label beside the mobile controls instead of dropping it.
-    const available = width <= 490 && top + h > height - 208 ? width * .95 - 47 : width;
-    const w = Math.min(available - 14, Math.max(caption ? 68 : 0, ctx.measureText(text).width + 14));
-    const centerX = Math.min(available - w / 2 - 4, Math.max(w / 2 + 4, point.px));
-    const x = centerX - w / 2;
-    if (!force && (top < 65 || top + h > height - 65 ||
-      point.px > available ||
-      boxes.some(b => x < b.x + b.w + 4 && x + w + 4 > b.x && top < b.y + b.h && top + h > b.y) ||
-      prominent.some(p => p !== point && p.px > x - 12 && p.px < x + w + 12 &&
-        p.py > top - 14 && p.py < top + h + 14))) return;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.strokeStyle = "#111110";
-    ctx.lineJoin = "round";
-    ctx.lineWidth = 7;
-    ctx.strokeText(text, centerX, top + size / 2 + 5, w - 10);
-    ctx.fillStyle = color;
-    ctx.fillText(text, centerX, top + size / 2 + 5, w - 10);
-    if (caption) {
-      ctx.font = '12px -apple-system, "Helvetica Neue", Arial, sans-serif';
-      ctx.strokeText(caption, centerX, top + h - 8);
-      ctx.fillStyle = point === center ? "#ff905e" : "#aaa6a2";
-      ctx.fillText(caption, centerX, top + h - 8);
-    }
-    boxes.push({ x, y: top, w, h, point });
-  }
-  if (hover && hover !== center) label(hover, 15, "#ffffff", true);
-  if (visible.includes(center)) label(center, width > 520 ? 24 : 19, "#ffffff", !hover || hover === center);
-  for (const p of visible) {
-    if (p === hover || p === center || !p.pin || focus < .65) continue;
-    label(p, width > 540 ? 15 : 13, "#eeeae6");
-  }
-  const max = detail ? 0 : Math.max(8, Math.floor(width * height / 23000));
-  for (const p of visible) {
-    if (boxes.length >= max) break;
-    if (p === center || p === hover || (p.pin && focus >= .65)) continue;
-    if (prominent.some(other => Math.abs(p.px - other.px) < 68 && Math.abs(p.py - other.py) < 47)) continue;
-    label(p, k < .5 ? 11 : 12, p.count ? "#c9b5a6" : "#a69c95");
-  }
-  return (x: number, y: number, radius = 10) => {
-    const hit = boxes.find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-    if (hit) return hit.point;
-    const node = prominent.find(p => (p === center || p.pin) && Math.hypot(x - p.px, y - p.py) <= (detail ? 21 : radius));
-    if (node) return node;
-    let best: Point | undefined, distance = radius;
-    for (const p of visible) {
-      const r = Math.hypot(p.px - x, p.py - y);
-      if (r < distance) { distance = r; best = p; }
+  return (x:number,y:number,radius=11)=>{
+    const label=boxes.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);
+    if(label)return label.point;
+    let best:Point|undefined,distance=radius;
+    for(const p of visible){
+      const d=Math.hypot(p.px-x,p.py-y);
+      if(d<distance){best=p;distance=d}
     }
     return best;
   };

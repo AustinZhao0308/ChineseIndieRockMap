@@ -12,13 +12,13 @@ import {
 } from "../genres/explore";
 import { relationColors } from "../genres/atlas";
 import GenreMap from "../genres/GenreMap";
-import { GenreTerrain } from "../genres/GenreTerrain";
-import GenreRail from "../genres/GenreRail";
+import SplitHandle from "../genres/SplitHandle";
+import { Intro } from "../genres/Intro";
 import "./GenresPage.css";
 
 const startingGenre = genreFromSlug("shoegaze")!;
 
-function GenreIndex({ groups, current, close }: { groups: Network; current?: Genre; close: (selected?: boolean) => void }) {
+function GenreIndex({ groups, current, close }: { groups: Network; current?: Genre; close: () => void }) {
   const [q, setQ] = useState("");
   const [all, setAll] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -44,7 +44,7 @@ function GenreIndex({ groups, current, close }: { groups: Network; current?: Gen
     <div className="gx-scroll" ref={list}>
       <ProgressiveRows key={q + ":" + all} items={hits}>{(rows, more) => <>
         {rows.map(({ genre, count }) =>
-          <Link key={genre.slug} to={genrePath(genre)} onClick={() => close(true)}
+          <Link key={genre.slug} to={genrePath(genre)} onClick={() => close()}
             aria-current={current === genre ? "page" : undefined}>
             <span>{genre.name}{genre.zh && <small>{genre.zh}</small>}</span>
             <span className="gx-count">{count || "–"}</span>
@@ -58,32 +58,21 @@ function GenreIndex({ groups, current, close }: { groups: Network; current?: Gen
 
 function MapPanel({ groups, current }: { groups: Network; current?: Genre }) {
   const index = useRef<HTMLDialogElement>(null);
-  const map = useRef<HTMLDialogElement>(null);
   const [searching, setSearching] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  useBodyScrollLock(searching || expanded);
+  useBodyScrollLock(searching);
   const search = () => {
     setSearching(true);
     index.current?.showModal();
   };
-  function closeMap() {
-    map.current?.close();
-    setExpanded(false);
-  }
   const focus = current ?? startingGenre;
   return <>
-    <aside><GenreTerrain groups={groups} genre={focus} search={search} expand={() => {
-      setExpanded(true); map.current?.showModal();
-    }}/></aside>
-    <dialog ref={map} className="gx-map-dialog" onClose={() => setExpanded(false)} aria-label="风格地图">
-      {expanded && <GenreMap groups={groups} genre={focus} search={search} close={closeMap}/>}
-    </dialog>
+    <aside><GenreMap groups={groups} genre={focus} search={search}/></aside>
+    <SplitHandle/>
     <dialog ref={index} className="gx-picker" onClose={() => setSearching(false)} aria-label="选择风格"
       onClick={event => { if (event.target === index.current) index.current?.close(); }}>
-      {searching && <GenreIndex groups={groups} current={current} close={selected => {
+      {searching && <GenreIndex groups={groups} current={current} close={() => {
         index.current?.close();
         setSearching(false);
-        if (selected) closeMap();
       }}/>}
     </dialog>
   </>;
@@ -101,6 +90,7 @@ function Family({ genre, groups }: { genre: Genre; groups: Network }) {
   }
   return <section className="gx-family" aria-label="风格谱系">
     <div className="gx-heading"><h1>{genre.name}</h1><span>{genre.zh}</span></div>
+    <Intro genre={genre} parents={parents} children={children}/>
     <div className="gx-tabs">
       <button aria-pressed={!pairs} onClick={()=>setPairs(false)}>谱系关系 <b>{total}</b></button>
       <button aria-pressed={pairs} onClick={()=>setPairs(true)}>共同标注 <b>{counts.size}</b></button>
@@ -110,7 +100,6 @@ function Family({ genre, groups }: { genre: Genre; groups: Network }) {
       <div>{[...counts].sort((a,b)=>b[1]-a[1]).map(([tag,count])=>
         <Link key={tag} to={genrePath(findGenre(tag)!)}>{tag}<small>{count} 支</small></Link>)}</div>
     </div> : total ? <>
-      <GenreRail genre={genre} parents={parents} children={children}/>
       <details className="gx-more">
       <summary>全部关联 · {total}<ChevronDown size={15}/></summary>
       {[parents, children].map((list, i) => list.length > 0 &&
