@@ -16,7 +16,7 @@ test("every genre has one stable route and aliases have a single target", () => 
   assert.notEqual(findGenre("Hardcore"), findGenre("Hardcore Techno"));
   assert.notEqual(findGenre("Afrobeat"), findGenre("Afrobeats"));
   for (const alias of ["Emo Rock", "Punk Rock", "Avant-Folk", "Experimental Noise", "盯鞋", "数摇"]) {
-    const hits = searchGenres(alias, new Map(), false).filter(hit => hit.rank === 0);
+    const hits = searchGenres(alias, new Map(), true).filter(hit => hit.rank === 0);
     assert.equal(hits.length, 1);
     assert.equal(hits[0].genre, findGenre(alias));
   }
@@ -121,5 +121,28 @@ test("transit graph retains every edge and never invents a shortcut", async () =
     const local = scene.edges.filter(e => e.a === scene.center || e.b === scene.center);
     assert.equal(local.length, data.filter(([a,,b]) => a === name || b === name).length);
     assert.ok(scene.neighbors.every(p => local.some(e => e.a === p || e.b === p)));
+  }
+});
+
+test("represented map and alias search exclude empty styles without fabricating edges", async () => {
+  const { buildScene } = await import("../src/genres/atlas.ts");
+  const groups = groupBands([{id:10,name:"Test",genre:"Shoegaze / Emogaze"}]);
+  const scene = buildScene(findGenre("Shoegaze"),groups,390,410,true);
+  assert.deepEqual(scene.points.map(p=>p.genre.name).sort(), ["Emogaze","Shoegaze"]);
+  assert.ok(scene.edges.length && scene.edges.every(e=>e.a.count && e.b.count));
+  assert.deepEqual(searchGenres("punk",groups,false),[]);
+  assert.ok(searchGenres("punk",groups,true).length);
+  assert.equal(searchGenres("盯鞋",groups,false)[0].genre.name,"Shoegaze");
+  const empty = buildScene(findGenre("Shoegaze"),new Map(),390,410,true);
+  assert.equal(empty.points.length,1);
+  assert.equal(empty.edges.length,0);
+});
+
+test("reference links belong to existing introductions", () => {
+  const read = name => JSON.parse(readFileSync(new URL("../src/genres/"+name+".json", import.meta.url)));
+  const notes = read("listening");
+  for(const [name, links] of Object.entries(read("references"))) {
+    assert.ok(notes[name]);
+    for(const url of Object.values(links)) assert.equal(new URL(url).protocol, "https:");
   }
 });

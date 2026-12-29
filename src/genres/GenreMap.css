@@ -1,6 +1,6 @@
 .atlas {
   width:100%; height:100%; isolation:isolate; position:relative;
-  background:#100e0d;
+  background:radial-gradient(circle,#fbd6a519 .8px,transparent 1px) 50% 50% / 23px 23px,radial-gradient(ellipse at center,#1c1612,#100e0d 78%);
   overflow:hidden;
 }
 .atlas canvas { width:100%; height:100%; display:block; touch-action:none; cursor:grab }
@@ -41,3 +41,17 @@
  .atlas-legend{font-size:11px;gap:8px;left:4%;bottom:21px}
  .atlas-legend i{width:10px;margin-right:4px}
 }
+.atlas-top .atlas-filter {font-size:13px;gap:7px;padding:0 13px;color:#cbc2bc}
+.atlas-filter span {display:grid;place-items:center;width:15px;height:15px;border-radius:5px;border:1px solid #978b80}
+.atlas-filter[aria-pressed=true] {background:#271911;border-color:#ff642455;color:#ffc29e}
+.atlas-filter[aria-pressed=true] span {background:var(--accent);border-color:transparent;color:#170e09}
+@container (max-width:510px) {
+  .atlas-top button[aria-haspopup] {width:36px;padding:0}
+  .atlas-top button[aria-haspopup] span {display:none}
+  .atlas-top {gap:7px}
+}
+@container (max-width:355px) {
+  .atlas-top h1 svg {display:none}
+  .atlas-top .atlas-filter {font-size:12px;padding:0 8px}
+}
+.atlas-hint{position:absolute;top:58%;left:10%;width:80%;pointer-events:none;text-align:center;font-size:12px;color:#c7b8ad;text-shadow:0 1px 4px #100e0d}

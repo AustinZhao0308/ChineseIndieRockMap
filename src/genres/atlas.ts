@@ -18,10 +18,13 @@ export type Point = {
   degree: number; count: number; relation?: string;
   pin?: { x: number; y: number; color: string };
 };
-export function buildScene(current: Genre, groups: Network, width: number, height: number) {
+export function buildScene(current: Genre, groups: Network, width: number, height: number, representedOnly = false) {
   const zoom = Math.max(.55, Math.min(1.25, width / 750, height / 700));
   const [cx,cy] = coords[current.name];
-  const { parents, children } = connections(current.name, groups);
+  const included = (name: string) => !representedOnly || groups.has(name) || name === current.name;
+  const links = connections(current.name, groups);
+  const parents = links.parents.filter(row => included(row.genre.name));
+  const children = links.children.filter(row => included(row.genre.name));
   const unique = new Map([...parents,...children].map(row=>[row.genre.name,row.kind]));
   // Reserve platforms around the selected station. The coordinates are stable
   // across all zoom levels. On large hubs the other branches continue off-screen.
@@ -43,20 +46,25 @@ export function buildScene(current: Genre, groups: Network, width: number, heigh
     names.slice(0,size).forEach((name,index)=>{
       const i=order[index];
       pins.set(name,{
-        x:(side?1:-1)*width*(i%2 ? .308 : .238)/zoom,
+        x:(side?1:-1)*width*(.316 - .044*Math.abs(i-(size-1)/2)/Math.max(1,(size-1)/2))/zoom,
         y:(i-(size-1)/2)*gap/zoom,
         color:relationColors[unique.get(name)!],
       });
     });
   }
-  const points: Point[] = genres.map(genre=>{
+  const points: Point[] = genres.filter(g => included(g.name)).map(genre=>{
     const [u,v] = coords[genre.name];
     const pin=pins.get(genre.name);
     let x=(u-cx)*3.8, y=(v-cy)*3.8;
     // Open a local reading area without dropping the rest of the network.
     const radius=Math.hypot(x*zoom/(width*.435),y*zoom/(height*.455));
-    if (radius>0) {
-      const spread=Math.sqrt(1+1/(radius*radius));
+    if (representedOnly && !pin) {
+      x *= .58;
+      y *= .58;
+    }
+    if (radius>0 && pins.size) {
+      const clearance = representedOnly ? 1.5 : 1;
+      const spread=Math.hypot(1,clearance/radius);
       x*=spread; y*=spread;
     }
     return {genre,x:pin?.x??x,y:pin?.y??y,px:0,py:0,pin,
@@ -66,7 +74,7 @@ export function buildScene(current: Genre, groups: Network, width: number, heigh
   const lookup=new Map(points.map(p=>[p.genre.name,p]));
   const center=lookup.get(current.name)!;
   const neighbors=points.filter(p=>p.pin);
-  const edges=relations.map(([start,kind,end])=>{
+  const edges=relations.filter(([a,,b]) => included(a) && included(b)).map(([start,kind,end])=>{
     const a=lookup.get(start)!,b=lookup.get(end)!;
     const direct=a===center||b===center;
     const local=a.relation||b.relation;
@@ -109,6 +117,22 @@ function track(ctx:Path2D,a:Point,b:Point) {
   ctx.lineTo(u,v);
 }
 
+// Branches leave the hub together. The outer stops turn first, so their
+// tracks never cross the shorter ones on the way to the same side.
+function branch(path: Path2D, hub: Point, stop: Point) {
+  const x=hub.px, y=hub.py, dx=stop.px-x, dy=stop.py-y;
+  if (!dy) { path.moveTo(x,y); path.lineTo(stop.px,stop.py); return; }
+  const sx=Math.sign(dx), sy=Math.sign(dy);
+  const bend=Math.min(Math.abs(dx)*.16, Math.abs(dy)*.47, 28);
+  const mid=x+dx*(.48+.25*Math.max(0,1-Math.abs(dy/dx)));
+  path.moveTo(x,y);
+  path.lineTo(mid-sx*bend,y);
+  path.quadraticCurveTo(mid,y,mid,y+sy*bend);
+  path.lineTo(mid,stop.py-sy*bend);
+  path.quadraticCurveTo(mid,stop.py,mid+sx*bend,stop.py);
+  path.lineTo(stop.px,stop.py);
+}
+
 export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:Point) {
   const {center,points,edges,width,height}=scene;
   const scale=view.k/scene.zoom;
@@ -140,11 +164,12 @@ export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:
     const key=detailed?'3'+color:active?'2'+color:level?'1'+color:'0'+color;
     let path=paths.get(key);
     if(!path){path=new Path2D();paths.set(key,path)}
-    track(path,a,b);
+    if(level===3) branch(path,center,a===center?b:a);
+    else track(path,a,b);
   }
   for(let level=0;level<=3;level++)for(const [key,path] of paths){
     if(Number(key[0])!==level)continue;
-    ctx.globalAlpha=[.115,.27,.42,1][level];
+    ctx.globalAlpha=[scale < .65 ? .22 : .12,.28,.48,1][level];
     ctx.lineWidth=[Math.min(1.8,scale*2),Math.min(2.6,scale*3),Math.min(2.7,scale*4),Math.min(4.5,scale*5.5)][level];
     if(level===3 && scale>.55){
       const size=ctx.lineWidth;
@@ -159,12 +184,21 @@ export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:
     const p=visible[i], main=p===center||p===hover;
     const color=p.relation?relationColors[p.relation]:'#a28c7d';
     const important=p.pin||lit.has(p)||p.relation;
-    const r=main?9:important?5.5:p.degree>10?3.8:2.4;
+    const r=main?10:important?6:p.degree>10?3.8:2.4;
+    if(main){
+      ctx.beginPath();ctx.arc(p.px,p.py,18,0,tau);
+      ctx.fillStyle="#ff64242b";ctx.fill();
+      ctx.strokeStyle="#ff864480";ctx.lineWidth=1;ctx.stroke();
+    }
     ctx.globalAlpha=main||important?1:.64;
     ctx.beginPath();ctx.arc(p.px,p.py,Math.max(main?5:1,r*Math.min(1.15,Math.sqrt(scale))),0,tau);
-    ctx.fillStyle=main?'#fff6e8':'#100e0d';ctx.fill();
-    ctx.strokeStyle=main?'#ff6525':color;
-    ctx.lineWidth=main?4:important?2.6:1.4;ctx.stroke();
+    ctx.fillStyle=main?'#ff6424':important?'#fff6e8':'#100e0d';ctx.fill();
+    ctx.strokeStyle=main?'#17100d':color;
+    ctx.lineWidth=main?2:important?3:1.4;ctx.stroke();
+    if(main) {
+      ctx.beginPath();ctx.arc(p.px,p.py,3.5,0,tau);
+      ctx.fillStyle="#fff7ea";ctx.fill();
+    }
   }
   ctx.globalAlpha=1;
   ctx.textAlign="center";ctx.textBaseline="middle";
@@ -174,19 +208,40 @@ export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:
   for(const p of visible){
     if(boxes.length>=max)break;
     const selected=p===center, prominent=selected||p===hover, near=!!priority(p);
-    if(!near && scale>.72 && p.px>width*.12 && p.px<width*.88 && p.py>height*.15 && p.py<height*.85 && Math.hypot(view.x-width/2,view.y-height/2)<80)continue;
-    const size=selected?(mobile?17:23):near?(mobile?12:15):12;
+    const inCore = mobile || (p.px>width*.12 && p.px<width*.88 && p.py>height*.15 && p.py<height*.85);
+    if(scene.neighbors.length && !near && scale>.72 && inCore && Math.hypot(view.x-width/2,view.y-height/2)<80)continue;
+    const size=selected?(mobile?16:21):near?(mobile?12:16):12;
+    const count=!!p.count && !prominent && !!p.pin && scale>=.84 && width>=550;
+    const extra=prominent?16:count?26:0;
     ctx.font=(near?'600 ':'450 ')+size+'px "Helvetica Neue",Arial,sans-serif';
-    const w=Math.min(ctx.measureText(p.genre.name).width+12, prominent?width*.59:near?width*.40:140);
-    const h=size+10;
+    const w=Math.min(ctx.measureText(p.genre.name).width+12+extra, prominent?width*.52:near?width*.37:140);
+    const h=size+(prominent?14:10);
     const x=Math.max(4,Math.min(width-w-4,p.px-w/2));
     for(const side of [-1,1]){
-      const y=p.py+(side===-1?-h-10:10);
+      const gap=prominent?20:9;
+      const y=p.py+(side===-1?-h-gap:gap);
       if(y<55||y+h>height-55||boxes.some(b=>x<b.x+b.w+4&&x+w+4>b.x&&y<b.y+b.h+2&&y+h+2>b.y))continue;
       if(!prominent && importantPoints.some(q=>q!==p&&q.px>x-7&&q.px<x+w+7&&q.py>y-6&&q.py<y+h+6))continue;
-      ctx.lineWidth=6;ctx.strokeStyle='#100e0d';ctx.fillStyle=selected?'#ff753a':near?'#fff5e9':'#ac998c';
-      ctx.strokeText(p.genre.name,x+w/2,y+h/2,w-10);
-      ctx.fillText(p.genre.name,x+w/2,y+h/2,w-10);
+      const ty=y+h/2, tx=x+(w-(count?extra:0))/2;
+      if(prominent){
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x,y,w,h,8);
+        else ctx.rect(x,y,w,h);
+        ctx.fillStyle=selected?"#ff783d":"#fff4de";
+        ctx.fill();
+        ctx.fillStyle="#1b110c";
+      } else {
+        ctx.lineWidth=6;ctx.strokeStyle="#100e0d";
+        ctx.strokeText(p.genre.name,tx,ty,w-10-extra);
+        ctx.fillStyle=near?"#fff5e9":"#ac998c";
+      }
+      ctx.fillText(p.genre.name,tx,ty,w-10-extra);
+      if(count){
+        ctx.font='500 12px monospace';
+        ctx.fillStyle=p.pin!.color;
+        ctx.strokeText(String(p.count),x+w-14,ty,24);
+        ctx.fillText(String(p.count),x+w-14,ty,24);
+      }
       boxes.push({x,y,w,h,point:p});break;
     }
   }
