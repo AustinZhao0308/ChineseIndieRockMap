@@ -141,7 +141,11 @@ test("represented map and alias search exclude empty styles without fabricating 
 test("reference links belong to existing introductions", () => {
   const read = name => JSON.parse(readFileSync(new URL("../src/genres/"+name+".json", import.meta.url)));
   const notes = read("listening");
-  for(const [name, links] of Object.entries(read("references"))) {
+  const refs = read("references");
+  assert.deepEqual(Object.keys(refs).sort(), Object.keys(notes).sort());
+  for(const [name, links] of Object.entries(refs)) {
+    assert.ok(Object.keys(links).length > 0, name);
+    assert.equal(new Set(Object.values(links)).size, Object.keys(links).length, name);
     assert.ok(notes[name]);
     for(const url of Object.values(links)) assert.equal(new URL(url).protocol, "https:");
   }

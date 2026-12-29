@@ -4,6 +4,7 @@
     "维基百科": "https://en.wikipedia.org/wiki/Shoegaze"
   },
   "Dream Pop": {
+    "AllMusic": "https://www.allmusic.com/style/dream-pop-ma0000012303",
     "维基百科": "https://en.wikipedia.org/wiki/Dream_pop"
   },
   "Indie Rock": {
@@ -11,9 +12,11 @@
     "维基百科": "https://en.wikipedia.org/wiki/Indie_rock"
   },
   "Alternative Rock": {
+    "AllMusic": "https://www.allmusic.com/genre/alternative-indie-rock-ma0000012230",
     "维基百科": "https://en.wikipedia.org/wiki/Alternative_rock"
   },
   "Post-Punk": {
+    "AllMusic": "https://www.allmusic.com/style/post-punk-ma0000004450",
     "维基百科": "https://en.wikipedia.org/wiki/Post-punk"
   },
   "Math Rock": {
@@ -21,52 +24,376 @@
     "维基百科": "https://en.wikipedia.org/wiki/Math_rock"
   },
   "Emo": {
-    "Apple Music": "https://music.apple.com/us/playlist/emo-essentials/pl.f4137772f69f48b59dc6654935e7e718",
-    "维基百科": "https://en.wikipedia.org/wiki/Emo"
+    "AllMusic": "https://www.allmusic.com/genre/emo-ma0000004447",
+    "Apple Music": "https://music.apple.com/us/playlist/emo-essentials/pl.f4137772f69f48b59dc6654935e7e718"
   },
   "Punk": {
+    "AllMusic": "https://www.allmusic.com/style/punk-ma0000002806",
     "维基百科": "https://en.wikipedia.org/wiki/Punk_rock"
   },
   "Rock": {
+    "摇滚名人堂": "https://rockhall.com/exhibitions/roots-of-rock/",
     "维基百科": "https://en.wikipedia.org/wiki/Rock_music"
   },
   "Grunge": {
+    "AllMusic": "https://www.allmusic.com/style/grunge-ma0000002626",
     "维基百科": "https://en.wikipedia.org/wiki/Grunge"
   },
   "Garage Rock": {
+    "AllMusic": "https://www.allmusic.com/genre/garage-rock-ma0000004458",
     "维基百科": "https://en.wikipedia.org/wiki/Garage_rock"
   },
+  "Blues": {
+    "美国国会图书馆": "https://www.loc.gov/collections/songs-of-america/articles-and-essays/musical-styles/popular-songs-of-the-day/blues/",
+    "维基百科": "https://en.wikipedia.org/wiki/Blues"
+  },
+  "Psychedelic": {
+    "JSTOR · Psychedelic Popular Music": "https://www.jstor.org/stable/j.ctt1zxxzgx",
+    "维基百科": "https://en.wikipedia.org/wiki/Psychedelic_music"
+  },
+  "Garage Punk": {
+    "AllMusic": "https://www.allmusic.com/genre/garage-punk-ma0000002408",
+    "维基百科": "https://en.wikipedia.org/wiki/Garage_punk_(fusion_genre)"
+  },
+  "Hardcore": {
+    "AllMusic": "https://www.allmusic.com/style/ma0000002641",
+    "维基百科": "https://en.wikipedia.org/wiki/Hardcore_punk"
+  },
+  "Post-Rock": {
+    "Apple Music": "https://music.apple.com/us/playlist/post-rock-essentials/pl.95ac5e708e874dbd97ceb435554b25ef",
+    "维基百科": "https://en.wikipedia.org/wiki/Post-rock"
+  },
   "Instrumental Rock": {
+    "AllMusic": "https://www.allmusic.com/genre/instrumental-rock-ma0000002827",
     "维基百科": "https://en.wikipedia.org/wiki/Instrumental_rock"
   },
+  "Psychedelic Rock": {
+    "MasterClass": "https://www.masterclass.com/articles/psychedelic-rock-explained",
+    "维基百科": "https://en.wikipedia.org/wiki/Psychedelic_rock"
+  },
+  "Midwest Emo": {
+    "The Ringer": "https://www.theringer.com/2022/07/25/music/emo-dictionary-definition-emo-subculture-genre-fifth-wave",
+    "维基百科": "https://en.wikipedia.org/wiki/Midwest_emo"
+  },
+  "Emo Punk": {
+    "EBSCO": "https://www.ebsco.com/research-starters/music/emo-genre-and-subculture/",
+    "Rolling Stone": "https://au.rollingstone.com/music/music-features/flashback-my-chemical-romance-recruits-liza-minnelli-for-black-parade-mama-6227/"
+  },
+  "Deathcore": {
+    "Apple Music": "https://music.apple.com/us/playlist/deathcore-essentials/pl.3912c77caa7144978a3f5fd83b0f924d",
+    "维基百科": "https://en.wikipedia.org/wiki/Deathcore"
+  },
+  "Post-Hardcore": {
+    "Apple Music": "https://music.apple.com/us/playlist/post-hardcore-essentials/pl.961de2c5114c4dc1b45fbc4a021c2ccb",
+    "维基百科": "https://en.wikipedia.org/wiki/Post-hardcore"
+  },
+  "Noise Pop": {
+    "AllMusic": "https://www.allmusic.com/style/noise-pop-ma0000012156",
+    "维基百科": "https://en.wikipedia.org/wiki/Noise_pop"
+  },
   "Art Rock": {
+    "AllMusic": "https://www.allmusic.com/style/prog-rock-ma0000002798",
     "维基百科": "https://en.wikipedia.org/wiki/Art_rock"
   },
+  "Experimental Rock": {
+    "AllMusic": "https://www.allmusic.com/style/experimental-rock-ma0000002583",
+    "维基百科": "https://en.wikipedia.org/wiki/Experimental_rock"
+  },
+  "Jazz Rock": {
+    "AllMusic": "https://www.allmusic.com/genre/jazz-rock-ma0000012014",
+    "赫比·汉考克爵士研究院": "https://hancockinstitute.org/media/Grade-4-6-JIA-Synopsis-7-Fusion.pdf#page=1"
+  },
   "Free Improvisation": {
+    "AllMusic": "https://www.allmusic.com/style/free-improvisation-ma0000004486",
     "维基百科": "https://en.wikipedia.org/wiki/Free_improvisation"
   },
-  "Sludge Metal": {
-    "维基百科": "https://en.wikipedia.org/wiki/Sludge_metal"
+  "Electronic": {
+    "AllMusic": "https://www.allmusic.com/style/electronic-ma0000002572",
+    "维基百科": "https://en.wikipedia.org/wiki/Electronic_music"
   },
-  "Lo-Fi": {
-    "维基百科": "https://en.wikipedia.org/wiki/Lo-fi_music"
+  "Mathgaze": {
+    "Everything Is Noise": "https://everythingisnoise.net/reviews/gloe-dead-wait/"
   },
-  "Pop Punk": {
-    "维基百科": "https://en.wikipedia.org/wiki/Pop_punk"
+  "Emogaze": {
+    "卫报": "https://www.theguardian.com/culture/2023/nov/10/the-guide-shoegaze-bands"
   },
-  "Alternative Pop": {
-    "维基百科": "https://en.wikipedia.org/wiki/Alternative_pop"
-  },
-  "Neo-Psychedelia": {
-    "维基百科": "https://en.wikipedia.org/wiki/Neo-psychedelia"
-  },
-  "Shitgaze": {
-    "维基百科": "https://en.wikipedia.org/wiki/Shitgaze"
+  "Chain Punk": {
+    "Louder Than War": "https://louderthanwar.com/egg-punk-ltw-examines-the-manic-thrills-of-punks-current-new-wave-plus-playlist/"
   },
   "Noise": {
+    "卫报": "https://www.theguardian.com/music/2008/nov/10/squarepusher-paul-hegarty-noise",
     "维基百科": "https://en.wikipedia.org/wiki/Noise_music"
+  },
+  "Synthwave": {
+    "MusicRadar": "https://www.musicradar.com/news/the-beginners-guide-to-synthwave",
+    "维基百科": "https://en.wikipedia.org/wiki/Synthwave"
+  },
+  "City Pop": {
+    "Nippon.com": "https://www.nippon.com/en/articles/-/15831",
+    "维基百科": "https://en.wikipedia.org/wiki/City_pop"
+  },
+  "Progressive Rock": {
+    "AllMusic": "https://www.allmusic.com/style/prog-rock-ma0000002798",
+    "维基百科": "https://en.wikipedia.org/wiki/Progressive_rock"
+  },
+  "Heavy Metal": {
+    "AllMusic": "https://www.allmusic.com/style/heavy-metal-ma0000002721",
+    "维基百科": "https://en.wikipedia.org/wiki/Heavy_metal_music"
+  },
+  "Power Metal": {
+    "Apple Music": "https://music.apple.com/us/playlist/power-metal-essentials/pl.e9b7d3a967f34364b9a043d6cd201d3b",
+    "维基百科": "https://en.wikipedia.org/wiki/Power_metal"
+  },
+  "Sludge Metal": {
+    "Louder": "https://www.loudersound.com/features/beginners-guide-to-sludge-metal",
+    "维基百科": "https://en.wikipedia.org/wiki/Sludge_metal"
+  },
+  "Surf Rock": {
+    "Apple Music": "https://music.apple.com/us/playlist/surf-rock-essentials/pl.37e279d95060430c844484a6f853ea6a",
+    "维基百科": "https://en.wikipedia.org/wiki/Surf_rock"
+  },
+  "Metalcore": {
+    "Apple Music": "https://music.apple.com/us/playlist/metalcore-essentials/pl.112b3621cc1b48db9cf70ca73ebb4d32",
+    "维基百科": "https://en.wikipedia.org/wiki/Metalcore"
+  },
+  "Free Jazz": {
+    "Apple Music": "https://music.apple.com/us/playlist/free-jazz-essentials/pl.eadc259e6ed34923a0fd20d92213ee69",
+    "维基百科": "https://en.wikipedia.org/wiki/Free_jazz"
+  },
+  "Doom Metal": {
+    "Apple Music": "https://music.apple.com/us/playlist/doom-metal-essentials/pl.da219c87667b4018968b94c4be8bc793",
+    "维基百科": "https://en.wikipedia.org/wiki/Doom_metal"
+  },
+  "Jazz Pop": {
+    "AllMusic": "https://www.allmusic.com/genre/jazz-pop-ma0000011906"
+  },
+  "Jazz Fusion": {
+    "赫比·汉考克爵士研究院": "https://hancockinstitute.org/media/Grade-4-6-JIA-Synopsis-7-Fusion.pdf#page=1",
+    "维基百科": "https://en.wikipedia.org/wiki/Jazz_fusion"
+  },
+  "Folk Rock": {
+    "Apple Music": "https://music.apple.com/us/playlist/folk-rock-essentials/pl.6c658a5370b94c069f9d9669cb15a731",
+    "维基百科": "https://en.wikipedia.org/wiki/Folk_rock"
+  },
+  "Hard Rock": {
+    "AllMusic": "https://www.allmusic.com/style/hard-rock-ma0000002636",
+    "维基百科": "https://en.wikipedia.org/wiki/Hard_rock"
+  },
+  "Rockabilly": {
+    "Apple Music": "https://music.apple.com/us/playlist/rockabilly-essentials/pl.089696858ed74641a7632aeb5253db59",
+    "AllMusic": "https://www.allmusic.com/style/rockabilly-ma0000002831"
+  },
+  "Indietronica": {
+    "Epidemic Sound": "https://www.epidemicsound.com/blog/what-is-indietronica/",
+    "AllMusic": "https://www.allmusic.com/style/indie-electronic-ma0000012275"
+  },
+  "Trip Hop": {
+    "Apple Music": "https://music.apple.com/us/playlist/trip-hop-essentials/pl.ecd4ce1343df4717a4e7f114baa4cfd3",
+    "维基百科": "https://en.wikipedia.org/wiki/Trip_hop"
+  },
+  "Lo-Fi": {
+    "AllMusic": "https://www.allmusic.com/style/ma0000002701",
+    "维基百科": "https://en.wikipedia.org/wiki/Lo-fi_music"
+  },
+  "Latin": {
+    "AllMusic": "https://www.allmusic.com/style/latin-ma0000002692",
+    "维基百科": "https://en.wikipedia.org/wiki/Latin_music"
+  },
+  "Disco": {
+    "AllMusic": "https://www.allmusic.com/style/disco-ma0000002552",
+    "维基百科": "https://en.wikipedia.org/wiki/Disco"
+  },
+  "Afrobeats": {
+    "格莱美录音学院": "https://www.grammy.com/news/afrobeats-evolution-wizkid-rema-wande-coal-olamide-asake/?hl=en-US",
+    "维基百科": "https://en.wikipedia.org/wiki/Afrobeats"
+  },
+  "New Wave": {
+    "AllMusic": "https://www.allmusic.com/style/new-wave-ma0000002750",
+    "维基百科": "https://en.wikipedia.org/wiki/New_wave_music"
+  },
+  "Pop": {
+    "AllMusic": "https://www.allmusic.com/style/pop-ma0000012254",
+    "维基百科": "https://en.wikipedia.org/wiki/Pop_music"
+  },
+  "Noise Rock": {
+    "Bandcamp Daily": "https://daily.bandcamp.com/scene-report/ten-british-bands-that-bring-the-noise-rock",
+    "维基百科": "https://en.wikipedia.org/wiki/Noise_rock"
+  },
+  "Experimental Folk": {
+    "Bandcamp Daily": "https://daily.bandcamp.com/scene-report/uruguay-avant-folk-scene-report",
+    "MMR": "https://monumental-movement.jp/en/column-experimental-folk/"
+  },
+  "Noise Experimental": {
+    "Bandcamp Daily": "https://daily.bandcamp.com/lists/toshimaru-nakamura-discography-list",
+    "维基百科": "https://en.wikipedia.org/wiki/Noise_music"
+  },
+  "Metal": {
+    "AllMusic": "https://www.allmusic.com/style/heavy-metal-ma0000002721",
+    "维基百科": "https://en.wikipedia.org/wiki/Heavy_metal_music"
+  },
+  "Screamo": {
+    "Apple Music": "https://music.apple.com/us/playlist/screamo-essentials/pl.4656c0700c424520954fada6881ef602",
+    "维基百科": "https://en.wikipedia.org/wiki/Screamo"
+  },
+  "No Wave": {
+    "AllMusic": "https://www.allmusic.com/style/no-wave-ma0000005018",
+    "维基百科": "https://en.wikipedia.org/wiki/No_wave"
+  },
+  "Thrash Metal": {
+    "Apple Music": "https://music.apple.com/us/playlist/thrash-metal-essentials/pl.83ab864ad3ba45e4a84ed5b58739584d",
+    "维基百科": "https://en.wikipedia.org/wiki/Thrash_metal"
+  },
+  "Post-Grunge": {
+    "AllMusic": "https://www.allmusic.com/style/post-grunge-ma0000005020",
+    "维基百科": "https://en.wikipedia.org/wiki/Post-grunge"
+  },
+  "Pop Punk": {
+    "AllMusic": "https://www.allmusic.com/style/punk-pop-ma0000004449",
+    "维基百科": "https://en.wikipedia.org/wiki/Pop_punk"
+  },
+  "Instrumental": {
+    "剑桥词典": "https://dictionary.cambridge.org/dictionary/english/instrumental?topic=types-of-music",
+    "维基百科": "https://en.wikipedia.org/wiki/Instrumental"
+  },
+  "Indie Pop": {
+    "Apple Music": "https://music.apple.com/us/playlist/indie-pop-essentials/pl.9d8a8fd0612545f88a509e396c4f1d12",
+    "AllMusic": "https://www.allmusic.com/genre/indie-pop-ma0000004494"
+  },
+  "J-Rock": {
+    "Nippon.com": "https://www.nippon.com/en/articles/-/13462",
+    "维基百科": "https://en.wikipedia.org/wiki/Japanese_rock"
+  },
+  "Hyperpop": {
+    "卫报": "https://www.theguardian.com/music/2021/may/13/everythings-dialled-up-to-11-meet-australias-rising-stars-of-hyperpop",
+    "维基百科": "https://en.wikipedia.org/wiki/Hyperpop"
+  },
+  "Psychobilly": {
+    "Apple Music": "https://music.apple.com/us/playlist/psychobilly-essentials/pl.999af7f7e89d4970aeaa0efb837790d6",
+    "维基百科": "https://en.wikipedia.org/wiki/Psychobilly"
+  },
+  "Pop Rock": {
+    "MasterClass": "https://www.masterclass.com/articles/pop-rock",
+    "维基百科": "https://en.wikipedia.org/wiki/Pop_rock"
+  },
+  "Alternative Pop": {
+    "Apple Music": "https://music.apple.com/ai/playlist/alt-pop/pl.cac8c8af1a654268973929161aba9e33",
+    "维基百科": "https://en.wikipedia.org/wiki/Alternative_pop"
+  },
+  "Folk": {
+    "美国国会图书馆": "https://www.loc.gov/collections/songs-of-america/articles-and-essays/musical-styles/traditional/",
+    "维基百科": "https://en.wikipedia.org/wiki/Folk_music"
+  },
+  "Progressive Metal": {
+    "Apple Music": "https://music.apple.com/us/playlist/progressive-metal-essentials/pl.a7d8fe38daec44d686476c7434287f8f",
+    "维基百科": "https://en.wikipedia.org/wiki/Progressive_metal"
+  },
+  "Alternative Metal": {
+    "AllMusic": "https://www.allmusic.com/style/alternative-metal-ma0000012328",
+    "维基百科": "https://en.wikipedia.org/wiki/Alternative_metal"
+  },
+  "Nu Metal": {
+    "MasterClass": "https://www.masterclass.com/articles/nu-metal-guide",
+    "维基百科": "https://en.wikipedia.org/wiki/Nu_metal"
+  },
+  "Indie Folk": {
+    "AllMusic": "https://www.allmusic.com/style/indie-folk-ma0000012149",
+    "维基百科": "https://en.wikipedia.org/wiki/Indie_folk"
+  },
+  "Contemporary Folk": {
+    "AllMusic": "https://www.allmusic.com/style/contemporary-folk-ma0000012267",
+    "维基百科": "https://en.wikipedia.org/wiki/Contemporary_folk_music"
+  },
+  "Emocore": {
+    "卫报": "https://www.theguardian.com/music/musicblog/2012/nov/27/rites-spring-summer-punk-rock",
+    "EBSCO": "https://www.ebsco.com/research-starters/music/emo-genre-and-subculture/"
+  },
+  "Ambient": {
+    "Apple Music": "https://music.apple.com/us/playlist/ambient-essentials/pl.472dc0c5efe548bb9846e484378aa47b",
+    "维基百科": "https://en.wikipedia.org/wiki/Ambient_music"
+  },
+  "Neo-Psychedelia": {
+    "AllMusic": "https://www.allmusic.com/genre/neo-psychedelia-ma0000012252",
+    "维基百科": "https://en.wikipedia.org/wiki/Neo-psychedelia"
+  },
+  "Proto-Punk": {
+    "Apple Music": "https://music.apple.com/us/playlist/wayne-kramer-essentials/pl.423e028447e54eb987ec4b00550045ac",
+    "维基百科": "https://en.wikipedia.org/wiki/Proto-punk"
   },
   "Reggae": {
     "联合国教科文组织": "https://ich.unesco.org/en/RL/reggae-music-of-jamaica-01398?RL=01398"
+  },
+  "Ska": {
+    "Apple Music": "https://music.apple.com/us/playlist/classic-ska-essentials/pl.c0b3613192a04f46881bfede20c8d475",
+    "维基百科": "https://en.wikipedia.org/wiki/Ska"
+  },
+  "Funk": {
+    "Apple Music": "https://music.apple.com/us/playlist/funk-essentials/pl.d3a816dac5504f4fa364ccab8ba40061",
+    "AllMusic": "https://www.allmusic.com/style/funk-ma0000002606"
+  },
+  "J-Pop": {
+    "AllMusic": "https://www.allmusic.com/style/j-pop-ma0000004490",
+    "维基百科": "https://en.wikipedia.org/wiki/J-pop"
+  },
+  "Folk Metal": {
+    "Apple Music": "https://music.apple.com/us/playlist/folk-metal-essentials/pl.6546a5cbbac44af69227455601ef1494",
+    "维基百科": "https://en.wikipedia.org/wiki/Folk_metal"
+  },
+  "Industrial Metal": {
+    "AllMusic": "https://www.allmusic.com/style/ma0000012276",
+    "维基百科": "https://en.wikipedia.org/wiki/Industrial_metal"
+  },
+  "Nu Metalcore": {
+    "Impericon": "https://www.impericon.com/blogs/magazine/whats-nu-core-ultimate-genre-fusion-in-nu-metalcore-nu-deathcore",
+    "维基百科": "https://en.wikipedia.org/wiki/Nu_metalcore"
+  },
+  "Nu Deathcore": {
+    "Impericon": "https://www.impericon.com/blogs/magazine/whats-nu-core-ultimate-genre-fusion-in-nu-metalcore-nu-deathcore",
+    "KaosMetal": "https://kaosmetal.com/magazine/essentials/nu-deathcore-bands"
+  },
+  "Thall": {
+    "Guitar World": "https://www.guitarworld.com/features/what-is-thall-explainer"
+  },
+  "Progressive": {
+    "Louder": "https://www.loudersound.com/music/albums/kendrick-lamar-pimp-butterfly-prog-credentials",
+    "维基百科": "https://en.wikipedia.org/wiki/Progressive_music"
+  },
+  "Alternative R&B": {
+    "Apple Music": "https://music.apple.com/gb/playlist/alt-r-b/pl.67bd9524334c4ea288ce0ca9bc0f0b95",
+    "维基百科": "https://en.wikipedia.org/wiki/Alternative_R&B"
+  },
+  "Visual Kei": {
+    "Apple Music": "https://music.apple.com/jp/playlist/x-japan-essentials/pl.a9a5e57669c144ba86bd3d095fdb11a0?l=en-US",
+    "维基百科": "https://en.wikipedia.org/wiki/Visual_kei"
+  },
+  "Old School Death Metal": {
+    "Hate Meditations": "https://hatemeditations.com/2018/10/16/old-school-death-metal-cianide-and-ashyx/",
+    "Bandcamp Daily": "https://daily.bandcamp.com/features/horrendous-idol-interview"
+  },
+  "Brutal Death Metal": {
+    "Bandcamp Daily": "https://daily.bandcamp.com/features/pyrrhon-death-metal-interview",
+    "维基百科": "https://en.wikipedia.org/wiki/Brutal_death_metal"
+  },
+  "Power Pop": {
+    "Apple Music": "https://music.apple.com/us/playlist/power-pop-essentials/pl.0fd4baa9c94c423c90c44547e0093742",
+    "维基百科": "https://en.wikipedia.org/wiki/Power_pop"
+  },
+  "Chinese Rock": {
+    "中国文化网": "https://en.chinaculture.org/library/2008-01/11/content_73570.htm",
+    "维基百科": "https://en.wikipedia.org/wiki/Chinese_rock"
+  },
+  "Blackgaze": {
+    "Apple Music": "https://music.apple.com/us/playlist/blackgaze-essentials/pl.9a2acca6d49d4afeb67402698e76561d",
+    "维基百科": "https://en.wikipedia.org/wiki/Blackgaze"
+  },
+  "Doomgaze": {
+    "Bandcamp Daily": "https://daily.bandcamp.com/lists/doomgaze-list"
+  },
+  "Shitgaze": {
+    "Pitchfork": "https://pitchfork.com/features/lists-and-guides/microgenres-25th-anniversary/",
+    "维基百科": "https://en.wikipedia.org/wiki/Shitgaze"
+  },
+  "Witch House": {
+    "Pitchfork": "https://pitchfork.com/reviews/albums/14548-see-birds-ep/",
+    "维基百科": "https://en.wikipedia.org/wiki/Witch_house_(genre)"
   }
 }
