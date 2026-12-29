@@ -5,7 +5,7 @@ const maxDimension = 1800;
 const canvasBlob = (canvas: HTMLCanvasElement, type: string, quality: number) =>
   new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
 
-const webpName = (name: string) => `${name.replace(/\.[^.]+$/, "") || "image"}.webp`;
+const outputName = (name: string, mime: string) => `${name.replace(/\.[^.]+$/, "") || "image"}.${mime === "image/jpeg" ? "jpg" : "webp"}`;
 
 export const compressImageForUpload = async (file: File, targetBytes = 260 * 1024) => {
   if (!file.type.startsWith("image/")) throw new Error("请选择图片文件。");
@@ -24,6 +24,8 @@ export const compressImageForUpload = async (file: File, targetBytes = 260 * 102
   }
 
   try {
+    // WebKit may silently encode PNG when asked for WebP.
+    const mime = (await canvasBlob(canvas, "image/webp", 0.8))?.type === "image/webp" ? "image/webp" : "image/jpeg";
     const initialScale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
     let width = Math.max(1, Math.round(bitmap.width * initialScale));
     let height = Math.max(1, Math.round(bitmap.height * initialScale));
@@ -32,14 +34,18 @@ export const compressImageForUpload = async (file: File, targetBytes = 260 * 102
     for (let resizeAttempt = 0; resizeAttempt < 4; resizeAttempt += 1) {
       canvas.width = width;
       canvas.height = height;
+      if (mime === "image/jpeg") {
+        context.fillStyle = "#fff";
+        context.fillRect(0, 0, width, height);
+      }
       context.drawImage(bitmap, 0, 0, width, height);
 
       for (const quality of [0.86, 0.78, 0.7, 0.62, 0.54, 0.46]) {
-        const blob = await canvasBlob(canvas, "image/webp", quality);
-        if (!blob || blob.type !== "image/webp") continue;
+        const blob = await canvasBlob(canvas, mime, quality);
+        if (!blob || blob.type !== mime) continue;
         if (!smallest || blob.size < smallest.size) smallest = blob;
         if (blob.size <= targetBytes) {
-          return new File([blob], webpName(file.name), { type: "image/webp", lastModified: Date.now() });
+          return new File([blob], outputName(file.name, mime), { type: mime, lastModified: Date.now() });
         }
       }
 
@@ -50,7 +56,7 @@ export const compressImageForUpload = async (file: File, targetBytes = 260 * 102
     }
 
     if (!smallest || smallest.size > uploadLimitBytes) throw new Error("图片压缩后仍超过 300KB，请换一张更简单或更小的图片。");
-    return new File([smallest], webpName(file.name), { type: "image/webp", lastModified: Date.now() });
+    return new File([smallest], outputName(file.name, mime), { type: mime, lastModified: Date.now() });
   } finally {
     bitmap.close();
     canvas.width = 0;

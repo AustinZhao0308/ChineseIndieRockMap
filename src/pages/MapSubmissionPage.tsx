@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
-import { ChevronRight, Inbox, Image as ImageIcon, RefreshCw, Search, X } from "lucide-react";
+import { RecordEditSection, inputClass } from "../components/RecordEditSection";
+import { Upload, ChevronRight, Inbox, Image as ImageIcon, RefreshCw, Search, X } from "lucide-react";
 import { useResource } from "../hooks/useResource";
 import { compressImageForUpload } from "../lib/imageCompression";
 import {
-  contactMethods, fieldsFor, isSubmissionKind, mapEntrySnapshot, normalizeShareLink, parseMapContact, submissionLabels, validateSubmission,
+  changedMapKeys, contactMethods, fieldsFor, isSubmissionKind, mapEntrySnapshot, normalizeShareLink, parseMapContact, submissionLabels, validateSubmission,
   type Region, type SubmissionField, type SubmissionFields, type SubmissionKind,
 } from "../lib/mapSubmissions";
 
 const endpoints = { band: "bands", venue: "venues", room: "rehearsal_rooms", spot: "spots" };
-const control = "mt-1.5 block w-full min-w-0 max-w-full rounded-md border border-white/15 bg-[#191311] px-3 py-2 text-white outline-none focus:border-[#ff6840]";
+const control = inputClass + " map-entry-control mt-1.5 block min-h-11 min-w-0 max-w-full max-sm:text-base! placeholder:text-white/35! [color-scheme:dark]";
 const action = "rounded-md bg-[#ff4e00] px-4 py-2 font-semibold text-white disabled:opacity-50";
 const panel = "rounded-xl border border-white/10 bg-[#17110f] p-5 sm:p-7";
 const layout = "mx-auto max-w-3xl px-4 pb-16 pt-24 text-white";
@@ -47,6 +48,7 @@ function LinkField({ field, value, onChange, keepImage, original }: {
   value: string; onChange: (value: string) => void; keepImage: boolean; original?: string;
 }) {
   const [error, setError] = useState("");
+  useEffect(() => { if (value === original || !value) setError(""); }, [value, original]);
   let url = "";
   if (value.trim()) {
     try { url = normalizeShareLink(value, field.link); } catch { /* Show an error on blur. */ }
@@ -76,13 +78,13 @@ function LinkField({ field, value, onChange, keepImage, original }: {
 function ContactFields({ value, onChange, original }: { value: string; onChange: (value: string) => void; original?: string }) {
   const contact = parseMapContact(value);
   return <fieldset className="min-w-0 space-y-2 sm:col-span-2">
-    <legend>公开联系方式 <span className="text-sm text-white/55">（选填）</span></legend>
+
     <p className="text-sm text-white/55">审核通过后会在地图上显示，请填写可公开的账号或号码。</p>
-    <div className="grid gap-3 sm:grid-cols-2">
+    <div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
       <label>联系方式类型
         <select className={control} value={contact.method} onChange={e => {
           const next = e.target.value;
-          onChange(next ? next + ":" : "");
+          onChange(next ? next + ":" + contact.value : "");
         }}>
           <option value="">不公开</option>
           {Object.entries(contactMethods).map(([method, item]) => <option key={method} value={method}>{item.label}</option>)}
@@ -98,14 +100,110 @@ function ContactFields({ value, onChange, original }: { value: string; onChange:
   </fieldset>;
 }
 
-function Fields({ kind, values, regions, onChange, original }: {
+function Cover({ file, onFile, original, url, link }: {
+  file: File | null; onFile: (file: File | null) => void; original?: string; url: string; link: React.ReactNode;
+}) {
+  const [useUrl, setUseUrl] = useState(Boolean(url));
+  const [preview, setPreview] = useState("");
+  const [failed, setFailed] = useState("");
+  useEffect(() => {
+    if (!file) { setPreview(""); return; }
+    const src = URL.createObjectURL(file);
+    setPreview(src);
+    return () => URL.revokeObjectURL(src);
+  }, [file]);
+  const src = file ? preview : original;
+  return <div className="space-y-3">
+    <div className="flex items-center gap-4">
+      <div className="grid size-24 shrink-0 place-items-center overflow-hidden rounded-lg border border-dashed border-white/15 bg-black/30 text-white/45">
+        {src && failed !== src ? <img src={src} referrerPolicy="no-referrer" onError={() => setFailed(src)} className="size-24 object-cover" alt={file ? "新图预览" : "当前封面"} /> : src ? "无法预览" : <ImageIcon />}
+      </div>
+      <div className="min-w-0 space-y-2">
+        <div className="flex flex-wrap gap-2">
+          {!url && <label className="relative inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-orange-400/25 bg-orange-400/10 px-3 text-orange-200 focus-within:outline">
+            <Upload size={15}/>{file || original ? "更换图片" : "上传图片"}
+            <input className="absolute inset-0 size-full cursor-pointer opacity-0" type="file" accept="image/jpeg,image/png,image/webp"
+              onChange={e => { const next = e.target.files?.[0]; e.target.value = ""; if (next) { setUseUrl(false); onFile(next); } }} />
+          </label>}
+          {file ? <button type="button" onClick={() => onFile(null)}>撤销上传</button> :
+            <button type="button" className="min-h-11 rounded-lg border border-white/15 px-3" onClick={() => { if (url) onFile(null); setUseUrl(!useUrl); }}>{useUrl ? "取消网址" : "用网址"}</button>}
+        </div>
+        <p className="break-all text-xs leading-5 text-white/55">{file ? file.name : original ? "当前封面 · 不更换则保留原图" : "JPG、PNG 或 WebP，最大 12 MB"}</p>
+      </div>
+    </div>
+    {useUrl && !file && link}
+    <p className="text-xs text-white/55">本地图片提交时自动压缩至 300 KB 以内。</p>
+  </div>;
+}
+
+function Fields({ kind, values, regions, onChange, original, upload, problem }: {
   kind: SubmissionKind; values: SubmissionFields; regions: Region[];
   onChange: (values: SubmissionFields) => void; original?: SubmissionFields | null;
+  upload?: { file: File | null; set: (file: File | null) => void };
+  problem?: { key: string; message: string };
 }) {
+  const band = kind === "band";
   const province = regions.find(item => item.en === values.province_id);
   const keepRegion = Boolean(original && original.province_id === values.province_id && original.city_id === values.city_id);
-  const set = (key: string, value: string) => onChange({ ...values, [key]: value });
-  return <div className="grid gap-4 sm:grid-cols-2">
+  const set = (key: string, value: string) => {
+    const next = { ...values, [key]: value };
+    if (original && original.name === original.name_zh && (values.name === original.name || !values.name)) {
+      if (key === "name_zh") next.name = value === original.name_zh ? original.name : "";
+      if (key === "name" && !value && values.name_zh === original.name_zh) next.name = original.name;
+    }
+    onChange(next);
+  };
+  const fields = fieldsFor(kind);
+  const changed = original && upload ? changedMapKeys(kind, values, original, !!upload.file) : [];
+  const placeholders: SubmissionFields = {
+    name_zh: band ? "乐队在地图上的名称" : "主标题 / 中文名", name: band ? "留空时沿用地图显示名" : "副标题 / English name",
+    genre: "例如 Indie Rock / 后朋克", intro: band ? "介绍乐队的风格、成员或创作背景" : "介绍" + submissionLabels[kind],
+    type: "例如 唱片店、摇滚酒吧", address: "街道、门牌号、楼层", capacity: "例如 300", business_hours: "例如 周二至周日 12:00–20:00",
+    equipment: "例如 Marshall JCM900", price_info: "例如 80 元 / 小时",
+  };
+  function wrap(key: string, child: React.ReactNode) {
+    const region = key === "region";
+    const dirty = region ? changed.some(k => k.endsWith("_id")) : changed.includes(key);
+    return <div data-field={key} key={key} className="min-w-0 scroll-mt-24 space-y-1.5">
+      {child}
+      {dirty && original && <button type="button" className="py-1 text-xs text-orange-300" onClick={() => {
+        if (region) onChange({ ...values, province_id: original.province_id, city_id: original.city_id });
+        else if (key === "image_url") upload?.set(null);
+        else set(key, original[key]);
+      }}>已修改 · 恢复原值</button>}
+      {problem?.key === key && <p role="alert" className="text-orange-300">{problem.message}</p>}
+    </div>;
+  }
+  function field(key: string) {
+    const f = fields.find(item => item.key === key)!;
+    // A duplicated display name is the legacy fallback, not a second alias.
+    const fallback = key === "name" && original?.name && original.name === original.name_zh && values.name === original.name;
+    const value = fallback ? "" : values[key] || "";
+    if (key === "contact_info") return wrap(key, <ContactFields value={value} original={original?.[key]} onChange={next => set(key, next)} />);
+    if (f.link) {
+      const link = <LinkField field={{ ...f, link: f.link }} value={value}
+        onChange={next => set(key, next)} keepImage={Boolean(original)} original={original?.[key]} />;
+      return wrap(key, key === "image_url" && upload ?
+        <Cover file={upload.file} onFile={upload.set} original={original?.image_url} url={value} link={link}/> : link);
+    }
+    const props = {
+      value, className: control, required: f.required && original?.[key] !== value,
+      maxLength: f.max, placeholder: fallback ? "沿用地图显示名称" : placeholders[key],
+      onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set(key, e.target.value),
+    };
+    return wrap(key, <label className="block">{key === "intro" && band ? "乐队介绍" : f.label}
+      {!f.required && <span className="text-xs text-white/50">（选填）</span>}
+      {f.multiline || key === "address" ? <>
+        <span className="float-right text-xs tabular-nums text-white/45">{value.length} / {f.max}</span>
+        <textarea {...props} rows={key === "address" ? 2 : 5}/>
+      </> : <input {...props} inputMode={key === "capacity" ? "numeric" : undefined} />}
+    </label>);
+  }
+  const pair = (a: string, b: string) => <div className="grid gap-4 sm:grid-cols-2">{field(a)}{field(b)}</div>;
+  return <>
+    <RecordEditSection id="entry-basics" title="基础资料">
+      {band ? pair("name_zh","name") : pair("name","name_zh")}
+      {wrap("region", <div className="grid gap-4 sm:grid-cols-2">
     <label>省份
       <select required={!keepRegion} className={control} value={values.province_id || ""} onChange={e => onChange({ ...values, province_id: e.target.value, city_id: "" })}>
         <option value="">请选择</option>
@@ -114,30 +212,28 @@ function Fields({ kind, values, regions, onChange, original }: {
       </select>
     </label>
     <label>城市
-      <select required={!keepRegion} className={control} value={values.city_id || ""} onChange={e => set("city_id", e.target.value)}>
+      <select required={!keepRegion} className={control} disabled={!province && !keepRegion} value={values.city_id || ""} onChange={e => set("city_id", e.target.value)}>
         <option value="">请选择</option>
-        {keepRegion && values.city_id && !province?.cities.some(item => item.en === values.city_id) && <option value={values.city_id}>{values.city_id}</option>}
+        {keepRegion && values.city_id && !province?.cities.some(item => item.en === values.city_id) && <option disabled={!province && !keepRegion} value={values.city_id}>{values.city_id}</option>}
         {province?.cities.map(item => <option key={item.en} value={item.en}>{item.zh}</option>)}
       </select>
     </label>
-    {fieldsFor(kind).map(field => {
-      const value = values[field.key] || "";
-      if (field.key === "contact_info") return <ContactFields key={field.key} value={value} original={original?.[field.key]} onChange={next => set(field.key, next)} />;
-      if (field.link) return <LinkField key={field.key} field={{ ...field, link: field.link }} value={value}
-        onChange={next => set(field.key, next)} keepImage={Boolean(original)} original={original?.[field.key]} />;
-      const props = {
-        value, className: control, required: field.required && original?.[field.key] !== value,
-        maxLength: field.max,
-        onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set(field.key, e.target.value),
-      };
-      return <label key={field.key} className={field.multiline ? "sm:col-span-2" : undefined}>
-        {field.label}{!field.required && <span className="ml-1 text-sm text-white/55">（选填）</span>}
-        {field.multiline
-          ? <textarea {...props} rows={4} />
-          : <input {...props} inputMode={field.key === "capacity" ? "numeric" : undefined} />}
-      </label>;
-    })}
-  </div>;
+      </div>)}
+      {band && <div className="sm:w-[calc(50%-0.5rem)]">{field("genre")}</div>}
+    </RecordEditSection>
+    {!band && <RecordEditSection id="entry-details" title="详细信息">
+      {kind === "spot" && field("type")}
+      {field("address")}
+      {kind === "venue" ? pair("capacity","ticket_url") : kind === "spot" ? pair("business_hours","social_url") : <>{field("equipment")}{field("price_info")}</>}
+    </RecordEditSection>}
+    <RecordEditSection id="entry-profile" title={band ? "介绍与封面" : "介绍"}>
+      {field("intro")}
+      {band && field("image_url")}
+    </RecordEditSection>
+    {band ? <RecordEditSection id="entry-links" title="乐队主页与链接">{pair("netease_url","xiaohongshu_url")}</RecordEditSection>
+      : <RecordEditSection id="entry-image" title="展示图片">{field("image_url")}</RecordEditSection>}
+    <RecordEditSection id="entry-contact" title="公开联系方式">{field("contact_info")}</RecordEditSection>
+  </>;
 }
 
 type ExistingEntry = { id: number; name_zh: string; name: string; city_zh: string } & Record<string, unknown>;
@@ -201,7 +297,7 @@ function CorrectionSearch({ entries, selected, loading, choose }: {
         aria-autocomplete="list" aria-expanded={open} aria-controls={open ? "entry-options" : undefined}
         aria-activedescendant={open && active >= 0 ? "entry-" + active : undefined}
         placeholder="输入名称或城市" enterKeyHint="search"
-        className={control + " min-h-11 pl-10 pr-11 text-base"}
+        className={control + " min-h-11 pl-10! pr-11! text-base"}
         value={!open && selected ? [selected.name_zh || selected.name, selected.city_zh].filter(Boolean).join(" · ") : query}
         onFocus={() => setOpen(true)}
         onClick={() => setOpen(true)}
@@ -276,12 +372,33 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
 
   const selectedTarget = useMemo(() => entries.find(entry => entry.id === targetId), [entries, targetId]);
 
+  const [problem, setProblem] = useState<{key: string; message: string}>();
+  const changes = changedMapKeys(kind, values, original || {}, !!image);
+  const dirty = !receipt && (changes.length > 0 || Boolean(values.submission_note?.trim()));
+  const discard = () => !dirty || window.confirm("切换后会丢失未提交的修改，确定继续吗？");
+  useEffect(() => {
+    if (!dirty) return;
+    function warn(event: BeforeUnloadEvent) { event.preventDefault(); event.returnValue = true; }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  function edit(next: SubmissionFields) {
+    setProblem(undefined);
+    setError("");
+    setValues(next);
+  }
+  function replaceImage(file: File | null) {
+    setImage(file);
+    edit({ ...values, image_url: "" });
+  }
+
   function resetForm() {
     chooseTarget(0);
     setReceipt(null);
   }
 
   function chooseTarget(id: number) {
+    setProblem(undefined);
     setImage(null);
     setError("");
     const entry = entries.find(item => item.id === id);
@@ -308,23 +425,37 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
     pending.current = controller;
     setSaving(true);
     setError("");
+    let processingImage = false;
     try {
-      validateSubmission(kind, values, regions, original);
+      const normalized = validateSubmission(kind, values, regions, original);
+      if (original && !changedMapKeys(kind, normalized, original, !!image).length) throw new Error("请至少修改一项资料后再提交。");
       const form = new FormData();
       form.append("submission", JSON.stringify({ kind, values, targetId, original }));
       if (image) {
+        processingImage = true;
         const compressed = await compressImageForUpload(image);
         if (!["image/jpeg", "image/png", "image/webp"].includes(compressed.type)) {
           throw new Error("请上传 JPG、PNG 或 WebP 图片。");
         }
         form.append("image", compressed);
+        processingImage = false;
       }
       if (controller.signal.aborted) return;
       const result = await jsonRequest<{ id: number }>("/api/map-submissions", { method: "POST", body: form, signal: controller.signal });
       if (!Number.isSafeInteger(result.id)) throw new Error("没有收到提交编号，请先核对提交状态。");
       if (!controller.signal.aborted) setReceipt(result.id);
     } catch (err) {
-      if (!controller.signal.aborted) setError((err as Error).message);
+      if (controller.signal.aborted) return;
+      const message = (err as Error).message;
+      const key = processingImage ? "image_url" : fieldsFor(kind).find(f => message.includes(f.label))?.key
+        || (/省份|城市/.test(message) ? "region" : /邮箱|微信|电话|联系方式/.test(message) ? "contact_info" : "");
+      if (!key) setError(message);
+      else {
+        setProblem({key, message});
+        const el = document.querySelector<HTMLElement>(`[data-field="${key}"]`);
+        el?.scrollIntoView({block: "center"});
+        el?.querySelector<HTMLElement>("input,textarea,select")?.focus({preventScroll:true});
+      }
     } finally {
       pending.current = null;
       if (!controller.signal.aborted) setSaving(false);
@@ -340,44 +471,68 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
   const showFields = !isCorrection || selectedTarget != null;
 
   return <main className={layout}>
-    <Link to="/" className="text-sm text-white/65 hover:text-white">← 返回地图</Link>
+    <Link to="/" onClick={e => { if (!discard()) e.preventDefault(); }} className="text-sm text-white/65 hover:text-white">← 返回地图</Link>
     <h1 className="my-4 text-3xl font-semibold">{isCorrection ? "地图勘误" : "地图报名"}</h1>
-    <p className="mb-2 text-white/70">{isCorrection ? "搜索并选中要修改的条目。审核通过后，地图上的资料才会更新。" : "提交尚未收录的乐队、场地、排练房或角落。管理员核对后会决定是否收录。"} </p>
-    <Link to={isCorrection ? "/submit" : "/corrections"} className="mb-6 inline-block text-sm text-orange-300 underline">
+    <p className="mb-2 text-sm leading-6 text-white/70">{isCorrection ? "搜索并选中要修改的条目。审核通过后，地图上的资料才会更新。" : "提交尚未收录的乐队、场地、排练房或城市角落。管理员核对后会决定是否收录。"} </p>
+    <Link to={isCorrection ? "/submit" : "/corrections"} onClick={e => { if (!discard()) e.preventDefault(); }} className="mb-6 inline-block text-sm text-orange-300 underline">
       {isCorrection ? "想新增一个条目？去地图报名" : "资料已收录？去提交勘误"}
     </Link>
-    <form className={panel} onSubmit={submit}>
+    <form className="text-sm text-white/80" onSubmit={submit}>
       <fieldset disabled={saving} className="min-w-0 space-y-5">
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className={panel + (isCorrection ? " grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]" : "")}>
           <label>类别<select className={control} value={kind} onChange={e => {
-            if (!isSubmissionKind(e.target.value)) return;
+            if (!isSubmissionKind(e.target.value) || !discard()) return;
             initialId.current = 0;
             setKind(e.target.value);
             resetForm();
           }}>{Object.entries(submissionLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-        </div>
         {isCorrection && <div className="space-y-3">
           {!entriesError && <CorrectionSearch key={kind} entries={entries} selected={selectedTarget}
-            loading={directory.loading} choose={chooseTarget} />}
+            loading={directory.loading} choose={id => { if (discard()) chooseTarget(id); }} />}
           {entriesError && <p role="alert" className="text-orange-300">无法读取条目。<button type="button" className="underline" onClick={directory.retry}>重试</button></p>}
         </div>}
+        </div>
         {showFields && <>
-          <Fields key={`${kind}:${targetId ?? "new"}`} kind={kind} values={values} regions={regions} onChange={setValues} original={original} />
+          <Fields key={`${kind}:${targetId ?? "new"}`} kind={kind} values={values} regions={regions} onChange={edit} original={original} problem={problem} upload={{file: image, set: replaceImage}} />
+          <RecordEditSection id="entry-review" title="提交审核">
           <label className="block">{isCorrection ? "修改说明或依据" : "给审核员的补充说明"}（选填）
+            <span className="float-right text-xs text-white/45">{values.submission_note?.length || 0} / 500</span>
             <textarea className={control} rows={3} maxLength={500} value={values.submission_note || ""}
               placeholder={isCorrection ? "例如：场地已搬迁，最新地址见官方公告。" : "例如：这是乐队的官方主页，简介已获授权。"}
               onChange={e => setValues({ ...values, submission_note: e.target.value })} />
             <span className="mt-1 block text-sm text-white/55">仅管理员在审核时可见。</span>
           </label>
-          <label className="block">上传图片（选填）
-            <input key={`${kind}:${targetId ?? "new"}`} type="file" accept="image/jpeg,image/png,image/webp" className={control} onChange={e => setImage(e.target.files?.[0] ?? null)} />
-            <span className="mt-1 block text-sm text-white/55">JPG、PNG 或 WebP，原图最大 12MB。上传前会自动压缩到 300KB 以内，上传图片优先于图片链接。</span>
-          </label>
+          {original && changes.length > 0 && <details className="rounded-lg bg-black/30 p-3">
+            <summary className="cursor-pointer text-orange-300">查看修改对比（{changes.length} 项）</summary>
+            {changes.map(key => {
+              const label = fieldsFor(kind).find(f => f.key === key)?.label || (key === "province_id" ? "省份" : "城市");
+              function display(row: SubmissionFields) {
+                const area = regions.find(r => r.en === row.province_id);
+                if (key === "province_id") return area?.zh;
+                if (key === "city_id") return area?.cities.find(c => c.en === row.city_id)?.zh;
+                if (key === "image_url" && row === values && image) return image.name;
+                if (key === "name" && !row.name) return row.name_zh;
+                if (key === "contact_info" && row[key]) {
+                  const contact = parseMapContact(row[key]);
+                  if (contact.method) return contactMethods[contact.method].label + " · " + contact.value;
+                }
+                return row[key];
+              }
+              return <div key={key} className="mt-3 space-y-1 border-t border-white/10 pt-3 [overflow-wrap:anywhere]">
+                <strong>{label}</strong><p className="text-white/55">原来 · {display(original) || "未填写"}</p>
+                <p className="text-orange-200">现在 · {display(values) || "清空"}</p>
+              </div>;
+            })}
+          </details>}
+          </RecordEditSection>
         </>}
         {(error || regionError) && <p role="alert" className="text-orange-300">{error || regionError}
           {regionError && <button type="button" className="ml-2 underline" onClick={retryRegions}>重新加载省市</button>}
         </p>}
-        {showFields && <button className={action} disabled={!regions.length || saving}>{saving ? "正在处理并提交…" : "提交审核"}</button>}
+        {showFields && <div className="flex items-center justify-between gap-3">
+          <span aria-live="polite" className="text-white/60">{isCorrection ? `已修改 ${changes.length} 项` : "审核通过后在地图上展示"}</span>
+          <button className={action + " min-h-11 shrink-0 px-6"} disabled={!regions.length || saving || (isCorrection && !changes.length)}>{saving ? "正在处理并提交…" : "提交审核"}</button>
+        </div>}
       </fieldset>
     </form>
   </main>;
