@@ -34,6 +34,7 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
     const deviceScale = Math.min(window.devicePixelRatio || 1, 2);
     let frame = 0, hover: Point | undefined;
     let fading: { image: HTMLCanvasElement; x: number; y: number; alpha: number } | undefined;
+    let pendingResize = false;
     let scene: ReturnType<typeof buildScene>;
     let hit: ReturnType<typeof paint> | undefined;
 
@@ -43,6 +44,10 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
       frame = requestAnimationFrame(() => {
         frame = 0;
         if (!scene) return;
+        if (pendingResize && !fading) {
+          pendingResize = false;
+          resize(true);
+        }
         const view = zoomTransform(el);
         hit = paint(ctx, scene, view, hover, 1 - (fading?.alpha ?? 0));
         if (fading) {
@@ -67,13 +72,19 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
       const view = zoomIdentity.translate(width / 2, height / 2);
       moveTo(view.scale(scale).translate(-center.x, -center.y), instant);
     }
-    function resize() {
+    function resize(keepScale = false) {
       const width = el.clientWidth, height = el.clientHeight;
       if (!width || !height || (width === scene?.width && height === scene?.height)) return;
+      // The results pane can change the viewport mid-pan. Let CSS size the
+      // canvas until the transition settles instead of interrupting D3.
+      if (fading) {
+        pendingResize = true;
+        return;
+      }
       const previous = scene ?? lastScene.current;
       const switching = previous && previous.center.genre !== genre;
       const station = switching && previous.points.find(p => p.genre === genre);
-      const animate = station && !reduce && previous.width === width && previous.height === height;
+      const animate = station && !reduce;
       const view = zoomTransform(el);
       if (animate) {
         // One snapshot keeps the previous layout moving with the selected stop
@@ -85,7 +96,8 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
         if (copy) {
           copy.drawImage(el, 0, 0);
           const [x, y] = view.apply([station.x, station.y]);
-          fading = { image, x, y, alpha: 1 };
+          // The previous bitmap may already be stretched to a new CSS size.
+          fading = { image, x: x * width / previous.width, y: y * height / previous.height, alpha: 1 };
         }
       }
       if (el.width !== Math.round(width * deviceScale)) el.width = Math.round(width * deviceScale);
@@ -109,7 +121,7 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
         }
         center(!fading, view.k);
       } else if (previous) {
-        const ratio = scene.zoom / previous.zoom;
+        const ratio = keepScale ? 1 : scene.zoom / previous.zoom;
         moveTo(zoomIdentity.translate(width/2+(view.x-previous.width/2)*ratio,
           height/2+(view.y-previous.height/2)*ratio).scale(view.k*ratio),true);
       } else center(true);
@@ -126,12 +138,14 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
         else target.transition().duration(190).call(behavior.scaleBy, factor);
       }
     };
-    const observer = new ResizeObserver(resize);
+    const observer = new ResizeObserver(() => resize());
     observer.observe(el);
     resize();
     const at = (e: MouseEvent, r?: number) => {
       const bounds = el.getBoundingClientRect();
-      return hit?.(e.clientX - bounds.left, e.clientY - bounds.top, r);
+      if (!bounds.width || !bounds.height || !scene) return;
+      return hit?.((e.clientX - bounds.left) * scene.width / bounds.width,
+        (e.clientY - bounds.top) * scene.height / bounds.height, r);
     };
     const hoverAt = (e: MouseEvent) => {
       if (e.buttons || fading) return;
