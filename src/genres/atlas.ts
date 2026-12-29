@@ -133,7 +133,7 @@ function branch(path: Path2D, hub: Point, stop: Point) {
   path.lineTo(stop.px,stop.py);
 }
 
-export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:Point) {
+export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:Point,opacity=1) {
   const {center,points,edges,width,height}=scene;
   const scale=view.k/scene.zoom;
   const visible:Point[]=[],boxes:Box[]=[];
@@ -169,7 +169,7 @@ export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:
   }
   for(let level=0;level<=3;level++)for(const [key,path] of paths){
     if(Number(key[0])!==level)continue;
-    ctx.globalAlpha=[scale < .65 ? .22 : .12,.28,.48,1][level];
+    ctx.globalAlpha=opacity*[scale < .65 ? .22 : .12,.28,.48,1][level];
     ctx.lineWidth=[Math.min(1.8,scale*2),Math.min(2.6,scale*3),Math.min(2.7,scale*4),Math.min(4.5,scale*5.5)][level];
     if(level===3 && scale>.55){
       const size=ctx.lineWidth;
@@ -177,7 +177,7 @@ export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:
     }
     ctx.strokeStyle=key.slice(1);ctx.stroke(path);
   }
-  ctx.globalAlpha=1;
+  ctx.globalAlpha=opacity;
   visible.sort((a,b)=>priority(b)-priority(a));
   function priority(p:Point){return p===center?10000:p===hover?9000:p.pin?8000:lit.has(p)?7000:p.relation?6000:0}
   for(let i=visible.length-1;i>=0;i--){
@@ -190,7 +190,7 @@ export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:
       ctx.fillStyle="#ff64242b";ctx.fill();
       ctx.strokeStyle="#ff864480";ctx.lineWidth=1;ctx.stroke();
     }
-    ctx.globalAlpha=main||important?1:.64;
+    ctx.globalAlpha=opacity*(main||important?1:.64);
     ctx.beginPath();ctx.arc(p.px,p.py,Math.max(main?5:1,r*Math.min(1.15,Math.sqrt(scale))),0,tau);
     ctx.fillStyle=main?'#ff6424':important?'#fff6e8':'#100e0d';ctx.fill();
     ctx.strokeStyle=main?'#17100d':color;
@@ -200,7 +200,7 @@ export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:
       ctx.fillStyle="#fff7ea";ctx.fill();
     }
   }
-  ctx.globalAlpha=1;
+  ctx.globalAlpha=opacity;
   ctx.textAlign="center";ctx.textBaseline="middle";
   const mobile=width<510;
   const max=Math.max(12,Math.floor(width*height/12000));
@@ -245,6 +245,7 @@ export function paint(ctx:CanvasRenderingContext2D,scene:Scene,view:View,hover?:
       boxes.push({x,y,w,h,point:p});break;
     }
   }
+  ctx.globalAlpha=1;
   return (x:number,y:number,radius=11)=>{
     const label=boxes.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);
     if(label)return label.point;
