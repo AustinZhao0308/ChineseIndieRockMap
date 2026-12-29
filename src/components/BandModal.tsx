@@ -3,8 +3,10 @@ import { Beer, Heart } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { Band } from "../data";
+import { useResource } from "../hooks/useResource";
 import { useSession } from "../hooks/useSession";
 import type { BandUpdate } from "../lib/provinceDirectory";
+import type { BandPageData } from "../lib/releases";
 import MapDetails from "./MapDetails";
 
 const BandWorks = lazy(() => import("../pages/MusicPages").then(module => ({ default: module.BandWorks })));
@@ -104,6 +106,7 @@ export default function BandModal(props: BandModalProps) {
 function BandDetails({ band, onClose, onNext, cheers }: BandModalProps) {
   const { search } = useLocation();
   const embedded = new URLSearchParams(search).get("embed") === "ios";
+  const hub = useResource<BandPageData>(!embedded && band?.dbId != null ? `/api/band-hubs/${band.dbId}` : null);
   const Icon = embedded ? Heart : Beer;
   const hasCheered = Boolean(band?.viewerHasCheered);
   const title = band?.name_zh || band?.name;
@@ -115,6 +118,7 @@ function BandDetails({ band, onClose, onNext, cheers }: BandModalProps) {
           <MapDetails
             key={onNext ? "discovery" : band.dbId ?? band.id}
             item={band}
+            links={hub.value?.links}
             onNext={onNext}
             onClose={onClose}
             title="乐队介绍"
@@ -138,7 +142,7 @@ function BandDetails({ band, onClose, onNext, cheers }: BandModalProps) {
             )}
             works={!embedded && band.dbId != null && (
               <Suspense fallback={<p role="status" className="text-sm text-gray-400">正在加载作品…</p>}>
-                <BandWorks bandId={band.dbId} />
+                <BandWorks bandId={band.dbId} state={hub} />
               </Suspense>
             )} />
         )}

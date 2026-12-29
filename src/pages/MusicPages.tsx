@@ -4,11 +4,11 @@ import { GenreLinks } from "../genres/GenreLinks";
 import { mapShareUrl } from "../lib/shareUrl";
 import { mark as playerMark } from "../lib/navImages";
 import { copyText } from "../lib/copyText";
-import { useResource } from "../hooks/useResource";
+import { useResource, type Resource } from "../hooks/useResource";
 import { useLayoutEffect, useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Play, MapPin } from "lucide-react";
-import { detectCatalogPlatform, linkPlatforms, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
+import { detectCatalogPlatform, linkPlatforms, orderBandLinks, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
 import "./ReleaseShare.css";
 
 const page = "min-h-dvh wrap-anywhere bg-[#0d0c0c] px-5 pb-16 pt-[calc(4rem+env(safe-area-inset-top))] text-white sm:px-8 md:pt-20";
@@ -55,15 +55,14 @@ function ShareButton({ canonicalPath }: { canonicalPath: string }) {
 }
 
 function PlatformLinks({ links }: { links: CatalogLink[] }) {
-  const primary = links.find(link => link.platform === "netease") ??
-    links.find(link => ["spotify", "apple", "bandcamp", "qq", "player"].includes(link.platform));
-  const ordered = primary ? [primary, ...links.filter(link => link !== primary)] : links;
+  const { primary, ordered } = orderBandLinks(links);
+  if (!ordered.length) return null;
   return <ul className="artist-links">
-    {ordered.map((link, index) => <li key={index}>
+    {ordered.map(link => <li key={link.url}>
       <a href={link.url} target="_blank" rel="noopener noreferrer" className={link === primary ? "listen" : ""}>
-        {link === primary && <Play size={15} fill="currentColor"/>}
-        {link.label || (link.platform === "netease" ? "网易云试听" : linkPlatforms[link.platform] || "其他链接")}
-        {link !== primary && <ArrowUpRight size={16}/>}
+        {link === primary && <Play size={15} fill="currentColor" className="shrink-0" aria-hidden/>}
+        <span className="min-w-0 py-1">{link.label || (link.platform === "netease" ? "网易云试听" : linkPlatforms[link.platform] || "其他链接")}</span>
+        {link !== primary && <ArrowUpRight size={16} className="shrink-0" aria-hidden/>}
       </a>
     </li>)}
   </ul>;
@@ -308,8 +307,7 @@ export function BandLandingPage() {
   </main>;
 }
 
-export function BandWorks({ bandId }: { bandId: number }) {
-  const state = useResource<BandPageData>(`/api/band-hubs/${bandId}`);
+export function BandWorks({ bandId, state }: { bandId: number; state: Resource<BandPageData> }) {
   const band = state?.value?.band;
   const releases = (state.value?.releases ?? []).filter(release => release?.slug);
   if (!state.error && !releases.length) return <Link to={`/bands/${band?.slug || bandId}`} className="inline-flex items-center gap-1 text-sm text-orange-200">

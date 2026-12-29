@@ -6,6 +6,7 @@ import { Shuffle, Disc, Info, Mail, MapPin, MessageCircle, Phone, X, CheckCircle
 import { motion, useReducedMotion } from "motion/react";
 import { useLocation } from "react-router-dom";
 import type { Band, RehearsalRoom, Spot, Venue } from "../data";
+import type { CatalogLink } from "../lib/releases";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { copyText } from "../lib/copyText";
 import { contactMethods, parseMapContact } from "../lib/mapSubmissions";
@@ -77,6 +78,7 @@ interface MapDetailsProps {
   contactHint: string;
   onNext?: () => void;
   action?: ReactNode;
+  links?: CatalogLink[];
   works?: ReactNode;
   children?: ReactNode;
 }
@@ -110,7 +112,7 @@ export function handleDialogKey(event: KeyboardEvent<HTMLElement>, close: () => 
   }
 }
 
-export default function MapDetails({ item, onClose, title, badge, contactHint, onNext, action, works, children }: MapDetailsProps) {
+export default function MapDetails({ item, onClose, title, badge, contactHint, onNext, action, links, works, children }: MapDetailsProps) {
   const { search } = useLocation();
   const embedded = new URLSearchParams(search).get("embed") === "ios";
   const reduceMotion = useReducedMotion();
@@ -189,7 +191,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, o
 
           <div className="p-5 md:px-8 md:pb-8 grid grid-cols-1 md:grid-cols-3 gap-8">
             <div className={`${children ? "md:col-span-2" : "md:col-span-3"} space-y-6 min-w-0`}>
-              {main && <MapActions item={main}/>}
+              {main && <MapActions item={main} links={links}/>}
               {works}
               {main && !embedded && <RelatedShows kind={"genre" in main ? "band" : "venue"} id={main.id}/>}
               {item.intro && <div>

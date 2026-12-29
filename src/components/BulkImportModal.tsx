@@ -3,8 +3,11 @@ import GenrePicker from "../genres/GenrePicker";
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { X, Upload, Download, AlertCircle, CheckCircle2, Image as ImageIcon, Edit2, Trash2 } from 'lucide-react';
 import Papa from 'papaparse';
-import { parseMapContact, contactMethods } from '../lib/mapSubmissions';
+import { parseMapContact, contactMethods, submissionLinks } from '../lib/mapSubmissions';
+import { readCatalogLinks } from '../lib/releases';
 import ImageAssetPicker from './ImageAssetPicker';
+import MusicLinksEditor from './MusicLinksEditor';
+import { RecordEditSection } from './RecordEditSection';
 
 interface BulkImportModalProps {
   isOpen: boolean;
@@ -13,6 +16,7 @@ interface BulkImportModalProps {
   currentList: any[];
   locations: any[];
   token: string;
+  canManageLinks: boolean;
   onImportComplete: () => void;
   onPartialImport?: () => void;
 }
@@ -123,12 +127,13 @@ export default function BulkImportModal(props: BulkImportModalProps) {
   return <ImportSession key={props.activeTab} {...props} />;
 }
 
-function ImportSession({ onClose, activeTab, currentList, locations, token, onImportComplete, onPartialImport }: BulkImportModalProps) {
+function ImportSession({ onClose, activeTab, currentList, locations, token, canManageLinks, onImportComplete, onPartialImport }: BulkImportModalProps) {
   const [parsedData, setParsedData] = useState<any[]>([]);
   const [isImporting, setIsImporting] = useState(false);
   const [importProgress, setImportProgress] = useState({ total: 0, current: 0, success: 0, failed: 0 });
   const [editingRowIndex, setEditingRowIndex] = useState<number | null>(null);
   const [editFormData, setEditFormData] = useState<any>(null);
+  const linksForm = useRef<HTMLFormElement>(null);
   const [imageInputType, setImageInputType] = useState<'upload' | 'url'>('upload');
   const [contactType, setContactType] = useState<keyof typeof contactMethods>('wechat');
   const [contactEdited, setContactEdited] = useState(false);
@@ -199,7 +204,7 @@ function ImportSession({ onClose, activeTab, currentList, locations, token, onIm
           return;
         }
         setParsedData(validateBatch(results.data.map(row =>
-          Object.fromEntries(Object.entries(row).filter(([key]) => !key.startsWith('_')))
+          Object.fromEntries(Object.entries(row).filter(([key]) => !key.startsWith('_') && key !== 'band_hub'))
         )));
       },
       error: () => {
@@ -254,6 +259,19 @@ function ImportSession({ onClose, activeTab, currentList, locations, token, onIm
     checkRequired('intro', getFieldLabel('intro', activeTab));
 
     if (activeTab === 'bands') {
+      // Only rows edited in the link picker have a draft. Preserve untouched CSV fields.
+      if (row._links) {
+        try {
+          const links = readCatalogLinks(row._links, true, []);
+          row._links = links;
+          row.netease_url = links.find(link => link.platform === 'netease')?.url ?? '';
+          row.xiaohongshu_url = links.find(link => link.platform === 'xiaohongshu')?.url ?? '';
+        } catch (error) {
+          fieldErrors.links = (error as Error).message;
+          errors.push(fieldErrors.links);
+          status = 'error';
+        }
+      }
       checkRequired('genre', getFieldLabel('genre', activeTab));
       if (row.genre) {
         try { row.genre = selectedGenres(row.genre); }
@@ -375,6 +393,7 @@ function ImportSession({ onClose, activeTab, currentList, locations, token, onIm
 
   const handleSaveEdit = () => {
     if (editingRowIndex === null || !isEditValid) return;
+    if (linksForm.current && !linksForm.current.reportValidity()) return;
     const edited = { ...editValidation, _failed: false };
     if (activeTab !== 'events' && contactEdited) {
       edited.contact_info = contactValue.trim() ? `${contactType}:${contactValue.trim()}` : '';
@@ -427,6 +446,7 @@ function ImportSession({ onClose, activeTab, currentList, locations, token, onIm
       if (signal.aborted) return;
       const row = rows[index];
       const payload = Object.fromEntries(Object.entries(row).filter(([key]) => !key.startsWith('_')));
+      if (activeTab === 'bands' && canManageLinks && row._links) payload.band_hub = { links: row._links };
       if (activeTab === 'events') {
         payload.description ??= payload.intro;
         payload.address ??= '';
@@ -597,11 +617,11 @@ function ImportSession({ onClose, activeTab, currentList, locations, token, onIm
 
       {/* Edit Row Modal */}
       {editingRowIndex !== null && editFormData && (
-        <div className="fixed inset-0 bg-black/90 z-[60] flex items-center justify-center p-4">
-          <div className="bg-[#1a1a1a] border border-white/10 rounded-xl w-full max-w-2xl max-h-[90dvh] overflow-y-auto p-4 sm:p-6">
+        <div className="fixed inset-0 bg-black/90 z-[60] flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-[#1a1a1a] border border-white/10 rounded-xl w-full max-w-2xl max-h-[90dvh] overflow-y-auto p-2 sm:p-6">
             <h3 className="text-xl font-medium text-white mb-4">Edit Row Data</h3>
             
-            <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-2 custom-scrollbar">
+            <div className="space-y-4 max-h-[60vh] overflow-y-auto sm:pr-2 custom-scrollbar">
               {/* Image Upload Section */}
               <div className="bg-black/30 p-4 rounded-lg border border-white/5">
                 <label className="block text-sm text-gray-400 mb-2">Image / 图片</label>
@@ -755,14 +775,14 @@ function ImportSession({ onClose, activeTab, currentList, locations, token, onIm
                       <GenrePicker value={String(editFormData.genre || '')} onChange={genre => setEditFormData({...editFormData, genre})} />
                       {fieldErrors.genre && <span className="text-red-500 text-xs mt-1">{fieldErrors.genre}</span>}
                     </div>
-                    <div>
-                      <label className="block text-xs text-gray-500 mb-1 uppercase">{getFieldLabel('netease_url', activeTab)}</label>
-                      <input type="text" value={editFormData.netease_url || ''} onChange={e => setEditFormData({...editFormData, netease_url: e.target.value})} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-[#ff4e00]" />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-500 mb-1 uppercase">{getFieldLabel('xiaohongshu_url', activeTab)}</label>
-                      <input type="text" value={editFormData.xiaohongshu_url || ''} onChange={e => setEditFormData({...editFormData, xiaohongshu_url: e.target.value})} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-[#ff4e00]" />
-                    </div>
+                    <form ref={linksForm} className="col-span-2 min-w-0 text-white" onSubmit={event => event.preventDefault()}>
+                      <RecordEditSection id="import-band-links" title="乐队主页与链接">
+                        <MusicLinksEditor isBand legacyOnly={!canManageLinks}
+                          links={editFormData._links ?? submissionLinks(editFormData)}
+                          onChange={links => setEditFormData({ ...editFormData, _links: links })} />
+                        {fieldErrors.links && <p role="alert" className="text-xs text-orange-300">{fieldErrors.links}</p>}
+                      </RecordEditSection>
+                    </form>
                   </>
                 )}
 

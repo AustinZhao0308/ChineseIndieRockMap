@@ -15,12 +15,15 @@ import { createPublicKey, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import sanitizeHtml from 'sanitize-html';
-import { changedMapKeys, fieldsFor, isSubmissionKind, mapEntrySnapshot, validateSubmission, type Region, type SubmissionKind } from './src/lib/mapSubmissions';
+import {
+  changedMapKeys, fieldsFor, isLegacyLink, isSubmissionKind, mapEntrySnapshot, sameSubmissionLinks,
+  submissionLinks, validateSubmission, type Region, type SubmissionKind,
+} from './src/lib/mapSubmissions';
 
 import { collectUploadFiles, measureProjectStorage } from './server/assetFiles';
 import { createPublicDirectory } from './server/publicDirectory';
 import { createEventCatalog, parseJsonArray } from './server/eventCatalog';
-import { catalogMetadata, registerReleaseCatalog, saveBandHub } from './server/releaseCatalog';
+import { catalogMetadata, extraBandLinks, registerReleaseCatalog, replaceExtraBandLinks, saveBandHub } from './server/releaseCatalog';
 
 dotenv.config();
 
@@ -1848,7 +1851,7 @@ const publicationTargets = {
   spot: { table: 'spots', key: 'spot_id' },
 } as const;
 
-const submissionUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 300 * 1024, files: 1, fields: 1, fieldSize: 64 * 1024 } }).single('image');
+const submissionUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 300 * 1024, files: 1, fields: 1, fieldSize: 192 * 1024 } }).single('image');
 
 function submissionImageType(buffer: Buffer) {
   if (buffer.length < 12) return null;
@@ -1858,14 +1861,16 @@ function submissionImageType(buffer: Buffer) {
   return null;
 }
 
-function getSubmissionTarget(kind: SubmissionKind, id: number) {
+function getSubmissionTarget(kind: SubmissionKind, id: number, withLinks = false) {
   const { table } = publicationTargets[kind];
-  return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+  const entry = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+  if (entry && kind === 'band' && withLinks) entry.links = submissionLinks(entry, extraBandLinks(db, id));
+  return entry;
 }
 
 app.post('/api/map-submissions', submissionLimit, (req, res, next) => {
   submissionUpload(req, res, error => {
-    if (error) return res.status(400).json({ error: '图片须压缩到 300KB 以内，报名资料不能超过大小限制。' });
+    if (error) return res.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? '图片须压缩到 300KB 以内。' : '报名资料过大或格式不正确，请精简后重试。' });
     next();
   });
 }, (req, res) => {
@@ -1878,11 +1883,12 @@ app.post('/api/map-submissions', submissionLimit, (req, res, next) => {
   const { kind, values, targetId, original } = submission ?? {};
   if (!isSubmissionKind(kind)) return res.status(400).json({ error: '请选择报名类别。' });
   if (targetId != null && (!Number.isSafeInteger(targetId) || targetId < 1)) return res.status(400).json({ error: '请选择要修改的条目。' });
-  const target = targetId == null ? null : getSubmissionTarget(kind, targetId);
+  const target = targetId == null ? null : getSubmissionTarget(kind, targetId, values?.links !== undefined);
   if (targetId != null && !target) return res.status(404).json({ error: '找不到要修改的条目。' });
   if (target) {
     const current = mapEntrySnapshot(kind, target);
-    if (!original || typeof original !== 'object' || Object.entries(current).some(([key, value]) => original[key] !== value)) {
+    if (!original || typeof original !== 'object' || Object.entries(current).some(([key, value]) =>
+      key === 'links' ? !Array.isArray(original.links) || !sameSubmissionLinks(current.links!, original.links) : original[key] !== value)) {
       return res.status(409).json({ error: '原条目在填写期间已更新。请刷新后重新选择该条目，再提交更正。' });
     }
   }
@@ -1946,8 +1952,15 @@ const approveSubmission = db.transaction((id: number, row: ReviewRow, values: Re
 
   const useUploadedImage = includeImage && Boolean(row.has_image);
   const { table, key } = publicationTargets[row.kind];
-  const target = row.target_id ? getSubmissionTarget(row.kind, row.target_id) : null;
+  // Pre-upgrade corrections did not snapshot platform rows. Never replace
+  // links the submitter and reviewer could not see on these older drafts.
+  const withLinks = row.original_payload && Array.isArray(JSON.parse(row.original_payload).links);
+  const target = row.target_id ? getSubmissionTarget(row.kind, row.target_id, withLinks) : null;
   if (row.target_id && (!target || JSON.stringify(target) !== row.original_payload)) return 'stale';
+
+  const extra = values.links?.filter(link => !isLegacyLink(link));
+  const previous = target && withLinks ? submissionLinks(target).filter(link => !isLegacyLink(link)) : [];
+  if (row.target_id && !withLinks && extra?.length && extraBandLinks(db, row.target_id).length) return 'stale';
 
   const fields = ['province_id', 'province_zh', 'city_id', 'city_zh', ...fieldsFor(row.kind).map(field => field.key)]
     .filter(field => {
@@ -1972,6 +1985,7 @@ const approveSubmission = db.transaction((id: number, row: ReviewRow, values: Re
       .run(randomUUID(), ...insertValues);
     publishedId = result.lastInsertRowid;
   }
+  if (extra && !sameSubmissionLinks(extra, previous)) replaceExtraBandLinks(db, Number(publishedId), extra);
   const update = db.prepare("UPDATE map_submissions SET status = 'approved', payload = ?, reviewed_at = CURRENT_TIMESTAMP, published_id = ? WHERE id = ? AND status = 'pending'")
     .run(JSON.stringify(values), publishedId, id);
   if (update.changes !== 1) throw new Error('Submission already reviewed');
@@ -2072,13 +2086,17 @@ app.delete('/api/bands/:id/cheers', requireAppUser, (req, res) => {
 const writeBand = db.transaction((req: express.Request, id: number | null) => {
   const body = req.body;
   if (id != null) ensureLabelResourceAccess(req, 'bands', String(id));
-  const previous = id == null ? undefined : db.prepare('SELECT genre FROM bands WHERE id = ?').get(id) as { genre: string } | undefined;
+  const previous = id == null ? undefined : db.prepare('SELECT genre, netease_url, xiaohongshu_url FROM bands WHERE id = ?').get(id) as
+    { genre: string; netease_url: string | null; xiaohongshu_url: string | null } | undefined;
   if (id != null && !previous) return null;
   const genre = selectedGenres(body.genre, previous?.genre);
   const labelAccountId = normalizeScopedLabelAccountId(req, body.label_account_id);
   const values = [
     body.province_id, body.province_zh, body.city_id, body.city_zh, body.band_id, body.name, body.name_zh,
-    genre, body.intro, body.image_url, body.contact_info, body.netease_url, body.xiaohongshu_url, labelAccountId,
+    genre, body.intro, body.image_url, body.contact_info,
+    body.band_hub || body.netease_url === undefined ? previous?.netease_url ?? null : body.netease_url,
+    body.band_hub || body.xiaohongshu_url === undefined ? previous?.xiaohongshu_url ?? null : body.xiaohongshu_url,
+    labelAccountId,
   ];
   if (id == null) {
     const result = db.prepare(`INSERT INTO bands (province_id, province_zh, city_id, city_zh, band_id, name, name_zh, genre, intro, image_url, contact_info, netease_url, xiaohongshu_url, label_account_id)

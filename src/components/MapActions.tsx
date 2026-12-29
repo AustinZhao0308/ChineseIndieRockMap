@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { ArrowUpRight, Copy, MapPin, Share2, Ticket, Music, BookHeart } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Copy, MapPin, Share2, Ticket, Music, BookHeart } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { Band, Venue } from "../data";
 import { useResource } from "../hooks/useResource";
 import { copyText } from "../lib/copyText";
 import { mapShareUrl } from "../lib/shareUrl";
+import { linkPlatforms, orderBandLinks, type CatalogLink } from "../lib/releases";
 import { getEventDateLabel, getEventPath, getEventStatus, relatedEvent, getEventYear, statusLabel, type ArchiveEvent } from "../lib/eventArchive";
 
 const action = "inline-flex items-center justify-center gap-2 px-4 min-h-11 rounded-full text-sm font-medium border border-white/15 text-white hover:bg-white/10";
@@ -27,27 +28,50 @@ export function ShareDetail({ item }: { item: Band | Venue }) {
   </div>;
 }
 
-export function MapActions({ item }: { item: Band | Venue }) {
+function BandPlatforms({ band, links }: { band: Band; links?: CatalogLink[] }) {
+  const [expanded, setExpanded] = useState(false);
+  // Keep the directory actions usable while the full profile loads, or if it fails.
+  const { primary: listen, ordered } = orderBandLinks(links ?? [
+    { platform: "netease", url: band.neteaseUrl || "", label: "" },
+    { platform: "xiaohongshu", url: band.xiaohongshuUrl || "", label: "" },
+  ]);
+  if (!ordered.length) return null;
+  const button = (link: CatalogLink) => {
+    const Icon = link === listen ? Music : link.platform === "xiaohongshu" ? BookHeart : ArrowUpRight;
+    return <a key={link.url} className={`${link === listen ? primary : action} max-w-full py-1 max-sm:px-3`}
+      href={link.url} target="_blank" rel="noopener noreferrer">
+      <Icon size={16} className="shrink-0" aria-hidden/>
+      <span className="min-w-0">{link.label || (link.platform === "netease" ? "网易云试听" : linkPlatforms[link.platform])}</span>
+    </a>;
+  };
+  const collapse = ordered.length > 3;
+  return <section className="flex flex-wrap gap-2" aria-label="乐队平台链接">
+    {(collapse ? ordered.slice(0, 2) : ordered).map(button)}
+    {collapse && <button type="button" className={`${action} max-sm:gap-1 max-sm:px-2`}
+      aria-expanded={expanded} aria-label={expanded ? "收起其他平台" : `展开其他 ${ordered.length - 2} 个平台`}
+      onClick={() => setExpanded(!expanded)}>
+      {expanded ? "收起" : "更多"}<ChevronDown size={14} aria-hidden className={expanded ? "rotate-180" : ""}/>
+    </button>}
+    {collapse && expanded && <div className="flex w-full flex-wrap gap-2">{ordered.slice(2).map(button)}</div>}
+  </section>;
+}
+
+export function MapActions({ item, links }: { item: Band | Venue; links?: CatalogLink[] }) {
   const [feedback, setFeedback] = useState("");
-  const band = "genre" in item;
-  const address = !band && item.address?.trim();
-  if (band && !item.neteaseUrl && !item.xiaohongshuUrl) return null;
+  if ("genre" in item) return <BandPlatforms band={item} links={links}/>;
+  const address = item.address?.trim();
   return <section>
     {address && <p className="flex gap-2 mb-4 text-white select-all">
       <MapPin size={18} className="mt-1 text-[#ff733b] shrink-0"/>{address}
     </p>}
     <div className="flex flex-wrap gap-2">
-      {band && item.neteaseUrl && <a className={primary} href={item.neteaseUrl} target="_blank" rel="noopener noreferrer">
-        <Music size={16}/>网易云试听</a>}
-      {band && item.xiaohongshuUrl && <a className={action} href={item.xiaohongshuUrl} target="_blank" rel="noopener noreferrer">
-        <BookHeart size={16}/>小红书</a>}
       {address && <>
         <a className={primary} href={`https://uri.amap.com/search?keyword=${encodeURIComponent(address)}&city=${encodeURIComponent(item.city_zh)}&callnative=1`}
           target="_blank" rel="noopener noreferrer"><ArrowUpRight size={16}/>高德地图</a>
         <button className={action} onClick={async () => setFeedback(await copyText(address) ? "地址已复制" : "请长按地址复制")}>
           <Copy size={15}/>复制地址</button>
       </>}
-      {!band && /^https?:\/\//i.test(item.ticketUrl?.trim()) && <a className={address ? action : primary}
+      {/^https?:\/\//i.test(item.ticketUrl?.trim()) && <a className={address ? action : primary}
         href={item.ticketUrl.trim()} target="_blank" rel="noopener noreferrer"><Ticket size={16}/>购票信息</a>}
     </div>
     {feedback && <p className="mt-2 text-sm text-orange-200 select-all" role="status">{feedback}</p>}

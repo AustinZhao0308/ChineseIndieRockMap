@@ -9,9 +9,9 @@ import { loadPage } from '../components/loadPage';
 import ProgressiveRows from '../components/ProgressiveRows';
 import ImageAssetPicker from '../components/ImageAssetPicker';
 import MusicLinksEditor from '../components/MusicLinksEditor';
-import { catalogRequest, type BandHub, type CatalogLink } from '../lib/releases';
+import { catalogRequest, readCatalogLinks, type BandHub, type CatalogLink } from '../lib/releases';
 import { stopTime } from '../lib/eventArchive';
-import { contactMethods, parseMapContact } from '../lib/mapSubmissions';
+import { contactMethods, parseMapContact, submissionLinks } from '../lib/mapSubmissions';
 
 // A failed panel download must leave navigation and the parent form available.
 class AdminPanelBoundary extends React.Component<{ children: React.ReactNode }> {
@@ -1300,11 +1300,25 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       
       const payload = { ...formData } as any;
       if (activeTab === 'bands') payload.name = payload.name.trim() || payload.name_zh.trim();
+      if (activeTab === 'bands' && isLabelEditor && bandHub.linksEdited) {
+        try {
+          const links = readCatalogLinks(bandHub.links, true, []);
+          payload.netease_url = links.find(link => link.platform === "netease")?.url ?? "";
+          payload.xiaohongshu_url = links.find(link => link.platform === "xiaohongshu")?.url ?? "";
+        } catch (error) {
+          showMessage((error as Error).message);
+          return;
+        }
+      }
       if (activeTab === 'bands' && isAdmin) {
         if (!bandHubReady) {
           showMessage('请先加载乐队主页链接。');
           return;
         }
+        // The hub editor owns both original URLs. Sending stale copies from the
+        // directory form would undo the previous save when only the bio changes.
+        delete payload.netease_url;
+        delete payload.xiaohongshu_url;
         if (bandHub.linksEdited || bandHub.slug !== bandHub.savedSlug) {
           payload.band_hub = { slug: bandHub.slug, links: bandHub.links };
         }
@@ -1445,6 +1459,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     beginRecord();
     setIsEditing(true);
     setCurrentId(item.id);
+    if (activeTab === 'bands' && isLabelEditor) {
+      setBandHub({ id: item.id, slug: '', savedSlug: '', links: submissionLinks(item), linksEdited: false });
+    }
     
     const contact = parseMapContact(item.contact_info || '');
     setContactType(contact.method);
@@ -2214,45 +2231,38 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                   </div>
                 </RecordEditSection>
 
-                <div id="band-links" className="scroll-mt-24">
-{isAdmin ? (
-                    bandHubReady ? <section key={currentId ?? 'new'} aria-label="乐队主页与链接" className="rounded-xl border border-white/10 bg-[#181513]">
-                      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 px-4 py-3">
-                        <div>
-                          <h2 className="text-sm font-semibold">乐队主页与链接</h2>
-                          <p className="mt-1 text-xs text-white/55">这些链接会出现在公开乐队主页。</p>
+                <RecordEditSection key={currentId ?? 'new'} id="band-links" title="乐队主页与链接">
+                  {isAdmin ? bandHubReady ? <>
+                    <MusicLinksEditor links={bandHub.links} onChange={links => setBandHub({ ...bandHub, links, linksEdited: true })} isBand />
+                    <div className="space-y-2 border-t border-white/10 pt-3">
+                      <Field label="主页地址">
+                        <div className="flex h-10 overflow-hidden rounded-lg border border-white/12 bg-black/35 focus-within:border-orange-400/70">
+                          <span aria-hidden className="flex shrink-0 items-center border-r border-white/10 bg-white/[0.035] px-2.5 font-mono text-xs text-white/55">/bands/</span>
+                          <input aria-label="乐队主页地址" className="min-w-0 grow bg-transparent px-2.5 text-sm text-white outline-none placeholder:text-white/35"
+                            maxLength={100} value={bandHub.slug} readOnly={Boolean(bandHub.savedSlug)}
+                            placeholder={currentId === null ? "留空使用默认地址" : String(currentId)}
+                            onChange={event => setBandHub({ ...bandHub, slug: event.target.value })} />
                         </div>
-                        {currentId !== null && <a href={`/bands/${currentId}`} target="_blank" rel="noopener noreferrer"
-                          className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-white/12 px-2.5 text-xs text-orange-200 hover:bg-white/5">
-                          查看主页 <ArrowUpRight size={14} aria-hidden />
-                        </a>}
-                      </div>
-                      <div className="space-y-3 px-4 py-3">
-                        <Field label="主页地址">
-                          <div className="flex h-10 overflow-hidden rounded-lg border border-white/12 bg-black/35 focus-within:border-orange-400/70">
-                            <span aria-hidden className="flex shrink-0 items-center border-r border-white/10 bg-white/[0.035] px-2.5 font-mono text-xs text-white/55">/bands/</span>
-                            <input aria-label="乐队主页地址" className="min-w-0 grow bg-transparent px-2.5 text-sm text-white outline-none placeholder:text-white/35"
-                              maxLength={100} value={bandHub.slug} readOnly={Boolean(bandHub.savedSlug)}
-                              placeholder={currentId === null ? "留空使用默认地址" : String(currentId)}
-                              onChange={event => setBandHub({ ...bandHub, slug: event.target.value })} />
-                          </div>
-                          {bandHub.savedSlug
-                            ? <span className="text-xs text-white/55">已保存的自定义地址固定。</span>
-                            : <span className="text-xs text-white/55">选填。自定义地址保存后固定。</span>}
-                        </Field>
-                        <div className="border-t border-white/10 pt-3">
-                          <MusicLinksEditor links={bandHub.links} onChange={links => setBandHub({ ...bandHub, links, linksEdited: true })} isBand />
-                        </div>
-                      </div>
-                    </section> : bandHubError ? <div role="alert" className="space-y-2 text-sm text-orange-300">
-                      <p>无法读取乐队主页链接：{bandHubError}</p>
-                      <button type="button" className="underline" onClick={() => setBandHubRetry(value => value + 1)}>重新加载</button>
-                    </div> : <p role="status" className="text-sm text-white/65">正在加载乐队主页链接…</p>
-                  ) : <div className="grid grid-cols-1 @[32rem]/editor:grid-cols-2 gap-4">
-                    <Field label={t('neteaseUrl')}><input placeholder={t('neteaseUrl')} value={formData.netease_url} onChange={e => setFormData({...formData, netease_url: e.target.value})} className={inputClass} /></Field>
-                    <Field label={t('xiaohongshuUrl')}><input placeholder={t('xiaohongshuUrl')} value={formData.xiaohongshu_url} onChange={e => setFormData({...formData, xiaohongshu_url: e.target.value})} className={inputClass} /></Field>
-                  </div>}
-                </div>
+                        {bandHub.savedSlug
+                          ? <span className="text-xs text-white/55">已保存的自定义地址固定。</span>
+                          : <span className="text-xs text-white/55">选填。自定义地址保存后固定。</span>}
+                      </Field>
+                      {currentId !== null && <a href={`/bands/${currentId}`} target="_blank" rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs text-orange-200 hover:underline">
+                        查看主页 <ArrowUpRight size={14} aria-hidden />
+                      </a>}
+                    </div>
+                  </> : bandHubError ? <div role="alert" className="space-y-2 text-sm text-orange-300">
+                    <p>无法读取乐队主页链接：{bandHubError}</p>
+                    <button type="button" className="underline" onClick={() => setBandHubRetry(value => value + 1)}>重新加载</button>
+                  </div> : <p role="status" className="text-sm text-white/65">正在加载乐队主页链接…</p> : <>
+                    <MusicLinksEditor isBand legacyOnly links={bandHub.links}
+                      onChange={links => setBandHub({ ...bandHub, links, linksEdited: true })} />
+                    {currentId !== null && <Link to={`/corrections?kind=band&id=${currentId}`} target="_blank" className="text-xs text-orange-200 hover:underline">
+                      其他平台请提交勘误 ↗
+                    </Link>}
+                  </>}
+                </RecordEditSection>
                 <RecordEditSection id="band-contact" title="公开联系方式">
                   <div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
                     <Field label="方式">
@@ -2905,6 +2915,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       </div>
 
       {BulkImportModal && <BulkImportModal
+        canManageLinks={isAdmin}
         isOpen
         onClose={() => setBulkImportModal(null)}
         activeTab={activeTab}

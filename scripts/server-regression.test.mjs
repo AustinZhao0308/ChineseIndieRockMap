@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import jwt from 'jsonwebtoken';
+import { tsImport } from 'tsx/esm/api';
 
 const root = mkdtempSync(path.join(tmpdir(), 'map-regression-'));
 const dbPath = path.join(root, 'test.db');
@@ -363,6 +364,105 @@ test('updating band contact details preserves the label, visible name and listen
   const edited = await find();
   assert.equal(edited.contact_info, contact);
   assert.deepEqual({ ...edited, contact_info: band.contact_info }, band);
+});
+
+const bandDraft = {
+  name_zh: '链接测试乐队', genre: 'Indie Rock', intro: '乐队介绍', province_id: 'Beijing', city_id: 'Beijing',
+};
+
+async function submitBand(values, { targetId, original, status = 201 } = {}) {
+  const body = new FormData();
+  body.set('submission', JSON.stringify({ kind: 'band', values, targetId, original }));
+  return request('/map-submissions', { method: 'POST', body, status });
+}
+
+test('band registration and link-only corrections publish only after review and respect newer edits', async () => {
+  const { mapEntrySnapshot } = await tsImport('../src/lib/mapSubmissions.ts', import.meta.url);
+  const netease = { platform: 'netease', label: '', url: 'https://music.163.com/artist?id=123' };
+  const xhs = { platform: 'xiaohongshu', label: '', url: 'https://www.xiaohongshu.com/user/profile/artist' };
+  const spotify = { platform: 'spotify', label: '', url: 'https://open.spotify.com/artist/demo' };
+  const custom = { platform: 'other', label: '巡演日程', url: 'https://example.org/tour' };
+  const links = [netease, xhs, spotify];
+  const readBand = async () => (await request('/bands')).find(b => b.name_zh === bandDraft.name_zh);
+  const approve = async (submission, status = 200) => {
+    const { items } = await request('/admin/map-submissions', { token: admin });
+    const pending = items.find(row => row.id === submission.id);
+    await request('/admin/map-submissions/' + submission.id + '/review', {
+      method: 'POST', token: admin, status, body: { decision: 'approve', values: pending.payload },
+    });
+  };
+
+  const registration = await submitBand({ ...bandDraft, links });
+  assert.equal(await readBand(), undefined);
+  await approve(registration);
+  const band = await readBand();
+  assert.equal(band.netease_url, netease.url);
+  assert.equal(band.xiaohongshu_url, xhs.url);
+  const published = async () => (await request('/band-hubs/' + band.id)).links;
+  assert.deepEqual(await published(), [spotify, netease, xhs]);
+
+  const correct = async (before, after, status = 201) => {
+    const original = mapEntrySnapshot('band', { ...await readBand(), links: before });
+    return submitBand({ ...original, links: after }, { targetId: band.id, original, status });
+  };
+  await correct(links, links, 400);
+  const addition = await correct(links, [...links, custom]);
+  assert.deepEqual(await published(), [spotify, netease, xhs]);
+  await approve(addition);
+  assert.deepEqual(await published(), [spotify, custom, netease, xhs]);
+  await approve(await correct([...links, custom], links));
+  assert.deepEqual(await published(), [spotify, netease, xhs]);
+
+  // Older forms only knew the two legacy URLs. Editing a bio must not clear other platforms.
+  const original = mapEntrySnapshot('band', band);
+  delete original.links;
+  await approve(await submitBand({ ...original, intro: '新介绍' }, { targetId: band.id, original }));
+  assert.equal((await readBand()).intro, '新介绍');
+  assert.deepEqual(await published(), [spotify, netease, xhs]);
+
+  const removal = await correct(links, [netease, xhs]);
+  const before = await readBand();
+  await request('/bands/' + band.id, {
+    method: 'PUT', token: admin, body: { ...before, band_hub: { links: [...links, custom] } },
+  });
+  assert.deepEqual(await readBand(), before);
+  await approve(removal, 409);
+  await correct(links, [netease, xhs], 409);
+  assert.deepEqual(await published(), [spotify, custom, netease, xhs]);
+  await approve(await correct([...links, custom], []));
+  assert.deepEqual(await published(), []);
+});
+
+test('admin bio saves keep all platform links and the reserved artist address', async () => {
+  const links = [
+    { platform: 'netease', label: '', url: 'https://music.163.com/artist?id=12345' },
+    { platform: 'xiaohongshu', label: '', url: 'https://xhslink.com/a/artist' },
+    { platform: 'threads', label: '', url: 'https://www.threads.com/@artist' },
+    { platform: 'douyin', label: '', url: 'https://v.douyin.com/artist/' },
+  ];
+  const fields = { ...bandDraft, name: 'Link sample', name_zh: '管理测试', band_id: 'links-admin-test',
+    province_zh: '北京市', city_zh: '北京', label_account_id: 1 };
+  const band_hub = { slug: 'links-admin-test', links };
+  const { id } = await request('/bands', { method: 'POST', token: admin, body: { ...fields, band_hub } });
+  const save = (body, token = admin, status = 200) =>
+    request('/bands/' + id, { method: 'PUT', token, status, body: { ...fields, ...body } });
+  await save({ intro: '仅修改介绍' });
+  await save({ band_hub: { ...band_hub, links: [] } }, label, 403);
+  await save({ intro: '不应生效', band_hub: { ...band_hub, links: [{ ...links[2], platform: 'instagram' }] } }, admin, 400);
+  const edited = await request('/admin/music-catalog/bands/' + id, { token: admin });
+  assert.deepEqual(edited.links, links);
+  const profile = await request('/band-hubs/links-admin-test');
+  assert.equal(profile.band.intro, '仅修改介绍');
+  assert.equal(profile.links.length, 4);
+});
+
+test('public band submissions reject invalid links and release-only players', async () => {
+  for (const link of [
+    { platform: 'website', label: '', url: 'not a URL' },
+    { platform: 'spotify', label: '', url: 'https://example.org/' },
+    { platform: 'other', label: '', url: 'https://example.org/' },
+    { platform: 'player', label: '', url: '/player-sites/demo/' },
+  ]) await submitBand({ ...bandDraft, links: [link] }, { status: 400 });
 });
 
 test('genre exploration exposes only small public cards, distinct from the main directory', async () => {

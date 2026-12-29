@@ -1,3 +1,6 @@
+import MusicLinksEditor from "../components/MusicLinksEditor";
+import { linkPlatforms, type BandPageData, type CatalogLink } from "../lib/releases";
+import { normalizeShareLink } from "../lib/shareLinks";
 import GenrePicker from "../genres/GenrePicker";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
@@ -6,7 +9,8 @@ import { Upload, ChevronRight, Inbox, Image as ImageIcon, RefreshCw, Search, X }
 import { useResource } from "../hooks/useResource";
 import { compressImageForUpload } from "../lib/imageCompression";
 import {
-  changedMapKeys, contactMethods, fieldsFor, isSubmissionKind, mapEntrySnapshot, normalizeShareLink, parseMapContact, submissionLabels, validateSubmission,
+  changedMapKeys, contactMethods, fieldsFor, isSubmissionKind, mapEntrySnapshot, parseMapContact,
+  sameSubmissionLinks, submissionLabels, submissionLinks, validateSubmission,
   type Region, type SubmissionField, type SubmissionFields, type SubmissionKind,
 } from "../lib/mapSubmissions";
 
@@ -137,6 +141,27 @@ function Cover({ file, onFile, original, url, link }: {
   </div>;
 }
 
+function describeLinks(links: CatalogLink[]) {
+  return links.map(({ platform, label, url }) =>
+    `${linkPlatforms[platform]}${label ? "（" + label + "）" : ""} · ${url}`).join("\n");
+}
+
+function linkComparison(original: SubmissionFields, values: SubmissionFields) {
+  const before = submissionLinks(original);
+  const after = submissionLinks(values);
+  const remaining = [...after];
+  const removed = before.filter(link => {
+    const match = remaining.findIndex(next => next.platform === link.platform && next.url === link.url && next.label === link.label);
+    if (match < 0) return true;
+    remaining.splice(match, 1);
+    return false;
+  });
+  if (!removed.length && !remaining.length) {
+    return { label: "平台顺序", previous: describeLinks(before), next: describeLinks(after) };
+  }
+  return { label: "平台链接", previous: describeLinks(removed), next: describeLinks(remaining) };
+}
+
 function Fields({ bandId, kind, values, regions, onChange, original, upload, problem }: {
   bandId?: number | null; kind: SubmissionKind; values: SubmissionFields; regions: Region[];
   onChange: (values: SubmissionFields) => void; original?: SubmissionFields | null;
@@ -144,6 +169,7 @@ function Fields({ bandId, kind, values, regions, onChange, original, upload, pro
   problem?: { key: string; message: string };
 }) {
   const band = kind === "band";
+  const [linksRevision, resetLinks] = useState(0);
   const province = regions.find(item => item.en === values.province_id);
   const keepRegion = Boolean(original && original.province_id === values.province_id && original.city_id === values.city_id);
   const set = (key: string, value: string) => {
@@ -170,6 +196,10 @@ function Fields({ bandId, kind, values, regions, onChange, original, upload, pro
       {dirty && original && <button type="button" className="py-1 text-xs text-orange-300" onClick={() => {
         if (region) onChange({ ...values, province_id: original.province_id, city_id: original.city_id });
         else if (key === "image_url") upload?.set(null);
+        else if (key === "links") {
+          onChange({ ...values, links: submissionLinks(original) });
+          resetLinks(revision => revision + 1);
+        }
         else set(key, original[key]);
       }}>已修改 · 恢复原值</button>}
       {problem?.key === key && <p role="alert" className="text-orange-300">{problem.message}</p>}
@@ -232,7 +262,10 @@ function Fields({ bandId, kind, values, regions, onChange, original, upload, pro
       {field("intro")}
       {band && field("image_url")}
     </RecordEditSection>
-    {band ? <RecordEditSection id="entry-links" title="乐队主页与链接">{pair("netease_url","xiaohongshu_url")}</RecordEditSection>
+    {band ? <RecordEditSection id="entry-links" title="乐队主页与链接">
+      {wrap("links", <MusicLinksEditor key={linksRevision} isBand links={submissionLinks(values)}
+        onChange={links => onChange({ ...values, links })} />)}
+    </RecordEditSection>
       : <RecordEditSection id="entry-image" title="展示图片">{field("image_url")}</RecordEditSection>}
     <RecordEditSection id="entry-contact" title="公开联系方式">{field("contact_info")}</RecordEditSection>
   </>;
@@ -359,12 +392,21 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
   const requestedKind = isCorrection ? params.get("kind") : null;
   const initialId = useRef(isSubmissionKind(requestedKind) ? Number(params.get("id")) : 0);
   const [kind, setKind] = useState<SubmissionKind>(isSubmissionKind(requestedKind) ? requestedKind : "band");
-  const [values, setValues] = useState<SubmissionFields>({});
+  const [draft, setValues] = useState<SubmissionFields>({});
   const directory = useResource<ExistingEntry[]>(isCorrection ? `/api/${endpoints[kind]}` : null);
   const entries = Array.isArray(directory.value) ? directory.value : [];
   const entriesError = isCorrection && !directory.loading && !Array.isArray(directory.value);
   const [targetId, setTargetId] = useState<number | null>(null);
-  const [original, setOriginal] = useState<SubmissionFields | null>(null);
+  const [snapshot, setOriginal] = useState<SubmissionFields | null>(null);
+  // Fetch extra links for just the selected band. The directory and other
+  // categories stay lightweight. Never let a late result overwrite an edit.
+  const needsHub = isCorrection && kind === "band" && targetId != null;
+  const hub = useResource<BandPageData>(needsHub ? `/api/band-hubs/${targetId}` : null);
+  const hubReady = !needsHub || (hub.value?.band?.id === targetId && Array.isArray(hub.value?.links));
+  const original = useMemo(() => needsHub && hubReady && snapshot
+    ? { ...snapshot, links: submissionLinks(snapshot, hub.value!.links) } : snapshot,
+    [snapshot, needsHub, hubReady, hub.value]);
+  const values = original?.links && !draft.links ? { ...draft, links: original.links } : draft;
   const [image, setImage] = useState<File | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -422,7 +464,7 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (pending.current || (isCorrection && !targetId)) return;
+    if (pending.current || !hubReady || (isCorrection && !targetId)) return;
     const controller = new AbortController();
     pending.current = controller;
     setSaving(true);
@@ -449,7 +491,7 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
     } catch (err) {
       if (controller.signal.aborted) return;
       const message = (err as Error).message;
-      const key = processingImage ? "image_url" : fieldsFor(kind).find(f => message.includes(f.label))?.key
+      const key = processingImage ? "image_url" : message.startsWith("平台链接") ? "links" : fieldsFor(kind).find(f => message.includes(f.label))?.key
         || (/省份|城市/.test(message) ? "region" : /邮箱|微信|电话|联系方式/.test(message) ? "contact_info" : "");
       if (!key) setError(message);
       else {
@@ -470,7 +512,7 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
     <button className={action} onClick={resetForm}>继续提交</button>
   </section></main>;
 
-  const showFields = !isCorrection || selectedTarget != null;
+  const showFields = !isCorrection || (selectedTarget != null && hubReady);
 
   return <main className={layout}>
     <Link to="/" onClick={e => { if (!discard()) e.preventDefault(); }} className="text-sm text-white/65 hover:text-white">← 返回地图</Link>
@@ -494,6 +536,10 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
           {entriesError && <p role="alert" className="text-orange-300">无法读取条目。<button type="button" className="underline" onClick={directory.retry}>重试</button></p>}
         </div>}
         </div>
+        {!hubReady && (hub.loading ? <p role="status">正在读取乐队主页链接…</p> :
+          <p role="alert" className="text-orange-300">无法读取乐队主页链接。
+            <button type="button" className="underline" onClick={hub.retry}>重试</button>
+          </p>)}
         {showFields && <>
           <Fields bandId={targetId} key={`${kind}:${targetId ?? "new"}`} kind={kind} values={values} regions={regions} onChange={edit} original={original} problem={problem} upload={{file: image, set: replaceImage}} />
           <RecordEditSection id="entry-review" title="提交审核">
@@ -507,6 +553,15 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
           {original && changes.length > 0 && <details className="rounded-lg bg-black/30 p-3">
             <summary className="cursor-pointer text-orange-300">查看修改对比（{changes.length} 项）</summary>
             {changes.map(key => {
+              if (key === "links") {
+                const diff = linkComparison(original, values);
+                return <div key={key} className="mt-3 space-y-1 border-t border-white/10 pt-3 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  <strong>{diff.label}</strong>
+                  {diff.previous && <p className="text-white/60">原来 · {diff.previous}</p>}
+                  {diff.next && <p className="text-orange-200">{diff.previous ? "现在" : "新增"} · {diff.next}</p>}
+                  {!diff.next && <p className="text-orange-200">移除以上链接</p>}
+                </div>;
+              }
               const label = fieldsFor(kind).find(f => f.key === key)?.label || (key === "province_id" ? "省份" : "城市");
               function display(row: SubmissionFields) {
                 const area = regions.find(r => r.en === row.province_id);
@@ -521,8 +576,8 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
                 return row[key];
               }
               return <div key={key} className="mt-3 space-y-1 border-t border-white/10 pt-3 [overflow-wrap:anywhere]">
-                <strong>{label}</strong><p className="text-white/55">原来 · {display(original) || "未填写"}</p>
-                <p className="text-orange-200">现在 · {display(values) || "清空"}</p>
+                <strong>{label}</strong><p className="whitespace-pre-wrap text-white/55">原来 · {display(original) || "未填写"}</p>
+                <p className="whitespace-pre-wrap text-orange-200">现在 · {display(values) || "清空"}</p>
               </div>;
             })}
           </details>}
@@ -615,7 +670,8 @@ function ReviewCard({ item, token, regions, onReviewed, busy, setBusy }: {
   }
 
   const original = item.original_payload;
-  const changes = original ? fieldsFor(item.kind).flatMap(field => {
+  const reviewFields = fieldsFor(item.kind).filter(field => field.key !== "netease_url" && field.key !== "xiaohongshu_url");
+  const changes = original ? reviewFields.flatMap(field => {
     const previous = String(original[field.key] ?? "");
     const next = values[field.key] || "";
     if (field.key === "image_url") {
@@ -626,6 +682,9 @@ function ReviewCard({ item, token, regions, onReviewed, busy, setBusy }: {
     }
     return previous === next ? [] : [{ label: field.label, previous, next }];
   }) : [];
+  if (original && item.kind === "band" && !sameSubmissionLinks(submissionLinks(original), submissionLinks(values))) {
+    changes.push(linkComparison(original, values));
+  }
   if (original && (values.province_id !== original.province_id || values.city_id !== original.city_id)) {
     const province = regions.find(region => region.en === values.province_id);
     const city = province?.cities.find(entry => entry.en === values.city_id);
@@ -650,7 +709,7 @@ function ReviewCard({ item, token, regions, onReviewed, busy, setBusy }: {
         {changes.map(change => <div key={change.label} className="grid gap-1 sm:grid-cols-[8rem_1fr_1fr]">
           <dt>{change.label}</dt>
           <dd className="whitespace-pre-wrap break-all text-white/60">原值：{change.previous || "未填写"}</dd>
-          <dd className="whitespace-pre-wrap break-all text-emerald-300">拟上线：{change.next || "清空"}</dd>
+          <dd className="whitespace-pre-wrap break-all text-emerald-300">拟上线：{change.next || (change.label === "平台链接" ? "移除所列链接" : "清空")}</dd>
         </div>)}
       </dl>
     </section>}
@@ -666,7 +725,11 @@ function ReviewCard({ item, token, regions, onReviewed, busy, setBusy }: {
       </label>}
     </div>}
     {item.status !== "pending" ? <dl className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
-      {fieldsFor(item.kind).filter(field => values[field.key]).map(field => {
+      {item.kind === "band" && submissionLinks(values).length > 0 && <div className="sm:col-span-2">
+        <dt className="text-xs text-white/55">平台链接</dt>
+        <dd className="mt-1 whitespace-pre-wrap break-all text-sm">{describeLinks(submissionLinks(values))}</dd>
+      </div>}
+      {reviewFields.filter(field => values[field.key]).map(field => {
         const value = values[field.key];
         const contact = field.key === "contact_info" ? parseMapContact(value) : null;
         const display = contact?.method ? `${contactMethods[contact.method].label} · ${contact.value}` : value;

@@ -1,3 +1,5 @@
+import { normalizeShareLink } from "./shareLinks";
+import { readCatalogLinks, type CatalogLink } from "./releases";
 import { selectedGenres } from "../genres/selection";
 export const submissionLabels = {
   band: "乐队",
@@ -7,10 +9,13 @@ export const submissionLabels = {
 };
 
 export type SubmissionKind = keyof typeof submissionLabels;
-export type SubmissionFields = Record<string, string>;
+type TextKey = "name_zh" | "name" | "intro" | "image_url" | "contact_info" | "genre" | "netease_url" | "xiaohongshu_url"
+  | "address" | "capacity" | "ticket_url" | "equipment" | "price_info" | "type" | "business_hours" | "social_url"
+  | "province_id" | "city_id" | "province_zh" | "city_zh" | "submission_note";
+export type SubmissionFields = Partial<Record<TextKey, string>> & { links?: CatalogLink[] };
 export type Region = { en: string; zh: string; cities: { en: string; zh: string }[] };
 export type SubmissionField = {
-  key: string;
+  key: TextKey;
   label: string;
   max: number;
   required?: boolean;
@@ -52,7 +57,7 @@ const commonFields: SubmissionField[] = [
   { key: "contact_info", label: "可公开的联系方式", max: 300 },
 ];
 
-const address = { key: "address", label: "地址", max: 300, required: true };
+const address: SubmissionField = { key: "address", label: "地址", max: 300, required: true };
 const categoryFields: Record<SubmissionKind, SubmissionField[]> = {
   band: [
     { key: "genre", label: "音乐风格", max: 100, required: true },
@@ -81,31 +86,29 @@ export const fieldsFor = (kind: SubmissionKind) => [...commonFields, ...category
 
 export function mapEntrySnapshot(kind: SubmissionKind, entry: Record<string, unknown>): SubmissionFields {
   const keys = ["province_id", "city_id", ...fieldsFor(kind).map(field => field.key)];
-  return Object.fromEntries(keys.map(key => [key, String(entry[key] ?? "")]));
+  const fields: SubmissionFields = Object.fromEntries(keys.map(key => [key, String(entry[key] ?? "")]));
+  if (kind === "band" && Array.isArray(entry.links)) fields.links = entry.links;
+  return fields;
+}
+
+// Older drafts only know the two original columns. Keep them intact until
+// a reviewer explicitly changes links. A present empty list means “remove all”.
+export function submissionLinks(entry: Record<string, unknown>, extra: CatalogLink[] = []): CatalogLink[] {
+  if (Array.isArray(entry.links)) return entry.links;
+  const links: CatalogLink[] = [];
+  for (const platform of ["netease", "xiaohongshu"] as const) {
+    const url = entry[platform + "_url"];
+    if (typeof url === "string" && url.trim()) links.push({ platform, label: "", url });
+  }
+  return links.concat(extra.filter(link => !isLegacyLink(link)));
+}
+
+export function isLegacyLink(link: CatalogLink) {
+  return link.platform === "netease" || link.platform === "xiaohongshu";
 }
 
 export function isSubmissionKind(value: unknown): value is SubmissionKind {
   return typeof value === "string" && Object.hasOwn(submissionLabels, value);
-}
-
-export function normalizeShareLink(value: string, platform: NonNullable<SubmissionField["link"]>) {
-  if (!value.trim()) return "";
-  const found = new Set<string>();
-  const matches = value.matchAll(/https?:\/\/[^\s<>"'“”‘’〈〉《》【】「」『』（）。，、；！？：\u200b-\u200f\ufeff]+/gi);
-  for (const [candidate] of matches) {
-    try {
-      const url = new URL(candidate.replace(/[.,;!?\])}]+$/, ""));
-      const host = url.hostname.toLowerCase();
-      if (url.username || url.password || !host.includes(".")) continue;
-      if (platform === "netease" && host !== "music.163.com" && !host.endsWith(".music.163.com") && host !== "163cn.tv") continue;
-      if (platform === "xiaohongshu" && host !== "xiaohongshu.com" && !host.endsWith(".xiaohongshu.com") && host !== "xhslink.com" && !host.endsWith(".xhslink.com")) continue;
-      found.add(url.href);
-    } catch {
-      // A share message may contain other text that resembles a URL.
-    }
-  }
-  if (found.size !== 1) throw new Error(found.size ? "识别到多个链接，请只保留一个。" : "未识别到有效链接，请从平台重新复制分享链接。");
-  return [...found][0];
 }
 
 export function validateSubmission(kind: SubmissionKind, input: unknown, regions: Region[], existing?: Record<string, unknown> | null) {
@@ -120,7 +123,19 @@ export function validateSubmission(kind: SubmissionKind, input: unknown, regions
     province_id: snapshot.province_id, city_id: snapshot.city_id,
     province_zh: String(existing.province_zh ?? ""), city_zh: String(existing.city_zh ?? ""),
   } : { province_id: province!.en, province_zh: province!.zh, city_id: city!.en, city_zh: city!.zh };
+  if (kind === "band" && raw.links !== undefined) {
+    try {
+      const previous = submissionLinks(snapshot ?? {});
+      values.links = Array.isArray(raw.links) && sameSubmissionLinks(previous, raw.links)
+        ? previous : readCatalogLinks(raw.links, true, previous);
+    } catch (error) {
+      throw new Error(`平台链接：${(error as Error).message}`);
+    }
+    values.netease_url = values.links.find(link => link.platform === "netease")?.url ?? "";
+    values.xiaohongshu_url = values.links.find(link => link.platform === "xiaohongshu")?.url ?? "";
+  }
   for (const field of fieldsFor(kind)) {
+    if (values.links && (field.key === "netease_url" || field.key === "xiaohongshu_url")) continue;
     const original = raw[field.key];
     if (original != null && typeof original !== "string") throw new Error(`${field.label}格式不正确。`);
     if (snapshot && original === snapshot[field.key]) {
@@ -152,9 +167,21 @@ export function validateSubmission(kind: SubmissionKind, input: unknown, regions
 }
 
 export function changedMapKeys(kind: SubmissionKind, values: SubmissionFields, original: SubmissionFields, file = false) {
-  return Object.keys(mapEntrySnapshot(kind, original)).filter(key => {
+  const grouped = kind === "band" && values.links !== undefined;
+  const keys = ["province_id", "city_id", ...fieldsFor(kind).map(field => field.key)];
+  const changes = keys.filter(key => {
+    if (grouped && (key === "netease_url" || key === "xiaohongshu_url")) return false;
     const next = (values[key] ?? "").trim();
     if (key === "image_url") return file || Boolean(next && next !== original[key]);
     return next !== (original[key] ?? "").trim();
+  });
+  if (grouped && !sameSubmissionLinks(values.links, submissionLinks(original))) changes.push("links");
+  return changes;
+}
+
+export function sameSubmissionLinks(a: CatalogLink[], b: CatalogLink[]) {
+  return a.length === b.length && a.every((link, index) => {
+    const other = b[index];
+    return link.platform === other?.platform && link.url === other.url && link.label === other.label;
   });
 }

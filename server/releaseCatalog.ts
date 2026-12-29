@@ -1,7 +1,8 @@
+import { isLegacyLink, submissionLinks } from "../src/lib/mapSubmissions";
 import { publicBandLinks, uniqueGenre } from "../src/lib/mapDirectory";
 import type { Application, RequestHandler } from "express";
 import type Database from "better-sqlite3";
-import { linkPlatforms, normalizeCatalogLink, normalizeCover, releaseKinds, type BandHub, type CatalogLink, type Platform, type Release } from "../src/lib/releases";
+import { normalizeCover, readCatalogLinks, releaseKinds, type BandHub, type CatalogLink, type Release } from "../src/lib/releases";
 
 const slugPattern = /^(?!\d+$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const bandProjection = "id, COALESCE(public_slug, CAST(id AS TEXT)) AS slug, name, name_zh, city_zh, image_url, intro, genre";
@@ -15,39 +16,29 @@ function field(value: unknown, label: string, max: number, required = false) {
   return value.trim();
 }
 
-function readLinks(input: unknown, band: boolean): CatalogLink[] {
-  if (!Array.isArray(input) || input.length > 30) throw new Error("最多可填写 30 条平台链接。");
-  return input.map((row, index) => {
-    const { platform, label, url } = row ?? {};
-    if (typeof platform !== "string" || !Object.hasOwn(linkPlatforms, platform) || (band && platform === "player")) {
-      throw new Error(`第 ${index + 1} 条链接的平台无效。`);
-    }
-    const key = platform as Platform;
-    const name = field(label ?? "", "按钮名称", 45, key === "other");
-    try {
-      return { platform: key, label: name, url: normalizeCatalogLink(field(url, "网址", 2048, true), key) };
-    } catch (error) {
-      throw new Error(`第 ${index + 1} 条链接：${(error as Error).message}`);
-    }
-  });
+export function extraBandLinks(db: Database.Database, id: number) {
+  return db.prepare("SELECT platform, label, url FROM band_links WHERE band_id = ? ORDER BY position").all(id) as CatalogLink[];
+}
+
+export function replaceExtraBandLinks(db: Database.Database, id: number, links: CatalogLink[]) {
+  db.prepare("DELETE FROM band_links WHERE band_id = ?").run(id);
+  const insert = db.prepare("INSERT INTO band_links (band_id, position, platform, label, url) VALUES (?, ?, ?, ?, ?)");
+  links.forEach((link, position) => insert.run(id, position, link.platform, link.label, link.url));
 }
 
 export function saveBandHub(db: Database.Database, id: number, input: { slug?: unknown; links?: unknown }) {
-  const band = db.prepare("SELECT public_slug FROM bands WHERE id = ?").get(id) as { public_slug: string | null } | undefined;
+  const band = db.prepare("SELECT public_slug, netease_url, xiaohongshu_url FROM bands WHERE id = ?").get(id) as
+    { public_slug: string | null; netease_url: string | null; xiaohongshu_url: string | null } | undefined;
   if (!band) throw new Error("找不到这支乐队。");
   const slug = field(input.slug ?? "", "乐队地址", 100);
   if (slug && !slugPattern.test(slug)) throw new Error("地址只接受小写字母、数字、连字符，不能全为数字。");
   if (band.public_slug && slug !== band.public_slug) throw new Error("乐队主页地址已固定。");
-  const links = readLinks(input.links, true);
-  const legacy = links.filter(link => link.platform === "netease" || link.platform === "xiaohongshu");
-  if (new Set(legacy.map(link => link.platform)).size !== legacy.length) throw new Error("网易云音乐和小红书各填一个艺人主页链接。");
+  const links = readCatalogLinks(input.links, true, submissionLinks(band, extraBandLinks(db, id)));
   db.prepare("UPDATE bands SET public_slug = ?, netease_url = ?, xiaohongshu_url = ? WHERE id = ?").run(
-    slug || null, legacy.find(link => link.platform === "netease")?.url ?? null,
-    legacy.find(link => link.platform === "xiaohongshu")?.url ?? null, id,
+    slug || null, links.find(link => link.platform === "netease")?.url ?? null,
+    links.find(link => link.platform === "xiaohongshu")?.url ?? null, id,
   );
-  db.prepare("DELETE FROM band_links WHERE band_id = ?").run(id);
-  const insert = db.prepare("INSERT INTO band_links (band_id, position, platform, label, url) VALUES (?, ?, ?, ?, ?)");
-  links.filter(link => !legacy.includes(link)).forEach((link, position) => insert.run(id, position, link.platform, link.label, link.url));
+  replaceExtraBandLinks(db, id, links.filter(link => !isLegacyLink(link)));
 }
 
 export function registerReleaseCatalog(app: Application, db: Database.Database, assertLogin: RequestHandler, assertAdmin: RequestHandler) {
@@ -93,7 +84,7 @@ export function registerReleaseCatalog(app: Application, db: Database.Database, 
   }
 
   function getBandLinks(id: number, forEditing = false) {
-    const rows = db.prepare("SELECT platform, label, url FROM band_links WHERE band_id = ? ORDER BY position").all(id) as CatalogLink[];
+    const rows = extraBandLinks(db, id);
     const legacy = db.prepare("SELECT netease_url, xiaohongshu_url FROM bands WHERE id = ?").get(id) as
       { netease_url: string | null; xiaohongshu_url: string | null };
     if (!forEditing) {
@@ -104,12 +95,7 @@ export function registerReleaseCatalog(app: Application, db: Database.Database, 
       }
       return rows;
     }
-    for (const platform of ["netease", "xiaohongshu"] as const) {
-      const url = legacy[`${platform}_url`];
-      if (!url) continue;
-      try { rows.push({ platform, label: "", url: normalizeCatalogLink(url, platform) }); } catch { rows.push({ platform, label: "", url }); }
-    }
-    return rows;
+    return submissionLinks(legacy, rows);
   }
 
   const getReleaseLinks = (id: number) => db.prepare("SELECT platform, label, url FROM release_links WHERE release_id = ? ORDER BY position").all(id) as CatalogLink[];
@@ -169,7 +155,7 @@ export function registerReleaseCatalog(app: Application, db: Database.Database, 
     }
     const description = field(body.description ?? "", "作品简介", 4000);
     const cover = normalizeCover(field(body.cover_url ?? "", "封面地址", 2048));
-    const links = readLinks(body.links, false);
+    const links = readCatalogLinks(body.links, false);
     if (id != null) {
       const old = db.prepare("SELECT slug, published_at FROM releases WHERE id = ?").get(id) as { slug: string; published_at: string | null } | undefined;
       if (!old) throw new Error("找不到这张作品。");

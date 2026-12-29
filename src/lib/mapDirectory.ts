@@ -1,6 +1,6 @@
 import { splitLabels } from "../genres/matching";
 import type { Province, Band, Venue, Spot, RehearsalRoom } from "../data";
-import { normalizeShareLink } from "./mapSubmissions";
+import { normalizeShareLink } from "./shareLinks";
 
 export const categories = { bands: "乐队", venues: "场地", rehearsalRooms: "排练室", spots: "城市角落" };
 export type Kind = keyof typeof categories;
