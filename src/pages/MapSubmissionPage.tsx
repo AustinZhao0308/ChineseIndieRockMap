@@ -1,3 +1,4 @@
+import { LinkedCover, SubmittedCover } from "../components/ReviewCover";
 import MusicLinksEditor from "../components/MusicLinksEditor";
 import { linkPlatforms, type BandPageData, type CatalogLink } from "../lib/releases";
 import { normalizeShareLink } from "../lib/shareLinks";
@@ -162,9 +163,10 @@ function linkComparison(original: SubmissionFields, values: SubmissionFields) {
   return { label: "平台链接", previous: describeLinks(removed), next: describeLinks(remaining) };
 }
 
-function Fields({ bandId, kind, values, regions, onChange, original, upload, problem }: {
+function Fields({ bandId, kind, values, regions, onChange, original, upload, reviewCover, problem }: {
   bandId?: number | null; kind: SubmissionKind; values: SubmissionFields; regions: Region[];
   onChange: (values: SubmissionFields) => void; original?: SubmissionFields | null;
+  reviewCover?: { preview: React.ReactNode; useUpload: boolean };
   upload?: { file: File | null; set: (file: File | null) => void };
   problem?: { key: string; message: string };
 }) {
@@ -215,8 +217,17 @@ function Fields({ bandId, kind, values, regions, onChange, original, upload, pro
     if (f.link) {
       const link = <LinkField field={{ ...f, link: f.link }} value={value}
         onChange={next => set(key, next)} keepImage={Boolean(original)} original={original?.[key]} />;
-      return wrap(key, key === "image_url" && upload ?
-        <Cover file={upload.file} onFile={upload.set} original={original?.image_url} url={value} link={link}/> : link);
+      if (key === "image_url") {
+        if (upload) return wrap(key, <Cover file={upload.file} onFile={upload.set} original={original?.image_url} url={value} link={link}/>);
+        if (reviewCover) return wrap(key, <div className="space-y-3">
+          {reviewCover.preview}
+          {!reviewCover.useUpload && <>
+            {link}
+            <LinkedCover value={value} original={original?.image_url} />
+          </>}
+        </div>);
+      }
+      return wrap(key, link);
     }
     const props = {
       value, className: control, required: f.required && original?.[key] !== value,
@@ -610,44 +621,20 @@ function ReviewCard({ item, token, regions, onReviewed, busy, setBusy }: {
   const [values, setValues] = useState<SubmissionFields>(item.payload);
   const reviewing = useRef(false);
   const [error, setError] = useState("");
-  const [imageUrl, setImageUrl] = useState("");
-  const [showImage, setShowImage] = useState(false);
   const [includeImage, setIncludeImage] = useState(true);
   const [isRejecting, setIsRejecting] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const [reason, setReason] = useState("");
 
-  useEffect(() => {
-    if (!showImage) return;
-    const controller = new AbortController();
-    let url = "";
-    const timeout = window.setTimeout(() => {
-      controller.abort();
-      setShowImage(false);
-      setError("读取图片超时，请重试。");
-    }, 20000);
-    fetch(`/api/admin/map-submissions/${item.id}/image`, { signal: controller.signal, headers: { Authorization: `Bearer ${token}` } })
-      .then(response => {
-        if (!response.ok) throw new Error("无法读取提交图片。");
-        return response.blob();
-      })
-      .then(blob => {
-        if (controller.signal.aborted) return;
-        url = URL.createObjectURL(blob);
-        setImageUrl(url);
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return;
-        setShowImage(false);
-        setError("无法读取提交图片，请重试。");
-      })
-      .finally(() => window.clearTimeout(timeout));
-    return () => {
-      window.clearTimeout(timeout);
-      controller.abort();
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [item.id, showImage, token]);
+  const useUpload = item.has_image > 0 && includeImage;
+  const preview = item.has_image > 0 && <div className="space-y-2">
+    <SubmittedCover id={item.id} token={token} />
+    {item.status === "pending" && <label className="flex min-h-10 items-center gap-2 text-sm">
+      <input type="checkbox" checked={includeImage} className="size-4 accent-orange-500"
+        onChange={event => setIncludeImage(event.target.checked)} />
+      使用提交的图片
+    </label>}
+  </div>;
 
   async function review(decision: "approve" | "reject") {
     if (reviewing.current || busy) return;
@@ -658,7 +645,7 @@ function ReviewCard({ item, token, regions, onReviewed, busy, setBusy }: {
       await jsonRequest(`/api/admin/map-submissions/${item.id}/review`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, values, reason, includeImage }),
+        body: JSON.stringify({ decision, values: useUpload ? { ...values, image_url: "" } : values, reason, includeImage }),
       });
       onReviewed(item.id, decision);
     } catch (err) {
@@ -715,14 +702,9 @@ function ReviewCard({ item, token, regions, onReviewed, busy, setBusy }: {
     </section>}
     {item.review_note && <p className="mb-4 whitespace-pre-wrap break-words text-sm text-orange-300">驳回原因：{item.review_note}</p>}
     {item.payload.submission_note && <p className="mb-4 whitespace-pre-wrap break-words text-sm text-white/75">提交说明：{item.payload.submission_note}</p>}
-    {item.has_image > 0 && <div className="mb-4">
-      {!showImage && <button type="button" className="text-orange-300 underline" onClick={() => { setError(""); setShowImage(true); }}>查看提交图片</button>}
-      {showImage && !imageUrl && <p role="status" className="text-sm text-white/65">正在读取提交图片…</p>}
-      {imageUrl && <img className="max-h-72 max-w-full rounded-lg object-contain" src={imageUrl} alt="提交的地图图片" />}
-      {item.status === "pending" && <label className="mt-2 flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={includeImage} disabled={busy || isConfirming} onChange={event => setIncludeImage(event.target.checked)} />
-        使用提交的图片
-      </label>}
+    {item.status !== "pending" && <div className="mb-4 space-y-3">
+      {preview}
+      {!item.has_image && <LinkedCover value={values.image_url || ""} original={String(original?.image_url ?? "")} />}
     </div>}
     {item.status !== "pending" ? <dl className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
       {item.kind === "band" && submissionLinks(values).length > 0 && <div className="sm:col-span-2">
@@ -743,7 +725,8 @@ function ReviewCard({ item, token, regions, onReviewed, busy, setBusy }: {
       if (!isRejecting && !busy) setIsConfirming(true);
     }}>
       <fieldset disabled={busy || isConfirming || item.status !== "pending"} className="min-w-0 space-y-4">
-        <Fields bandId={item.target_id} kind={item.kind} values={values} regions={regions} onChange={setValues} original={original && mapEntrySnapshot(item.kind, original)} />
+        <Fields bandId={item.target_id} kind={item.kind} values={values} regions={regions} onChange={setValues}
+          reviewCover={{ preview, useUpload }} original={original && mapEntrySnapshot(item.kind, original)} />
         <div className="flex items-center gap-4 border-t border-white/10 pt-4">
           <button className={action} disabled={!regions.length || isRejecting}>通过并上线</button>
           <button type="button" className="px-3 py-2 text-white/75 hover:text-white" onClick={() => setIsRejecting(value => !value)}>

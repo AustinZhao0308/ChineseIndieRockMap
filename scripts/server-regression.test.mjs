@@ -370,11 +370,51 @@ const bandDraft = {
   name_zh: '链接测试乐队', genre: 'Indie Rock', intro: '乐队介绍', province_id: 'Beijing', city_id: 'Beijing',
 };
 
-async function submitBand(values, { targetId, original, status = 201 } = {}) {
+async function submitBand(values, { targetId, original, image, status = 201 } = {}) {
   const body = new FormData();
   body.set('submission', JSON.stringify({ kind: 'band', values, targetId, original }));
+  if (image) body.set('image', new Blob([image], { type: 'image/png' }), 'cover.png');
   return request('/map-submissions', { method: 'POST', body, status });
 }
+
+test('reviewers can preview private covers and only the chosen image becomes public', async () => {
+  const { mapEntrySnapshot } = await tsImport('../src/lib/mapSubmissions.ts', import.meta.url);
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const draft = { ...bandDraft, name_zh: '封面测试乐队' };
+  const readBand = async () => (await request('/bands')).find(b => b.name_zh === draft.name_zh);
+  const approve = (id, values, includeImage) => request('/admin/map-submissions/' + id + '/review', {
+    token: admin, method: 'POST', body: { decision: 'approve', values, includeImage },
+  });
+  const { id } = await submitBand(draft, { image });
+  const { items } = await request('/admin/map-submissions', { token: admin });
+  const pending = items.find(row => row.id === id);
+  assert.equal(pending.has_image, 1);
+  assert.equal(pending.payload.image_url, '');
+  const path = '/map-submissions/' + id + '/image';
+  const preview = api + '/admin' + path;
+  assert.equal((await fetch(api + path)).status, 404);
+  assert.equal((await fetch(preview)).status, 401);
+  await request('/admin' + path, { token: label, status: 403 });
+  const response = await fetch(preview, { headers: { Authorization: 'Bearer ' + admin } });
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), image);
+
+  await approve(id, pending.payload, true);
+  const band = await readBand();
+  assert.equal(band.image_url, '/api' + path);
+  assert.deepEqual(Buffer.from(await (await fetch(api + path)).arrayBuffer()), image);
+
+  const original = mapEntrySnapshot('band', band);
+  for (const image_url of ['', 'https://example.org/replacement.png']) {
+    const values = { ...original, image_url };
+    const correction = await submitBand(values, { targetId: band.id, original, image });
+    await approve(correction.id, values, false);
+    assert.equal((await readBand()).image_url, image_url || band.image_url);
+    assert.equal((await fetch(api + '/map-submissions/' + correction.id + '/image')).status, 404);
+  }
+  assert.equal((await fetch(api + path)).status, 404);
+});
 
 test('band registration and link-only corrections publish only after review and respect newer edits', async () => {
   const { mapEntrySnapshot } = await tsImport('../src/lib/mapSubmissions.ts', import.meta.url);
