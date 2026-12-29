@@ -1,3 +1,4 @@
+import { selectedGenres } from "../genres/selection";
 export const submissionLabels = {
   band: "乐队",
   venue: "场地",
@@ -127,7 +128,9 @@ export function validateSubmission(kind: SubmissionKind, input: unknown, regions
       continue;
     }
     let value = typeof original === "string" ? original.trim() : "";
+    if (field.key === "genre" && !value) throw new Error("请至少选择一种音乐风格。");
     if (field.required && !value) throw new Error(`请填写${field.label}。`);
+    if (field.key === "genre") value = selectedGenres(value);
     if (field.link && value) {
       if (value.length > 8000) throw new Error(`${field.label}的分享文案过长。`);
       try {

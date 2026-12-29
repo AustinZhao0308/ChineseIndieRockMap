@@ -1,3 +1,4 @@
+import GenrePicker from "../genres/GenrePicker";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Disc3, Edit2, ExternalLink, Image as ImageIcon, Plus, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import ImageAssetPicker from "./ImageAssetPicker";
@@ -273,7 +274,7 @@ function PlayerEditor({ token }: { token: string }) {
             </Field>
           </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <Field label="风格标签"><input value={form.style_label} onChange={event => setForm({ ...form, style_label: event.target.value })} className={inputClass} placeholder="例如 Game Boy" /></Field>
+            <GenrePicker optional title="风格标签" value={form.style_label} onChange={style_label => setForm({ ...form, style_label })} />
             <Field label="排序（数值大者靠前）"><input type="number" value={form.sort_order} onChange={event => setForm({ ...form, sort_order: Number(event.target.value) })} className={inputClass} /></Field>
           </div>
           <Field label="简介"><textarea value={form.description} onChange={event => setForm({ ...form, description: event.target.value })} className={`${inputClass} min-h-24 resize-y`} placeholder="简短介绍这个独立播放器。" /></Field>

@@ -1,3 +1,4 @@
+import GenrePicker from "../genres/GenrePicker";
 import { RecordEditSection, inputClass } from "../components/RecordEditSection";
 import { compressImageForUpload, formatBytes, uploadLimitBytes } from "../lib/imageCompression";
 import { useSession, SessionStatus } from '../hooks/useSession';
@@ -2168,7 +2169,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                         {cities.map(city => <option key={city.en} value={city.en}>{city.zh}</option>)}
                       </select>
                     </Field>
-                    <Field label={t('genre')}><input required placeholder="例如 Indie Rock / 后朋克" value={formData.genre} onChange={event => setFormData({ ...formData, genre: event.target.value })} className={inputClass} /></Field>
+                    <GenrePicker title={t('genre')} value={formData.genre} bandId={currentId} onChange={genre => setFormData({ ...formData, genre })} />
                     {isAdmin && <Field label={t('label')}>
                       <select value={formData.label_account_id} onChange={event => setFormData({ ...formData, label_account_id: event.target.value })} className={inputClass}>
                         <option value="">不绑定厂牌</option>

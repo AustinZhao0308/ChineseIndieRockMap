@@ -1,17 +1,19 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
-import { ArrowUpRight, ChevronDown, Disc3, MapPin, Orbit, Search, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Disc3, MapPin, Search, X } from "lucide-react";
 import type { Resource } from "../hooks/useResource";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { thumbnail } from "../lib/mapDirectory";
 import ProgressiveRows from "../components/ProgressiveRows";
-import { genreFromSlug, genrePath, type Genre } from "../genres/catalog";
+import { findGenre, genreFromSlug, genrePath, type Genre } from "../genres/catalog";
 import {
   connections, groupBands, searchGenres, withSubgenres,
-  type Artist, type BandRow, type Neighbor, type Network,
+  type Artist, type BandRow, type Network,
 } from "../genres/explore";
 import { relationColors } from "../genres/atlas";
 import GenreMap from "../genres/GenreMap";
+import { GenreTerrain } from "../genres/GenreTerrain";
+import GenreRail from "../genres/GenreRail";
 import "./GenresPage.css";
 
 const startingGenre = genreFromSlug("shoegaze")!;
@@ -60,12 +62,6 @@ function MapPanel({ groups, current }: { groups: Network; current?: Genre }) {
   const [searching, setSearching] = useState(false);
   const [expanded, setExpanded] = useState(false);
   useBodyScrollLock(searching || expanded);
-  useEffect(() => {
-    const wide = matchMedia("(min-width: 900px)");
-    const onResize = () => { if (wide.matches) map.current?.close(); };
-    wide.addEventListener("change", onResize);
-    return () => wide.removeEventListener("change", onResize);
-  }, []);
   const search = () => {
     setSearching(true);
     index.current?.showModal();
@@ -76,14 +72,9 @@ function MapPanel({ groups, current }: { groups: Network; current?: Genre }) {
   }
   const focus = current ?? startingGenre;
   return <>
-    <aside><GenreMap groups={groups} genre={focus} search={search}/></aside>
-    <div className="gx-mobile gx-title">
-      <h1>风格探索</h1>
-      <button aria-haspopup="dialog" onClick={() => { setExpanded(true); map.current?.showModal(); }}>
-        <Orbit size={16}/>看地图
-      </button>
-      <button aria-haspopup="dialog" onClick={search}><Search size={16}/>切换风格</button>
-    </div>
+    <aside><GenreTerrain groups={groups} genre={focus} search={search} expand={() => {
+      setExpanded(true); map.current?.showModal();
+    }}/></aside>
     <dialog ref={map} className="gx-map-dialog" onClose={() => setExpanded(false)} aria-label="风格地图">
       {expanded && <GenreMap groups={groups} genre={focus} search={search} close={closeMap}/>}
     </dialog>
@@ -98,44 +89,29 @@ function MapPanel({ groups, current }: { groups: Network; current?: Genre }) {
   </>;
 }
 
-// The lines indicate direction, not a historical timeline. Only show the
-// most relevant paths here; all direct edges remain available just below.
-function Paths({ items, source, left = source }: { items: Neighbor[]; source: boolean; left?: boolean }) {
-  const visible = items.slice(0, 3);
-  const captions: Record<string, string> = source
-    ? { "分支": "上级风格", "影响": "影响来源", "融合": "融合来源", "场景": "所属场景", "地域": "所属类别" }
-    : { "分支": "子风格", "影响": "受其影响", "融合": "融合风格", "场景": "相关场景", "地域": "地域风格" };
-  return <div className={left ? "gx-paths gx-up" : "gx-paths gx-down"}>
-    {visible.map(({ genre, kind }, i) => {
-      const y = (visible.length / 2 - i) * 100;
-      return <Link key={genre.slug + kind} to={genrePath(genre)} style={{ "--edge": relationColors[kind] } as CSSProperties}>
-        <span>{genre.name}<small>{captions[kind] || kind}</small></span>
-        <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
-          <path d={'M 0 50 C 50 50 50 ' + y + ' 100 ' + y} vectorEffect="non-scaling-stroke" />
-        </svg>
-      </Link>;
-    })}
-  </div>;
-}
-
 function Family({ genre, groups }: { genre: Genre; groups: Network }) {
   const { parents, children } = connections(genre.name, groups);
   const total = parents.length + children.length;
-  // A fusion may have several sources but no successors. In that case
-  // put sources on both sides of the record without changing their meaning.
-  const oneSide = !children.length || !parents.length;
-  const nearby = children.length ? children : parents;
-  const half = Math.min(3, Math.ceil(nearby.length / 2));
+  const [pairs,setPairs] = useState(false);
+  const counts = new Map<string,number>();
+  for (const artist of groups.get(genre.name) || []) {
+    for (const tag of artist.tags) {
+      if (tag !== genre.name && findGenre(tag)) counts.set(tag,(counts.get(tag) || 0)+1);
+    }
+  }
   return <section className="gx-family" aria-label="风格谱系">
-    <div className="gx-chart">
-      <Paths items={oneSide ? nearby.slice(0, half) : parents} source={!!parents.length} left/>
-      <div className="gx-record">
-        <h2 className={genre.name.length > 15 ? "gx-long" : ""}>{genre.name}</h2>
-        {genre.zh && <p>{genre.zh}</p>}
-      </div>
-      <Paths items={oneSide ? nearby.slice(half) : children} source={!children.length} left={false}/>
+    <div className="gx-heading"><h1>{genre.name}</h1><span>{genre.zh}</span></div>
+    <div className="gx-tabs">
+      <button aria-pressed={!pairs} onClick={()=>setPairs(false)}>谱系关系 <b>{total}</b></button>
+      <button aria-pressed={pairs} onClick={()=>setPairs(true)}>共同标注 <b>{counts.size}</b></button>
     </div>
-    {total ? <details className="gx-more">
+    {pairs ? <div className="gx-relations">
+      <h3>{counts.size ? "同时标注这两种风格的乐队" : "暂无共同标注"}</h3>
+      <div>{[...counts].sort((a,b)=>b[1]-a[1]).map(([tag,count])=>
+        <Link key={tag} to={genrePath(findGenre(tag)!)}>{tag}<small>{count} 支</small></Link>)}</div>
+    </div> : total ? <>
+      <GenreRail genre={genre} parents={parents} children={children}/>
+      <details className="gx-more">
       <summary>全部关联 · {total}<ChevronDown size={15}/></summary>
       {[parents, children].map((list, i) => list.length > 0 &&
         <div key={i} className="gx-relations">
@@ -145,7 +121,7 @@ function Family({ genre, groups }: { genre: Genre; groups: Network }) {
               {next.name}<small><span style={{ color: relationColors[kind] }}>{kind}</span> · {groups.get(next.name)?.length ?? 0} 支</small>
             </Link>)}</div>
         </div>)}
-    </details> : <p className="gx-summary">这个风格暂未收录谱系关系</p>}
+    </details></> : <p className="gx-summary">这个风格暂未收录谱系关系</p>}
   </section>;
 }
 

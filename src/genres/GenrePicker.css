@@ -1,0 +1,27 @@
+.gp {min-width:0;font:14px/1.5 system-ui;color:#eee7e1;text-align:left}
+.gp-label{margin-bottom:6px;font-size:13px;color:#d0c9c2}
+.gp button{cursor:pointer;text-align:left;overflow-wrap:anywhere}
+.gp svg{flex-shrink:0}
+.gp-open,.gp-picked{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.gp-open{padding:7px 11px;min-height:44px;width:100%;border:1px solid #ffffff30;border-radius:8px;background:#0002}
+.gp-open:focus-visible,.gp-filter:focus-within{outline:1px solid #ff732f}
+.gp-open i,.gp-open span,.gp-picked button{display:flex;align-items:center;gap:4px;font-style:normal;font-size:13px;color:#e5ad88}
+.gp-open span,.gp-picked button{padding:5px 10px;border-radius:20px;background:#ff782426;color:#ffc69c}
+.gp dialog{position:fixed;inset:0;margin:auto;padding:0;border:1px solid #ffffff20;border-radius:18px;background:#171513;color:#f7f2ee;width:min(480px,94vw);max-width:96vw;overscroll-behavior:contain}
+.gp dialog::backdrop{background:#000b}
+.gp-sheet{display:flex;flex-direction:column;padding:0 18px;max-height:85vh;height:min(640px,85dvh)}
+.gp-head,.gp-foot,.gp-filter,.gp-list button{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0}
+.gp-head{height:58px;font-size:17px}
+.gp-head button{padding:9px}
+.gp-filter{border-radius:10px;padding:0 12px;background:#ffffff0d}
+.gp-filter input[type=search]{min-width:0;width:100%;background:none;outline:none;border:0;font-size:16px;height:44px;color:inherit;padding:0}
+.gp-picked{padding-top:12px;max-height:22%;overflow:auto}
+.gp-list{overflow:auto;overscroll-behavior:contain;flex:1;margin-top:10px}
+.gp-list p{color:#afa39a;padding:10px 0;font-size:12px}
+.gp-list button{min-height:46px;width:100%;border-bottom:1px solid #ffffff10;padding:8px 4px}
+.gp-list button:hover{background:#ffffff08}
+.gp-list button[aria-pressed=true]{color:#ff884d}
+.gp-list small{color:#b0a69e;margin-left:5px}
+.gp-foot{padding:12px 0;border-top:1px solid #ffffff25;font-size:13px}
+.gp-foot button{padding:10px 22px;background:#ff792e;color:#140b07;border-radius:22px;font-weight:600;white-space:nowrap}
+.gp-foot button:disabled{opacity:.4;cursor:default}
