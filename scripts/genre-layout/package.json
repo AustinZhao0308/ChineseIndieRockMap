@@ -1,0 +1,12 @@
+{
+  "name": "genre-layout",
+  "private": true,
+  "scripts": {
+    "check": "node layout.mjs --check",
+    "generate": "node layout.mjs --write"
+  },
+  "dependencies": {
+    "d3-force": "3.0.0",
+    "d3-random": "3.0.1"
+  }
+}

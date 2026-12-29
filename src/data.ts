@@ -3,6 +3,7 @@ export interface Band {
   name: string;
   name_zh: string;
   genre: string;
+  genreKeywords?: string;
   intro: string;
   city: string;
   city_zh: string;

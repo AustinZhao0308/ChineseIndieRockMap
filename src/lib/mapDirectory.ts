@@ -1,3 +1,4 @@
+import { splitLabels } from "../genres/matching";
 import type { Province, Band, Venue, Spot, RehearsalRoom } from "../data";
 import { normalizeShareLink } from "./mapSubmissions";
 
@@ -33,7 +34,7 @@ export function searchDirectory(data: Record<string, Province>, text: string, fi
         for (const item of city[kind] ?? []) {
           const names = [item.name_zh, item.name].map(value => fold(value || ""));
           const fields = [...names, ...[province, group.name, city.name, city.name_zh, categories[kind],
-            "genre" in item ? item.genre : item.address, "type" in item ? item.type : ""].map(value => fold(value || ""))];
+            "genre" in item ? item.genreKeywords ?? item.genre : item.address, "type" in item ? item.type : ""].map(value => fold(value || ""))];
           if (!tokens.every(token => fields.some(field => field.includes(token)))) continue;
           const rank = names.includes(tokens.join("")) ? 0 : names.some(name => tokens.every(t => name.includes(t))) ? 1 : 2;
           results.push({ province, kind, item, rank });
@@ -61,7 +62,7 @@ export function publicBandLinks(music?: string, social?: string) {
 
 export function uniqueGenre(value: string) {
   const seen = new Set<string>();
-  return (value || "").split(/[,，、/／]+/).map(tag => tag.trim()).filter(tag => {
+  return splitLabels(value).filter(tag => {
     const key = tag.toLowerCase();
     if (!key || seen.has(key)) return false;
     seen.add(key);

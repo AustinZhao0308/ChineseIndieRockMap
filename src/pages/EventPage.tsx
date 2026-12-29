@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Copy, ExternalLink, MapPin, PenLine, QrCode, Ticket, Users } from "lucide-react";
+import { bandTags } from "../genres/catalog";
 import { Band, Venue } from "../data";
 import EventPoster from "../components/EventPoster";
 import { statusLabel, eventTimeZone, getEventStatus, hasSharedVenue, getEventPlaceLabel, isPastEventStop, stopTime } from "../lib/eventArchive";
@@ -240,6 +241,7 @@ function EventContent({ event }: { event: EventDetail }) {
 
     return Array.from(bandMap.values()).map(entry => ({
       ...entry,
+      band: { ...entry.band, genre: bandTags(entry.band.dbId, entry.band.genre).join(" / ") },
       notes: Array.from(entry.notes)
     }));
   }, [event, multiple]);

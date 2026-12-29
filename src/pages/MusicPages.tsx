@@ -1,5 +1,6 @@
 import { getEventDateLabel, getEventPath, getEventPlaceLabel, getEventStatus, getEventYear, relatedEvent, statusLabel, type ArchiveEvent } from "../lib/eventArchive";
 import "./ArtistPage.css";
+import { GenreLinks } from "../genres/GenreLinks";
 import { mapShareUrl } from "../lib/shareUrl";
 import { mark as playerMark } from "../lib/navImages";
 import { copyText } from "../lib/copyText";
@@ -280,7 +281,7 @@ export function BandLandingPage() {
         </div>
         <figure><Cover key={band.image_url} src={band.image_url} name={name} className="w-full h-full"/></figure>
         <div className="artist-actions">
-          {band.genre && <p>{band.genre}</p>}
+          {band.genre && <p><GenreLinks id={band.id} raw={band.genre} embedded={!!query}/></p>}
           {!!links.length && <PlatformLinks links={links}/>}
         </div>
       </header>

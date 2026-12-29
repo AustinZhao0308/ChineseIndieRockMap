@@ -1,11 +1,11 @@
 import type Database from 'better-sqlite3';
 import type { Request, Response } from 'express';
 
-type Directory = 'bands' | 'venues' | 'rooms' | 'spots' | 'events';
+type Directory = 'bands' | 'genreBands' | 'venues' | 'rooms' | 'spots' | 'events';
 type Snapshot = { body: Buffer; etag?: string };
 type Revision = { local: number; external: number };
 
-// Only these five fixed, anonymous lists are identical across visitors. Never
+// Only these fixed, anonymous lists are identical across visitors. Never
 // cache a request with credentials or any route with time-based publication.
 export function createPublicDirectory(db: Database.Database) {
   const snapshots = new Map<Directory, Snapshot>();
