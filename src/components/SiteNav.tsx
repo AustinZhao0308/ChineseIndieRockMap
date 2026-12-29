@@ -81,7 +81,7 @@ export default function SiteNav() {
       {isMenuOpen && <div aria-hidden="true" onClick={() => setIsMenuOpen(false)}
         className="pointer-events-auto fixed inset-0 touch-none bg-black/30 lg:hidden" />}
       {pathname.startsWith("/bands/") || pathname.startsWith("/genres") ? <div className="absolute inset-x-0 top-0 h-[calc(3.2rem+env(safe-area-inset-top))] md:h-[3.65rem] bg-[#100d0b]" /> : <div className="absolute inset-x-0 top-0 h-[calc(5.3rem+env(safe-area-inset-top))] bg-[linear-gradient(180deg,rgba(10,5,2,0.94)_0%,rgba(10,5,2,0.6)_50%,rgba(10,5,2,0)_100%)]" />}
-      <div className="pointer-events-auto relative flex h-[calc(3.2rem+env(safe-area-inset-top))] items-end justify-between border-b border-white/[0.045] px-6 pb-2.5 backdrop-blur-[18px] sm:px-7 md:h-[3.65rem] md:items-center md:px-12 md:pb-0 lg:px-14 xl:px-16">
+      <div className="pointer-events-auto relative flex h-[calc(3.2rem+env(safe-area-inset-top))] items-end justify-between border-b border-white/[0.045] px-6 pb-2.5 backdrop-blur-[18px] sm:px-7 md:h-[3.65rem] md:items-center md:gap-4 md:px-12 md:pb-0 lg:px-14 xl:px-16">
         <Link
           to="/"
           className="group flex min-w-0 max-w-[calc(100vw-4.5rem)] items-center text-white transition-opacity hover:opacity-85"
@@ -103,7 +103,7 @@ export default function SiteNav() {
               <img
                 srcSet={navImages.records} src="/brand/catbeer-records-orange.png"
                 alt="By Catbeer Records"
-                width={2150} height={245} className="hidden min-[365px]:block h-2.5 w-auto shrink-0 translate-y-[2px] object-contain lg:hidden 2xl:block 2xl:h-3.5"
+                width={2150} height={245} className="hidden min-[365px]:block h-2.5 w-auto shrink-0 translate-y-[2px] object-contain md:h-3 md:min-w-0 md:shrink xl:h-3.5"
               />
             </span>
           </span>
