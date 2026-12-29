@@ -1,94 +1,32 @@
-# Interactive China Music Map
+# 独立摇滚地图 · Indie Rock Map
 
-A modern, interactive web application that visualizes local bands and music scenes across different provinces in China. Built with React, D3.js, and Tailwind CSS, this project features a highly responsive and atmospheric dark-mode map interface.
+**简体中文** · [English](README.en.md) · [日本語](README.ja.md)
 
-## ✨ Features
+杭州有哪些乐队？听完一张盯鞋唱片，还能去哪里找相似的声音？一年前那场演出，跟你喜欢的乐队同台的还有谁？
 
-- **Interactive SVG Map**: Custom-rendered map of China using native SVG and `d3-geo`, ensuring high performance and crisp rendering at any scale.
-- **Smooth Navigation**: Fluid zooming and panning mechanics powered by `d3-zoom` and `d3-transition`.
-- **Data Visualization**: Highlights provinces with active music scenes and displays detailed band information upon interaction.
-- **Responsive Design**: Automatically adjusts map centering, zoom levels, and layout offsets for both desktop and mobile devices.
-- **Atmospheric UI**: A sleek, dark-themed interface with radial gradients and modern typography.
+**独立摇滚地图**由猫啤唱片 Catbeer Records 制作。我们把中国各地的独立乐队、演出场地、排练房和城市角落放在同一张地图上。你可以从一座城市出发，也可以沿着音乐风格之间的联系，找到下一支想听的乐队。
 
-## 🛠️ Tech Stack
+[打开地图](https://indierockmap.top/) · [风格探索](https://indierockmap.top/genres) · [演出档案](https://indierockmap.top/events) · [专辑播放器](https://indierockmap.top/players)
 
-- **Frontend Framework**: [React 19](https://react.dev/)
-- **Build Tool**: [Vite](https://vitejs.dev/)
-- **Language**: [TypeScript](https://www.typescriptlang.org/)
-- **Styling**: [Tailwind CSS](https://tailwindcss.com/)
-- **Map & Visualization**: [D3.js](https://d3js.org/) (`d3-geo`, `d3-zoom`, `d3-selection`, `d3-transition`)
-- **Animations**: [Framer Motion](https://motion.dev/)
+[![风格探索页面。左侧是以 Shoegaze 为中心的风格线路，右侧是风格介绍和乐队列表。](docs/genre-map.jpg)](https://indierockmap.top/genres/shoegaze)
 
-## 🚀 Getting Started
+## 从哪里开始听？
 
-### Prerequisites
+**去杭州看演出。** 在[地图](https://indierockmap.top/)上点浙江，找到杭州，看看本地乐队和演出场地。想在白天逛逛，可以切到「城市角落」找唱片店。已经记得店名或乐队名，直接搜就行。
 
-Make sure you have [Node.js](https://nodejs.org/) installed on your machine.
+**从盯鞋听到梦幻流行。** 打开 [Shoegaze](https://indierockmap.top/genres/shoegaze)，沿线路点到 [Dream Pop](https://indierockmap.top/genres/dream-pop)，看看哪些乐队同时出现在两边。每个风格都有简短介绍和可点开的参考资料，乐队列表还可以按城市筛选。
 
-### Installation
+**找回一张演出海报上的名字。** 在[演出档案](https://indierockmap.top/events)里搜场地、城市或乐队，翻看当晚的阵容。打开乐队主页，可以查看已收录的作品、相关演出和试听链接。[专辑播放器](https://indierockmap.top/players)收录了可以互动体验的专辑。
 
-1. Clone the repository and navigate to the project directory.
-2. Install the dependencies:
+没想好听什么？点地图上的「随机发现」，再点「换一支」。不用先选城市，也不用输入关键词。
 
-```bash
-npm install
-```
+## 把你熟悉的现场放到地图上
 
-### Local regression checks
+- [地图报名](https://indierockmap.top/submit) · 欢迎乐队、场地主理人和听众提交还没收录的乐队、场地、排练房或城市角落。
+- [地图勘误](https://indierockmap.top/corrections) · 如果场地搬家、试听链接失效，搜索并选中原条目，只改需要更新的部分。
 
-Use Node.js 22. Run `npm ci`, `npm run lint`, `npm test` and `npm run build`.
-The tests exercise map updates, event dates and search, local drafts and service behavior.
-Server tests create a disposable SQLite database, upload directory, player fixture and loopback listener. They do not require a production .env file, external services or real credentials.
+新增和勘误都会先经过审核。联系方式请只填写可以公开的内容。
 
-### Development Server
+---
 
-Start the local development server:
-
-```bash
-npm run dev
-```
-
-Open your browser and visit `http://localhost:3000` to view the application.
-
-## 📦 Build for Production
-
-To create a production-ready build:
-
-```bash
-npm run build
-```
-
-The built files will be output to the `dist` directory.
-
-## Production deployment
-
-The server runs the Express API and serves `dist` when started with `npm start`. Keep its runtime configuration in a server-only `.env` file; do not commit it.
-
-```bash
-NODE_ENV=production
-ADMIN_USERNAME=catbeer_admin
-ADMIN_DISPLAY_NAME=Catbeer Admin
-ADMIN_PASSWORD_HASH=<a unique bcrypt hash>
-JWT_SECRET=<keep the current map secret, or generate a 32-plus-character secret>
-USER_JWT_SECRET=<a different 32-plus-character secret>
-APPLE_CLIENT_ID=com.catbeer.Catbeer-iOS
-DATABASE_PATH=/var/lib/chinese-indie-rock-map/bands.db
-```
-
-Generate a bcrypt hash for the fallback administrator password with:
-
-```bash
-node -e "const bcrypt = require('bcryptjs'); bcrypt.hash(process.argv[1], 12).then(console.log)" 'choose-a-strong-password'
-```
-
-`JWT_SECRET` signs existing map admin and partner sessions, so preserve its current production value during an upgrade unless you intentionally want to invalidate those sessions. `USER_JWT_SECRET` is separate for Catbeer app users. Apple sign-in requires the same bundle identifier in Apple Developer and `APPLE_CLIENT_ID`.
-
-On the Aliyun host, back up the SQLite database, update the server-only `.env`, then run the deployment script:
-
-```bash
-mkdir -p backups
-cp /var/lib/chinese-indie-rock-map/bands.db backups/bands-$(date +%F-%H%M%S).db
-./deploy.sh
-```
-
-`deploy.sh` builds first, validates the production configuration without printing secrets, and only then reloads the existing `map` PM2 process. The Catbeer tables and API routes are additive; existing map pages and data are not migrated or replaced.
+[开发与部署](docs/DEVELOPMENT.md) · [风格资料维护](src/genres/README.md) · [反馈网站问题](https://github.com/AustinZhao0308/ChineseIndieRockMap/issues)
