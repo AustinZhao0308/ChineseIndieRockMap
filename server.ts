@@ -14,7 +14,7 @@ import { createPublicKey, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import sanitizeHtml from 'sanitize-html';
-import { fieldsFor, isSubmissionKind, mapEntrySnapshot, validateSubmission, type Region, type SubmissionKind } from './src/lib/mapSubmissions';
+import { changedMapKeys, fieldsFor, isSubmissionKind, mapEntrySnapshot, validateSubmission, type Region, type SubmissionKind } from './src/lib/mapSubmissions';
 
 import { collectUploadFiles, measureProjectStorage } from './server/assetFiles';
 import { createPublicDirectory } from './server/publicDirectory';
@@ -1892,6 +1892,9 @@ app.post('/api/map-submissions', submissionLimit, (req, res, next) => {
     payload = validateSubmission(kind, values, mapRegions, target);
   } catch (error) {
     return res.status(400).json({ error: (error as Error).message });
+  }
+  if (target && !changedMapKeys(kind, payload, mapEntrySnapshot(kind, target), Boolean(req.file)).length) {
+    return res.status(400).json({ error: '请至少修改一项资料后再提交。' });
   }
   const result = db.prepare('INSERT INTO map_submissions (kind, payload, target_id, original_payload, image, image_type) VALUES (?, ?, ?, ?, ?, ?)')
     .run(kind, JSON.stringify(payload), targetId ?? null, target ? JSON.stringify(target) : null, req.file?.buffer ?? null, imageType ?? null);

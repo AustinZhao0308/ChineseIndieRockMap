@@ -2,7 +2,7 @@ export const submissionLabels = {
   band: "乐队",
   venue: "场地",
   room: "排练房",
-  spot: "角落",
+  spot: "城市角落",
 };
 
 export type SubmissionKind = keyof typeof submissionLabels;
@@ -70,7 +70,7 @@ const categoryFields: Record<SubmissionKind, SubmissionField[]> = {
   ],
   spot: [
     address,
-    { key: "type", label: "角落类型（如唱片店）", max: 100, required: true },
+    { key: "type", label: "城市角落类型", max: 100, required: true },
     { key: "business_hours", label: "营业时间", max: 150 },
     { key: "social_url", label: "社交平台或官网链接", max: 2048, link: "web" },
   ],
@@ -146,4 +146,12 @@ export function validateSubmission(kind: SubmissionKind, input: unknown, regions
   values.submission_note = typeof raw.submission_note === "string" ? raw.submission_note.trim() : "";
   if (!snapshot || raw.name !== snapshot.name) values.name ||= values.name_zh;
   return values;
+}
+
+export function changedMapKeys(kind: SubmissionKind, values: SubmissionFields, original: SubmissionFields, file = false) {
+  return Object.keys(mapEntrySnapshot(kind, original)).filter(key => {
+    const next = (values[key] ?? "").trim();
+    if (key === "image_url") return file || Boolean(next && next !== original[key]);
+    return next !== (original[key] ?? "").trim();
+  });
 }
