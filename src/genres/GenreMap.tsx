@@ -16,6 +16,7 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
   const reduce = useReducedMotion();
   const control = useRef<(action: Action) => void>(() => {});
   const onSelect = useRef(choose);
+  const lastScene = useRef<ReturnType<typeof buildScene> | null>(null);
   useLayoutEffect(() => { onSelect.current = choose; });
 
   useLayoutEffect(() => {
@@ -24,8 +25,15 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
     if (!ctx || !el) return;
     const target = select(el);
     const behavior = zoom<HTMLCanvasElement, unknown>().clickDistance(4).duration(reduce ? 0 : 280);
+    // D3's default fly-to changes magnification even with equal endpoint scales.
+    behavior.interpolate((a, b) => t => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ]);
     const deviceScale = Math.min(window.devicePixelRatio || 1, 2);
     let frame = 0, hover: Point | undefined;
+    let fading: { image: HTMLCanvasElement; x: number; y: number; alpha: number } | undefined;
     let scene: ReturnType<typeof buildScene>;
     let hit: ReturnType<typeof paint> | undefined;
 
@@ -34,35 +42,73 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        if (scene) hit = paint(ctx, scene, zoomTransform(el), hover);
+        if (!scene) return;
+        const view = zoomTransform(el);
+        hit = paint(ctx, scene, view, hover, 1 - (fading?.alpha ?? 0));
+        if (fading) {
+          ctx.globalAlpha = fading.alpha;
+          ctx.drawImage(fading.image, view.x - fading.x, view.y - fading.y, scene.width, scene.height);
+          ctx.globalAlpha = 1;
+        }
       });
     }
     function moveTo(view: ZoomTransform, instant = false) {
       target.interrupt();
       if (instant || reduce) target.call(behavior.transform, view);
-      else target.transition().duration(370).call(behavior.transform, view);
+      else target.transition().duration(360).call(behavior.transform, view)
+        .tween("layout", () => t => {
+          if (fading) fading.alpha = 1 - t;
+        })
+        .on("end.layout interrupt.layout cancel.layout", () => { fading = undefined; draw(); });
     }
-    function center(instant = false) {
+    function center(instant = false, scale = scene.zoom) {
       if (!scene) return;
-      const { center, zoom, width, height } = scene;
+      const { center, width, height } = scene;
       const view = zoomIdentity.translate(width / 2, height / 2);
-      moveTo(view.scale(zoom).translate(-center.x, -center.y), instant);
+      moveTo(view.scale(scale).translate(-center.x, -center.y), instant);
     }
     function resize() {
       const width = el.clientWidth, height = el.clientHeight;
       if (!width || !height || (width === scene?.width && height === scene?.height)) return;
-      const previous = scene;
+      const previous = scene ?? lastScene.current;
+      const switching = previous && previous.center.genre !== genre;
+      const station = switching && previous.points.find(p => p.genre === genre);
+      const animate = station && !reduce && previous.width === width && previous.height === height;
       const view = zoomTransform(el);
-      el.width = Math.round(width * deviceScale);
-      el.height = Math.round(height * deviceScale);
+      if (animate) {
+        // One snapshot keeps the previous layout moving with the selected stop
+        // without redrawing a second network on every frame.
+        const image = document.createElement("canvas");
+        image.width = el.width;
+        image.height = el.height;
+        const copy = image.getContext("2d");
+        if (copy) {
+          copy.drawImage(el, 0, 0);
+          const [x, y] = view.apply([station.x, station.y]);
+          fading = { image, x, y, alpha: 1 };
+        }
+      }
+      if (el.width !== Math.round(width * deviceScale)) el.width = Math.round(width * deviceScale);
+      if (el.height !== Math.round(height * deviceScale)) el.height = Math.round(height * deviceScale);
       ctx.setTransform(deviceScale, 0, 0, deviceScale, 0, 0);
       scene = buildScene(genre, groups, width, height, !all);
+      lastScene.current = scene;
       const xs = scene.points.map(p=>p.x), ys = scene.points.map(p=>p.y);
       const span = Math.max(Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys));
       const minZoom = Math.min(width,height)*.9/Math.max(span, 180);
       behavior.extent([[0, 0], [width, height]]).scaleExtent([minZoom, 6])
         .translateExtent([[Math.min(...xs)-180,Math.min(...ys)-180],[Math.max(...xs)+180,Math.max(...ys)+180]]);
-      if (previous) {
+      if (switching) {
+        if (fading) {
+          // Search can target a station well outside the current viewport.
+          const distance = Math.hypot(fading.x-width/2, fading.y-height/2);
+          const fraction = Math.min(1, Math.max(width,height) / Math.max(1,distance));
+          fading.x = width/2 + (fading.x-width/2)*fraction;
+          fading.y = height/2 + (fading.y-height/2)*fraction;
+          moveTo(zoomIdentity.translate(fading.x, fading.y).scale(view.k), true);
+        }
+        center(!fading, view.k);
+      } else if (previous) {
         const ratio = scene.zoom / previous.zoom;
         moveTo(zoomIdentity.translate(width/2+(view.x-previous.width/2)*ratio,
           height/2+(view.y-previous.height/2)*ratio).scale(view.k*ratio),true);
@@ -88,7 +134,7 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
       return hit?.(e.clientX - bounds.left, e.clientY - bounds.top, r);
     };
     const hoverAt = (e: MouseEvent) => {
-      if (e.buttons) return;
+      if (e.buttons || fading) return;
       const point = at(e,7);
       if (hover !== point) {
         hover = point;
@@ -100,7 +146,7 @@ function useAtlas(canvas: RefObject<HTMLCanvasElement>, genre: Genre, groups: Ne
     const activate = (e: MouseEvent) => {
       const point = at(e, 14);
       if (!point || e.defaultPrevented) return;
-      if (point === scene.center) center();
+      if (point === scene.center) center(false, zoomTransform(el).k);
       else onSelect.current(point.genre);
     };
     el.addEventListener("mousemove", hoverAt);
