@@ -10,6 +10,7 @@ const baseNavItems = [
   { to: "/", label: "地图", match: (path: string) => path === "/" },
   { to: "/genres", label: "风格探索", match: (path: string) => path === "/genres" || path.startsWith("/genres/") },
   { to: "/events", label: "演出档案", match: (path: string) => path.startsWith("/events") || path.startsWith("/labels") },
+  { to: "/community", label: "社区", match: (path: string) => path.startsWith("/community") },
   { to: "/players", label: "专辑播放器", match: (path: string) => path.startsWith("/players") }
 ];
 
@@ -29,6 +30,7 @@ export default function SiteNav() {
         ? baseNavItems
         : [...baseNavItems, { to: "/login", label: "登录", match: (path: string) => path.startsWith("/login") || path.startsWith("/user-login") }];
 
+  const links = user?.canWriteArticle ? [...navItems,{to:"/studio",label:"创作",match:(path:string)=>path.startsWith("/studio")}] : navItems;
   useEffect(() => {
     setIsMenuOpen(false);
   }, [pathname]);
@@ -110,7 +112,7 @@ export default function SiteNav() {
         </Link>
 
         <div className="hidden shrink-0 items-center gap-3 lg:flex xl:gap-5">
-          {navItems.map(item => {
+          {links.map(item => {
             const active = item.match(pathname);
             return (
               <Link
@@ -168,7 +170,7 @@ export default function SiteNav() {
               <span className="min-w-0 wrap-anywhere text-sm">{displayName}</span>
             </div>
           )}
-          {navItems.map(item => {
+          {links.map(item => {
             const active = item.match(pathname);
             return (
               <Link

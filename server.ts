@@ -14,6 +14,7 @@ import { createServer as createViteServer } from 'vite';
 import { createPublicKey, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { community } from './server/community';
 import sanitizeHtml from 'sanitize-html';
 import {
   changedMapKeys, fieldsFor, isLegacyLink, isSubmissionKind, mapEntrySnapshot, sameSubmissionLinks,
@@ -109,6 +110,7 @@ app.use((req, res, next) => {
         || /^\/assets\/[\w.-]+\.(js|css|svg)$/.test(req.path))) return compress(req, res, next);
   next();
 });
+app.use('/api/community/publish', express.json({limit:'2mb'}));
 app.use(express.json());
 app.use('/api', (req, res, next) => {
   // Anonymous responses must never be reused as a different listener's saved/liked state.
@@ -628,7 +630,8 @@ const getPublicAppUser = (userId: number) => {
     id: user.id,
     displayName: user.display_name,
     username: user.username || null,
-    hasAppleIdentity: Boolean(user.has_apple_identity)
+    hasAppleIdentity: Boolean(user.has_apple_identity),
+    canWriteArticle: !!db.prepare('SELECT 1 FROM writers WHERE user_id=?').get(userId)
   };
 };
 
@@ -1136,6 +1139,8 @@ const readPostPayload = (body: any) => {
   };
 };
 
+community(app, db, {login: requireAppUser, optional: optionalAppUser, admin: [authenticateToken, requireAdmin], limit: authenticatedMutationRateLimit}, uploadsDir, readPostPayload);
+
 app.post('/api/auth/apple', appLoginRateLimit, async (req, res) => {
   if (!USER_JWT_SECRET) {
     return res.status(503).json({ error: 'Catbeer user authentication is not configured.' });
@@ -1343,6 +1348,10 @@ app.post('/api/auth/apple/bind', authenticatedMutationRateLimit, requireAppUser,
 app.delete('/api/account', requireAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
   db.transaction(() => {
+    db.prepare('DELETE FROM writers WHERE user_id=?').run(appUser.userId);
+    db.prepare('DELETE FROM manuscripts WHERE user_id=?').run(appUser.userId);
+    db.prepare("UPDATE conversations SET state='removed' WHERE user_id=? AND article IS NULL").run(appUser.userId);
+    db.prepare("DELETE FROM community_actions WHERE user_id=? OR (target=? AND kind IN ('block','follow'))").run(appUser.userId,appUser.userId);
     db.prepare('DELETE FROM user_saved_posts WHERE user_id = ?').run(appUser.userId);
     db.prepare('DELETE FROM band_cheers WHERE user_id = ?').run(appUser.userId);
     db.prepare('DELETE FROM password_credentials WHERE user_id = ?').run(appUser.userId);

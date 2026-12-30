@@ -1795,6 +1795,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                   </div>
                 );
               })}
+              {isAdmin && !labelWorkspace && <Link className="block px-3 py-3 text-orange-200" to="/admin/community">社区审核与作者授权</Link>}
             </nav>
           </aside>
 

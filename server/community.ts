@@ -1,0 +1,800 @@
+import type { Express, RequestHandler, Request } from "express";
+import type Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import jwt from "jsonwebtoken";
+import multer from "multer";
+
+type Guards = {
+  login: RequestHandler;
+  optional: RequestHandler;
+  admin: RequestHandler[];
+  limit: RequestHandler;
+};
+const uid = (req: Request): number =>
+  (req as any).appUser?.onboarding ? 0 : (req as any).appUser?.userId || 0;
+const clean = (s: unknown) => (typeof s === "string" ? s.trim() : "");
+const fold = (s: string) =>
+  s
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\p{Z}\p{Cf}\s]/gu, "");
+const fail = (error: string, status = 400) => {
+  throw Object.assign(new Error(error), { status });
+};
+const handle =
+  (fn: RequestHandler): RequestHandler =>
+  async (req, res, next) => {
+    try {
+      await fn(req, res, next);
+    } catch (e: any) {
+      if (e.status) res.status(e.status).json({ error: e.message });
+      else next(e);
+    }
+  };
+export function community(
+  app: Express,
+  db: Database.Database,
+  g: Guards,
+  uploads: string,
+  parse: (v: any) => any,
+) {
+  db.exec(`
+CREATE TABLE IF NOT EXISTS manuscript_images(name TEXT PRIMARY KEY,user_id INTEGER REFERENCES users);
+CREATE TABLE IF NOT EXISTS writers(user_id INTEGER PRIMARY KEY REFERENCES users);
+CREATE TABLE IF NOT EXISTS manuscripts(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users,payload TEXT NOT NULL,state TEXT NOT NULL,reason TEXT DEFAULT '',version INTEGER NOT NULL DEFAULT 1,post_id INTEGER UNIQUE REFERENCES posts ON DELETE SET NULL);
+CREATE INDEX IF NOT EXISTS manuscripts_owner ON manuscripts(user_id,id);
+CREATE TABLE IF NOT EXISTS conversations(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER REFERENCES users, article INTEGER UNIQUE REFERENCES posts ON DELETE CASCADE,
+ parent INTEGER REFERENCES conversations, quote INTEGER REFERENCES conversations, band INTEGER REFERENCES bands ON DELETE SET NULL,
+ text TEXT NOT NULL DEFAULT '',topic TEXT NOT NULL DEFAULT '',state TEXT NOT NULL DEFAULT 'public',reason TEXT DEFAULT '',
+ created TEXT DEFAULT CURRENT_TIMESTAMP,nonce TEXT,UNIQUE(user_id,nonce));
+CREATE INDEX IF NOT EXISTS conversation_thread ON conversations(parent,state,id);
+CREATE INDEX IF NOT EXISTS conversation_user ON conversations(user_id,id);
+CREATE INDEX IF NOT EXISTS conversation_topic ON conversations(topic,id);
+CREATE TABLE IF NOT EXISTS community_media(name TEXT PRIMARY KEY,item INTEGER REFERENCES conversations ON DELETE CASCADE,thumb INTEGER);
+CREATE INDEX IF NOT EXISTS media_item ON community_media(item);
+CREATE TABLE IF NOT EXISTS community_actions(user_id INTEGER REFERENCES users,kind TEXT,target INTEGER,PRIMARY KEY(user_id,kind,target));
+CREATE INDEX IF NOT EXISTS actions_target ON community_actions(target,kind,user_id);
+CREATE TABLE IF NOT EXISTS community_rules(word TEXT PRIMARY KEY,action TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS community_reports(id INTEGER PRIMARY KEY,user_id INTEGER REFERENCES users,item INTEGER REFERENCES conversations ON DELETE CASCADE,reason TEXT,done INTEGER DEFAULT 0,UNIQUE(user_id,item));
+CREATE TABLE IF NOT EXISTS community_audit(id INTEGER PRIMARY KEY,actor TEXT,decision TEXT,subject INTEGER,reason TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TRIGGER IF NOT EXISTS article_thread AFTER INSERT ON posts WHEN NEW.content_type='article'
+BEGIN INSERT INTO conversations(article) VALUES(NEW.id); END;
+CREATE TRIGGER IF NOT EXISTS article_change AFTER UPDATE OF content_type ON posts WHEN NEW.content_type='article' AND NOT EXISTS(SELECT 1 FROM conversations WHERE article=NEW.id)
+BEGIN INSERT INTO conversations(article) VALUES(NEW.id); END;
+INSERT INTO conversations(article) SELECT id FROM posts WHERE content_type='article' AND NOT EXISTS(SELECT 1 FROM conversations WHERE article=posts.id) ORDER BY id;
+CREATE TEMP VIEW public_threads AS SELECT c.*,coalesce(u.display_name,p.source_name,'猫啤') AS author,p.title,p.summary,p.cover_image_url AS cover,b.name AS bandName
+FROM conversations c LEFT JOIN users u ON c.user_id=u.id LEFT JOIN posts p ON c.article=p.id LEFT JOIN bands b ON c.band=b.id
+WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
+(c.article IS NULL OR (p.content_type='article' AND p.status='published' AND (p.published_at IS NULL OR datetime(p.published_at)<=CURRENT_TIMESTAMP)));
+`);
+  // Queries are fixed templates. Reuse prepared statements when decorating the feed.
+  const stmts = new Map<string, Database.Statement>();
+  function stmt(sql: string) {
+    let query = stmts.get(sql);
+    if (!query) {
+      query = db.prepare(sql);
+      stmts.set(sql, query);
+    }
+    return query;
+  }
+  const one = (sql: string, ...args: any[]): any => stmt(sql).get(...args);
+  const all = (sql: string, ...args: any[]): any[] => stmt(sql).all(...args);
+  const run = (sql: string, ...args: any[]) => db.prepare(sql).run(...args);
+  const phone = (id: number) =>
+    !!one(
+      "SELECT 1 FROM auth_identities WHERE user_id=? AND provider='phone' AND length(trim(provider_subject))>0",
+      id,
+    );
+  const writer = (id: number) =>
+    !!one("SELECT 1 FROM writers WHERE user_id=?", id);
+  const check = (text: string) => {
+    const t = fold(text);
+    const hits = all("SELECT * FROM community_rules").filter((r) =>
+      t.includes(r.word),
+    );
+    if (hits.some((r) => r.action === "block"))
+      fail("内容含限制词，请修改后提交", 422);
+    return hits.length
+      ? "关键词复核"
+      : /https?:\/\/|私下转账/.test(t)
+        ? "链接或交易信息复核"
+        : "";
+  };
+  const root = path.resolve(
+    process.env.COMMUNITY_MEDIA_DIR ||
+      path.resolve(uploads, "../" + path.basename(uploads) + "-community"),
+  );
+  const publicItem = (id: number) =>
+    one("SELECT * FROM public_threads WHERE id=? AND parent IS NULL", id);
+  const active = (id: number) =>
+    one("SELECT id FROM users WHERE id=? AND status='active'", id);
+  const action = (u: number, kind: string, id: number) =>
+    !!one(
+      "SELECT 1 FROM community_actions WHERE user_id=? AND kind=? AND target=?",
+      u,
+      kind,
+      id,
+    );
+  const hidden = (u: number, v: number) =>
+    !!v && (action(u, "block", v) || action(v, "block", u));
+  function decorate(c: any, u: number) {
+    const count = (kind: string) =>
+      one(
+        "SELECT count(*) n FROM community_actions WHERE kind=? AND target=?",
+        kind,
+        c.id,
+      ).n;
+    const q = c.quote && publicItem(c.quote);
+    const { nonce, state, reason, user_id, ...safe } = c;
+    return {
+      ...safe,
+      userId: user_id,
+      images: all(
+        "SELECT name FROM community_media WHERE item=? AND thumb=0 ORDER BY rowid",
+        c.id,
+      ).map((r) => "/api/community/image/" + r.name),
+      excerpt:
+        q && !hidden(u, q.user_id)
+          ? q.author + " · " + (q.title || q.text).slice(0, 120)
+          : null,
+      likes: count("like"),
+      reposts: count("repost"),
+      comments: one(
+        "SELECT count(*) n FROM public_threads WHERE parent=?",
+        c.id,
+      ).n,
+      liked: action(u, "like", c.id),
+      saved: c.article
+        ? !!one(
+            "SELECT 1 FROM user_saved_posts WHERE user_id=? AND post_id=?",
+            u,
+            c.article,
+          )
+        : action(u, "save", c.id),
+      reposted: action(u, "repost", c.id),
+      following: !!user_id && action(u, "follow", user_id),
+    };
+  }
+  app.use(
+    ["/api/community", "/api/studio", "/api/moderation"],
+    (_, res, next) => {
+      res.set("Cache-Control", "private, no-store");
+      next();
+    },
+  );
+  app.get("/api/community/blocked", g.login, (req, res) =>
+    res.json(
+      all(
+        "SELECT u.id,u.display_name name FROM users u JOIN community_actions a ON a.target=u.id WHERE a.user_id=? AND a.kind='block' AND u.status='active'",
+        uid(req),
+      ),
+    ),
+  );
+  app.get(
+    "/api/community/list/:mode/:value/:cursor",
+    g.optional,
+    handle((req, res) => {
+      const { mode, value, cursor } = req.params,
+        u = uid(req),
+        v = Number(value) || 0;
+      const filters: Record<string, string> = {
+        latest: "article IS NULL",
+        articles: "article IS NOT NULL",
+        topic: "topic=@value",
+        band: "band=@v",
+        item: "id=@v",
+        article: "article=@v",
+        profile:
+          "NOT EXISTS(SELECT 1 FROM community_actions WHERE kind='block' AND ((user_id=@u AND target=@v) OR (user_id=@v AND target=@u))) AND (user_id=@v OR EXISTS(SELECT 1 FROM community_actions WHERE user_id=@v AND kind='repost' AND target=c.id))",
+        following:
+          "EXISTS(SELECT 1 FROM community_actions f WHERE f.user_id=@u AND f.kind='follow' AND (f.target=c.user_id OR EXISTS(SELECT 1 FROM community_actions r WHERE r.kind='repost' AND r.user_id=f.target AND r.target=c.id)))",
+        saved:
+          "(EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='save' AND target=c.id) OR EXISTS(SELECT 1 FROM user_saved_posts WHERE user_id=@u AND post_id=c.article))",
+        comments: "parent=@v",
+        mine: "user_id=@u AND state IN ('pending','returned')",
+      };
+      if (["mine", "following", "saved"].includes(mode) && !u)
+        fail("请先登录", 401);
+      if (!Object.hasOwn(filters, mode)) fail("未知栏目");
+      if (mode === "comments") {
+        const p = publicItem(v);
+        if (!p || hidden(u, p.user_id)) fail("内容不可见", 404);
+      }
+      const mine = mode === "mine";
+      const rows = all(
+        `SELECT c.* FROM ${mine ? "conversations" : "public_threads"} c WHERE ${mine || mode === "comments" ? "1" : "parent IS NULL"} AND ${filters[mode]} AND id<@cursor
+ AND NOT EXISTS(SELECT 1 FROM community_actions WHERE kind='block' AND ((user_id=@u AND target=c.user_id) OR (user_id=c.user_id AND target=@u))) ORDER BY id DESC LIMIT 31`,
+        { u, v, value, cursor: Number(cursor) || Number.MAX_SAFE_INTEGER },
+      );
+      const items = rows
+        .slice(0, 30)
+        .map((c) =>
+          mine
+            ? {
+                ...decorate({ ...c, author: "我" }, u),
+                state: c.state,
+                reason: c.reason,
+              }
+            : decorate(c, u),
+        );
+      res.json({
+        items,
+        next: rows.length > 30 ? items[29].id : null,
+        canPost: phone(u),
+        writer: writer(u),
+        topics: all(
+          "SELECT topic FROM public_threads c WHERE parent IS NULL AND topic!='' AND NOT EXISTS(SELECT 1 FROM community_actions a WHERE a.kind='block' AND ((a.user_id=? AND a.target=c.user_id) OR (a.user_id=c.user_id AND a.target=?))) GROUP BY topic ORDER BY max(id) DESC LIMIT 40",
+          u,
+          u,
+        ).map((r) => r.topic),
+      });
+    }),
+  );
+  app.get("/api/community/image/:name", (req, res) => {
+    const name = req.params.name;
+    const m = one("SELECT item FROM community_media WHERE name=?", name);
+    if (!m || !publicItem(m.item)) return res.sendStatus(404);
+    res.sendFile(path.join(root, name));
+  });
+  app.get("/api/moderation/image/:name", ...g.admin, (req, res) => {
+    if (!one("SELECT item FROM community_media WHERE name=?", req.params.name))
+      return res.sendStatus(404);
+    res.sendFile(path.join(root, req.params.name));
+  });
+  async function verify(data: Buffer, kb: number, edge: number) {
+    if (!data.length || data.length > kb * 1024) fail("图片体积超限");
+    try {
+      const sharp = (await import("sharp")).default;
+      const img = sharp(data, { limitInputPixels: edge * edge });
+      const m = await img.metadata();
+      if (
+        !["webp", "jpeg", "png"].includes(m.format) ||
+        Math.max(m.width, m.height) > edge ||
+        m.exif ||
+        m.pages > 1
+      )
+        throw Error();
+      await img.stats();
+      return m.format === "jpeg" ? "jpg" : m.format;
+    } catch {
+      fail("无法校验图片，请重新选择图片", 422);
+    }
+  }
+  const write = [g.login, g.limit];
+  app.post(
+    "/api/community/publish",
+    ...write,
+    handle(async (req, res) => {
+      const u = uid(req);
+      if (!phone(u)) fail("绑定并验证手机号后才能发布", 403);
+      const { parent, quote, band, images = [], nonce } = req.body || {};
+      const text = clean(req.body?.text),
+        topic = clean(req.body?.topic).replace(/^#+/, "");
+      if (
+        !text ||
+        text.length > 2000 ||
+        [...text].length > (parent ? 300 : 500) ||
+        topic.length > 40 ||
+        !Array.isArray(images) ||
+        images.length > 4 ||
+        !/^[a-zA-Z0-9-]{8,64}$/.test(clean(nonce))
+      )
+        fail("请检查正文、话题和图片数量");
+      if (
+        [parent, quote, band].some(
+          (x) => x != null && (!Number.isSafeInteger(x) || x <= 0),
+        ) ||
+        (parent && (quote || band || images.length || topic))
+      )
+        fail("无效关联");
+      const duplicate = () =>
+        one(
+          "SELECT id,state FROM conversations WHERE user_id=? AND nonce=?",
+          u,
+          nonce,
+        );
+      if (topic.includes("/") || topic === "." || topic === "..")
+        fail("话题名称不能使用路径符号");
+      if (duplicate()) return res.json(duplicate());
+      const files: { name: string; data: Buffer; thumb: number }[] = [];
+      for (const pair of images) {
+        const key = randomUUID();
+        for (const thumb of [0, 1]) {
+          const data = Buffer.from(
+            clean(thumb ? pair?.thumb : pair?.image),
+            "base64",
+          );
+          const ext = await verify(data, thumb ? 60 : 300, thumb ? 720 : 1600);
+          if (ext !== "jpg") fail("动态图片请使用 JPEG");
+          files.push({
+            name: key + (thumb ? "-thumb" : "") + "." + ext,
+            data,
+            thumb,
+          });
+        }
+      }
+      if (duplicate()) return res.json(duplicate());
+      if (!active(u) || !phone(u)) fail("请重新验证账号", 403);
+      if (parent || quote) {
+        const original = publicItem(parent || quote);
+        if (!original || hidden(u, original.user_id)) fail("原帖不可见", 404);
+      }
+      if (band && !one("SELECT id FROM bands WHERE id=?", band))
+        fail("乐队不存在");
+      const reason =
+        check(topic + " " + text) || (images.length ? "图片待核对" : "");
+      const state = reason ? "pending" : "public";
+      try {
+        const id = db.transaction(() => {
+          const id = run(
+            "INSERT INTO conversations(user_id,parent,quote,band,text,topic,state,reason,nonce) VALUES(?,?,?,?,?,?,?,?,?)",
+            u,
+            parent ?? null,
+            quote ?? null,
+            band ?? null,
+            text,
+            topic,
+            state,
+            reason,
+            nonce,
+          ).lastInsertRowid;
+          if (files.length) fs.mkdirSync(root, { recursive: true });
+          for (const f of files) {
+            fs.writeFileSync(path.join(root, f.name), f.data, { flag: "wx" });
+            run(
+              "INSERT INTO community_media VALUES(?,?,?)",
+              f.name,
+              id,
+              f.thumb,
+            );
+          }
+          return id;
+        })();
+        res.json({ id, state });
+      } catch (e) {
+        for (const f of files)
+          fs.rmSync(path.join(root, f.name), { force: true });
+        throw e;
+      }
+    }),
+  );
+  app.post(
+    "/api/community/action",
+    ...write,
+    handle((req, res) => {
+      const { kind, target, enabled, reason } = req.body || {},
+        u = uid(req);
+      if (
+        !Number.isSafeInteger(target) ||
+        target <= 0 ||
+        typeof enabled !== "boolean"
+      )
+        fail("无效操作");
+      if (["follow", "block"].includes(kind)) {
+        if (
+          target === u ||
+          !active(target) ||
+          (kind === "follow" && hidden(u, target))
+        )
+          fail("无法操作此用户");
+        if (kind === "block" && enabled)
+          run(
+            "DELETE FROM community_actions WHERE kind='follow' AND ((user_id=? AND target=?) OR (user_id=? AND target=?))",
+            u,
+            target,
+            target,
+            u,
+          );
+      } else if (kind === "delete") {
+        run(
+          "UPDATE conversations SET state='removed' WHERE id=? AND user_id=? AND article IS NULL",
+          target,
+          u,
+        );
+        return res.json({ ok: true });
+      } else {
+        const p = one("SELECT * FROM public_threads WHERE id=?", target);
+        if (!p || hidden(u, p.user_id) || (p.parent && !publicItem(p.parent)))
+          fail("内容不可见", 404);
+        if (kind === "save" && p.article) {
+          run(
+            enabled
+              ? "INSERT OR IGNORE INTO user_saved_posts(user_id,post_id) VALUES(?,?)"
+              : "DELETE FROM user_saved_posts WHERE user_id=? AND post_id=?",
+            u,
+            p.article,
+          );
+          return res.json({ ok: true });
+        }
+        if (kind === "report") {
+          run(
+            "INSERT OR IGNORE INTO community_reports(user_id,item,reason) VALUES(?,?,?)",
+            u,
+            target,
+            clean(reason).slice(0, 200) || "申请复核",
+          );
+          return res.json({ ok: true });
+        }
+        if (
+          !["like", "save", "repost"].includes(kind) ||
+          (p.parent && kind !== "like")
+        )
+          fail("无效操作");
+        if (enabled && ["repost", "like"].includes(kind) && !phone(u))
+          fail("请先绑定并验证手机号", 403);
+      }
+      run(
+        enabled
+          ? "INSERT OR IGNORE INTO community_actions VALUES(?,?,?)"
+          : "DELETE FROM community_actions WHERE user_id=? AND kind=? AND target=?",
+        u,
+        kind,
+        target,
+      );
+      res.json({ ok: true });
+    }),
+  );
+  const author: RequestHandler = (req, res, next) =>
+    writer(uid(req))
+      ? next()
+      : res.status(403).json({ error: "尚未开通文章作者权限" });
+  // Draft files stay outside the public uploads tree. The existing rich text
+  // editor renders ordinary img tags, so grant a short-lived, read-only cookie
+  // scoped to previews. It cannot authenticate any API request.
+  const previewKey = randomUUID();
+  const preview =
+    (staff: boolean): RequestHandler =>
+    (req, res, next) => {
+      const ticket = jwt.sign(
+        { reader: staff ? "moderator" : uid(req) },
+        previewKey,
+        { expiresIn: "15m" },
+      );
+      res.cookie("studioPreview", ticket, {
+        path: "/uploads",
+        httpOnly: true,
+        sameSite: "strict",
+        secure: req.secure || req.get("x-forwarded-proto") === "https",
+        maxAge: 900000,
+      });
+      next();
+    };
+  app.get("/uploads/studio-:key", (req, res) => {
+    const file = "studio-" + req.params.key;
+    res.set("Cache-Control", "private, no-store");
+    const row = one("SELECT user_id FROM manuscript_images WHERE name=?", file);
+    if (!row) return res.sendStatus(404);
+    try {
+      const ticket =
+        req.headers.cookie?.match(/(?:^|; *)studioPreview=([^;]+)/)?.[1] || "";
+      const { reader } = jwt.verify(ticket, previewKey) as jwt.JwtPayload;
+      if (
+        reader === "moderator" ||
+        (reader === row.user_id && writer(reader) && active(reader))
+      )
+        return res.sendFile(path.join(root, file));
+    } catch {}
+    res.sendStatus(404);
+  });
+  function imagesIn(p: any, u: number) {
+    const sources = [
+      p.coverImageURL,
+      ...Array.from(
+        String(p.body).matchAll(/<img\b[^>]*\bsrc="([^"]+)"/gi),
+        (m) => m[1],
+      ),
+    ].filter(Boolean);
+    const files = [
+      ...new Set(sources.map((url) => url.slice("/uploads/".length))),
+    ];
+    for (const name of files)
+      if (
+        !one(
+          "SELECT 1 FROM manuscript_images WHERE name=? AND user_id=?",
+          name,
+          u,
+        )
+      )
+        fail("请重新上传本人稿件的图片");
+    return files;
+  }
+  const studio = [g.login, author, preview(false)];
+  const manuscript = (r: any) => ({
+    ...JSON.parse(r.payload),
+    id: r.id,
+    state: r.state,
+    reason: r.reason,
+    updatedAt: String(r.version),
+    status: "draft",
+  });
+  app.get("/api/studio/posts", ...studio, (req, res) =>
+    res.json({
+      posts: all(
+        "SELECT * FROM manuscripts WHERE user_id=? ORDER BY id DESC",
+        uid(req),
+      ).map(manuscript),
+    }),
+  );
+  app.get("/api/studio/posts/:id", ...studio, (req, res) => {
+    const row = one(
+      "SELECT * FROM manuscripts WHERE user_id=? AND id=?",
+      uid(req),
+      req.params.id,
+    );
+    if (!row) return res.status(404).json({ error: "未找到稿件" });
+    res.json({ post: manuscript(row) });
+  });
+  const save: RequestHandler = handle((req, res) => {
+    const u = uid(req),
+      v = req.body || {},
+      submit = v.status === "published";
+    const name = one(
+      "SELECT display_name FROM users WHERE id=?",
+      u,
+    ).display_name;
+    let p;
+    try {
+      p = parse({
+        ...v,
+        contentType: "article",
+        sourceName: name,
+        sortOrder: 0,
+        status: "draft",
+        publishedAt: null,
+      });
+    } catch {
+      fail("请核对文章标题和关联演出");
+    }
+    imagesIn(p, u);
+    if (!p.summary || (submit && !p.body.replace(/<[^>]*>/g, "").trim()))
+      fail("请补全摘要和正文");
+    if (
+      (p.coverImageURL &&
+        !/^\/uploads\/[a-z0-9_./-]+$/i.test(p.coverImageURL)) ||
+      (p.externalURL && !/^https?:\/\//i.test(p.externalURL))
+    )
+      fail("链接格式错误");
+    if (submit)
+      check(
+        [
+          p.title,
+          p.summary,
+          p.body.replace(/<[^>]*>/g, ""),
+          p.tagsJSON,
+          p.city,
+          p.externalURL,
+        ].join(" "),
+      );
+    const data = JSON.stringify({ ...p, tags: JSON.parse(p.tagsJSON) });
+    const state = submit ? "pending" : "draft";
+    if (req.method === "POST") {
+      const id = run(
+        "INSERT INTO manuscripts(user_id,payload,state) VALUES(?,?,?)",
+        u,
+        data,
+        state,
+      ).lastInsertRowid;
+      return res.json({ id, updatedAt: "1" });
+    }
+    const saved = one(
+      "UPDATE manuscripts SET payload=?,state=?,reason='',version=version+1 WHERE id=? AND user_id=? AND version=? AND state IN ('draft','returned') RETURNING id,version",
+      data,
+      state,
+      req.params.id,
+      u,
+      clean(v.expectedUpdatedAt),
+    );
+    if (!saved) fail("稿件已更新或当前不可编辑，请刷新核对", 409);
+    res.json({ id: saved.id, updatedAt: String(saved.version) });
+  });
+  app.post("/api/studio/posts", ...studio, g.limit, save);
+  app.put("/api/studio/posts/:id", ...studio, g.limit, save);
+  app.post(
+    "/api/studio/image/:target",
+    ...studio,
+    g.limit,
+    multer({
+      storage: multer.memoryStorage(),
+      limits: { fileSize: 400 * 1024, files: 1, parts: 3 },
+    }).single("image"),
+    handle(async (req, res) => {
+      const data = req.file?.buffer;
+      if (!data) fail("请选择图片");
+      const cover = req.params.target === "cover";
+      const ext = await verify(data, cover ? 300 : 400, cover ? 1600 : 1920);
+      const name = "studio-" + randomUUID() + "." + ext;
+      fs.mkdirSync(root, { recursive: true });
+      await fs.promises.writeFile(path.join(root, name), data!, { flag: "wx" });
+      run("INSERT INTO manuscript_images VALUES(?,?)", name, uid(req));
+      res.json({ url: "/uploads/" + name });
+    }),
+  );
+  app.get("/api/moderation", ...g.admin, preview(true), (req, res) => {
+    const query = clean(req.query.q).slice(0, 60);
+    res.json({
+      users: all(
+        "SELECT id,display_name name,EXISTS(SELECT 1 FROM writers WHERE user_id=users.id) writer FROM users WHERE status='active' AND (id=? OR instr(display_name,?)>0) ORDER BY writer DESC,id DESC LIMIT 50",
+        query,
+        query,
+      ),
+      posts: all(
+        "SELECT m.* FROM manuscripts m JOIN writers w ON w.user_id=m.user_id WHERE state='pending' ORDER BY id LIMIT 50",
+      ).map(manuscript),
+      rules: all("SELECT * FROM community_rules"),
+      pending: all(
+        "SELECT * FROM conversations WHERE state='pending' ORDER BY id LIMIT 50",
+      ).map((c) => ({
+        ...c,
+        images: all(
+          "SELECT name FROM community_media WHERE item=? ORDER BY rowid",
+          c.id,
+        ),
+      })),
+      reports: all(
+        "SELECT r.id,r.reason,r.item,c.parent,c.text,p.title FROM community_reports r JOIN conversations c ON c.id=r.item LEFT JOIN posts p ON p.id=c.article WHERE done=0 LIMIT 50",
+      ),
+    });
+  });
+  app.post(
+    "/api/moderation",
+    ...g.admin,
+    g.limit,
+    handle((req, res) => {
+      const { kind, id, version } = req.body || {},
+        reason = clean(req.body?.reason).slice(0, 250);
+      const actor = (req as any).user.username || "admin";
+      const promoted: string[] = [];
+      try {
+        db.transaction(() => {
+          if (kind === "block" || kind === "review" || kind === "forget") {
+            const word = fold(reason);
+            if (!word || word.length > 60) fail("请输入有效关键词");
+            if (kind === "forget")
+              run("DELETE FROM community_rules WHERE word=?", word);
+            else
+              run(
+                "INSERT OR REPLACE INTO community_rules VALUES(?,?)",
+                word,
+                kind,
+              );
+          } else {
+            if (!Number.isSafeInteger(id) || id <= 0) fail("无效编号");
+            if (["return", "reject", "remove"].includes(kind) && !reason)
+              fail("请填写处理理由");
+            if (kind === "grant" || kind === "revoke") {
+              if (!active(id)) fail("用户不存在");
+              if (kind === "grant")
+                run("INSERT OR IGNORE INTO writers VALUES(?)", id);
+              else {
+                run("DELETE FROM writers WHERE user_id=?", id);
+                run(
+                  "UPDATE manuscripts SET state='returned',reason='作者权限已撤销',version=version+1 WHERE user_id=? AND state='pending'",
+                  id,
+                );
+              }
+            } else if (kind === "approve" || kind === "return") {
+              const m = one(
+                "SELECT * FROM manuscripts WHERE id=? AND version=? AND state='pending'",
+                id,
+                clean(version),
+              );
+              if (!m || !writer(m.user_id) || !active(m.user_id))
+                fail("稿件已处理或权限已变化", 409);
+              let postId = null;
+              if (kind === "approve") {
+                const p = manuscript(m);
+                check(
+                  [
+                    p.title,
+                    p.summary,
+                    p.body.replace(/<[^>]*>/g, ""),
+                    p.tagsJSON,
+                    p.city,
+                    p.externalURL,
+                  ].join(" "),
+                );
+                for (const name of imagesIn(p, m.user_id)) {
+                  if (!fs.existsSync(path.join(uploads, name))) {
+                    try {
+                      fs.linkSync(
+                        path.join(root, name),
+                        path.join(uploads, name),
+                      );
+                    } catch (err: any) {
+                      if (err.code !== "EXDEV") throw err;
+                      fs.copyFileSync(
+                        path.join(root, name),
+                        path.join(uploads, name),
+                        fs.constants.COPYFILE_EXCL,
+                      );
+                    }
+                    promoted.push(name);
+                  }
+                }
+                postId = run(
+                  `INSERT INTO posts(slug,content_type,status,title,summary,body,cover_image_url,source_name,external_url,featured_event_id,city_zh,tags_json,published_at)
+ VALUES(?,'article','published',?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)`,
+                  "article-" + randomUUID(),
+                  p.title,
+                  p.summary,
+                  p.body,
+                  p.coverImageURL,
+                  p.sourceName,
+                  p.externalURL,
+                  p.featuredEventId,
+                  p.city,
+                  p.tagsJSON,
+                ).lastInsertRowid;
+                run(
+                  "UPDATE conversations SET user_id=? WHERE article=?",
+                  m.user_id,
+                  postId,
+                );
+              }
+              run(
+                "UPDATE manuscripts SET state=?,reason=?,post_id=?,version=version+1 WHERE id=?",
+                postId ? "published" : "returned",
+                reason,
+                postId,
+                id,
+              );
+            } else if (kind === "allow" || kind === "reject") {
+              const c = one(
+                "SELECT * FROM conversations WHERE id=? AND state='pending'",
+                id,
+              );
+              if (!c) fail("内容已处理", 409);
+              if (kind === "allow") check(c.topic + " " + c.text);
+              if (
+                kind === "allow" &&
+                (!active(c.user_id) ||
+                  !phone(c.user_id) ||
+                  (c.parent && !publicItem(c.parent)) ||
+                  (c.quote && !publicItem(c.quote)))
+              )
+                fail("用户或原帖状态已变化", 409);
+              run(
+                "UPDATE conversations SET state=?,reason=? WHERE id=?",
+                kind === "allow" ? "public" : "returned",
+                reason,
+                id,
+              );
+            } else if (kind === "dismiss" || kind === "remove") {
+              const r = one(
+                "UPDATE community_reports SET done=1 WHERE id=? AND done=0 RETURNING item",
+                id,
+              );
+              if (!r) fail("举报已处理", 409);
+              if (kind === "remove") {
+                run(
+                  "UPDATE posts SET status='archived',updated_at=CURRENT_TIMESTAMP WHERE id=(SELECT article FROM conversations WHERE id=?)",
+                  r.item,
+                );
+                run(
+                  "UPDATE conversations SET state='removed',reason=? WHERE id=?",
+                  reason,
+                  r.item,
+                );
+              }
+            } else fail("未知操作");
+          }
+          run(
+            "INSERT INTO community_audit(actor,decision,subject,reason) VALUES(?,?,?,?)",
+            actor,
+            kind,
+            id ?? null,
+            reason,
+          );
+        })();
+      } catch (e) {
+        for (const file of promoted)
+          fs.rmSync(path.join(uploads, file), { force: true });
+        throw e;
+      }
+      res.json({ ok: true });
+    }),
+  );
+}

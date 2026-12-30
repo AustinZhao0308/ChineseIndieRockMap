@@ -9,7 +9,7 @@ type RichTextEditorProps = {
   value: string;
   onChange: (value: string) => void;
   onUploadImage: () => void;
-  onOpenAssets: () => void;
+  onOpenAssets?: () => void;
 };
 
 const colors = ["#ffffff", "#ffb18a", "#ff4e00", "#fac86e", "#8fcb9b"];
@@ -123,7 +123,7 @@ const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(fun
       </div>
       <div className="rich-editor-group ml-auto">
         {toolbarButton("上传并插入图片", onUploadImage, <ImagePlus size={15} />)}
-        {toolbarButton("从素材库插入图片", onOpenAssets, <LibraryBig size={15} />)}
+        {onOpenAssets && toolbarButton("从素材库插入图片", onOpenAssets, <LibraryBig size={15} />)}
       </div>
     </div>
     <div

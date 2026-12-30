@@ -4,22 +4,24 @@ import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, CalendarDays, ExternalLink, MapPin, Pencil, Tag } from "lucide-react";
 import { Post, contentTypeMeta, formatPostDate, postStatus, statusMeta } from "../lib/content";
 
-export default function ContentPreviewPage() {
+export default function ContentPreviewPage({studio=false}:{studio?:boolean}) {
   const { id } = useParams();
-  const { adminToken } = useSession();
-  const { value, error, retry } = useResource<{ post: Post }>(id ? `/api/admin/posts/${id}` : null, adminToken);
+  const { adminToken,appToken } = useSession();
+  const library=studio?"/studio":"/admin/posts";
+  const { value, error, retry } = useResource<{ post: Post & {state?:string} }>(id ? `/api/${studio?"studio":"admin"}/posts/${id}` : null, studio?appToken:adminToken);
   const post = value?.post;
   if (error) return <main className="grid min-h-[100dvh] place-items-center bg-[#0a0502] px-5 text-sm text-red-200">{error} <button onClick={retry}>重试</button></main>;
   if (!post) return <main className="grid min-h-[100dvh] place-items-center bg-[#0a0502] text-sm text-white/42">正在生成预览...</main>;
 
-  const status = statusMeta[postStatus(post)];
+  const editable=!studio||["draft","returned"].includes(post.state||"");
+  const status = studio ? {label:({pending:"审核中",returned:"退回修改",published:"已发布"} as Record<string,string>)[post.state||""]||"草稿",className:"text-orange-200 border-orange-200/25"} : statusMeta[postStatus(post)];
   const paragraphs = post.body.split(/\n\s*\n/).map(text => text.trim()).filter(Boolean);
   const hasRichBody = /<\/?[a-z][^>]*>/i.test(post.body);
 
   return (
     <main className="min-h-[100dvh] wrap-anywhere bg-[#0a0502] pb-16 pt-[calc(5.2rem+env(safe-area-inset-top))] text-white sm:px-8 md:pt-28">
       <div className="mx-auto max-w-5xl px-5 sm:px-0">
-        <header className="flex items-center justify-between border-b border-white/[0.09] pb-5"><Link to={`/admin/posts/${post.id}/edit`} className="inline-flex items-center gap-2 text-sm text-white/52 transition-colors hover:text-white"><ArrowLeft size={16} />返回编辑</Link><Link to={`/admin/posts/${post.id}/edit`} className="inline-flex items-center gap-2 border border-white/10 px-3 py-2 text-xs text-white/70 transition-colors hover:bg-white/[0.07]"><Pencil size={14} />继续编辑</Link></header>
+        <header className="flex items-center justify-between border-b border-white/[0.09] pb-5"><Link to={studio?library:`${library}/${post.id}/edit`} className="inline-flex items-center gap-2 text-sm text-white/52 transition-colors hover:text-white"><ArrowLeft size={16} />{studio?"我的文章":"返回编辑"}</Link>{editable&&<Link to={`${library}/${post.id}/edit`} className="inline-flex items-center gap-2 border border-white/10 px-3 py-2 text-xs text-white/70 transition-colors hover:bg-white/[0.07]"><Pencil size={14} />继续编辑</Link>}</header>
         <div className="mt-10 grid gap-12 lg:grid-cols-[minmax(0,1fr)_220px]">
           <article>
             <div className="flex items-center gap-3"><span className={`border px-2 py-1 text-[11px] ${status.className}`}>{status.label}</span><span className="text-xs text-white/36">{contentTypeMeta[post.contentType].label}</span></div>

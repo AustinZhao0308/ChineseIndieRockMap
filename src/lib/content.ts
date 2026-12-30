@@ -51,8 +51,8 @@ export const emptyDraft = (contentType: ContentType = "article"): PostDraft => (
   updatedAt: null
 });
 
-export const tokenHeaders = (token: string | null) => {
-  if (!token || localStorage.getItem("adminToken") !== token) throw new Error("账号已切换，请重新打开页面。");
+export const tokenHeaders = (token: string | null, key = "adminToken") => {
+  if (!token || localStorage.getItem(key) !== token) throw new Error("账号已切换，请重新打开页面。");
   return { Authorization: `Bearer ${token}` };
 };
 

@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 type SessionUser = {
+  id?: number;
+  canWriteArticle?: boolean;
   role?: "admin" | "label" | "artist";
   username?: string;
   displayName?: string;

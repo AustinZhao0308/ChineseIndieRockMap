@@ -10,6 +10,8 @@ import type { EventDetail } from "./pages/EventPage";
 import SiteNav from "./components/SiteNav";
 import { SessionProvider, SessionStatus, useSession } from "./hooks/useSession";
 
+const Community = loadPage(() => import("./pages/Community"));
+const Workspace = loadPage(() => import("./pages/CommunityWorkspace"));
 const GenresPage = loadPage(() => import("./pages/GenresPage"));
 const MapPage = loadPage(() => import("./pages/MapPage"));
 const AdminPage = loadPage(() => import("./pages/AdminPage"));
@@ -94,6 +96,11 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/" element={<MapRoute />} />
+      <Route path="/community/:mode?/:value?" element={<Community />} />
+      <Route path="/studio" element={<Workspace />} />
+      <Route path="/studio/new" element={<Workspace><ContentEditorPage studio /></Workspace>} />
+      <Route path="/studio/:id/edit" element={<Workspace><ContentEditorPage studio /></Workspace>} />
+      <Route path="/studio/:id/preview" element={<Workspace><ContentPreviewPage studio /></Workspace>} />
       <Route path="/genres/:genre?" element={<GenresRoute />} />
       <Route path="/events" element={<EventsRoute />} />
       <Route path="/events/:slug" element={<EventRoute />} />
@@ -111,6 +118,7 @@ function AppRoutes() {
       <Route path="/admin/map-submissions" element={<Navigate to="/admin?tab=review" replace />} />
       <Route path="/admin/posts" element={<Navigate to="/admin?tab=posts" replace />} />
       <Route element={<RequireAdmin />}>
+        <Route path="/admin/community" element={<Workspace moderation />} />
         <Route path="/admin/music/preview/:slug" element={<ReleaseLandingPage preview />} />
         <Route path="/admin/posts/new" element={<ContentEditorPage key={search} />} />
         <Route path="/admin/posts/:id/edit" element={<ContentEditorPage />} />

@@ -7,11 +7,11 @@ const canvasBlob = (canvas: HTMLCanvasElement, type: string, quality: number) =>
 
 const outputName = (name: string, mime: string) => `${name.replace(/\.[^.]+$/, "") || "image"}.${mime === "image/jpeg" ? "jpg" : "webp"}`;
 
-export const compressImageForUpload = async (file: File, targetBytes = 260 * 1024) => {
+export const compressImageForUpload = async (file: File, targetBytes = 260 * 1024, limit = uploadLimitBytes, edge = maxDimension) => {
   if (!file.type.startsWith("image/")) throw new Error("请选择图片文件。");
   if (["image/gif", "image/svg+xml"].includes(file.type)) throw new Error("请上传 JPG、PNG、WebP 或 HEIC 图片。");
   if (file.size > sourceLimitBytes) throw new Error("图片原文件不能超过 12MB。");
-  if (file.size <= uploadLimitBytes) return file;
+  if (file.size <= limit && edge === maxDimension) return file;
 
   const bitmap = await createImageBitmap(file).catch(() => null);
   if (!bitmap) throw new Error("无法读取这张图片，请换一张 JPG、PNG 或 WebP 图片。");
@@ -26,7 +26,7 @@ export const compressImageForUpload = async (file: File, targetBytes = 260 * 102
   try {
     // WebKit may silently encode PNG when asked for WebP.
     const mime = (await canvasBlob(canvas, "image/webp", 0.8))?.type === "image/webp" ? "image/webp" : "image/jpeg";
-    const initialScale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
+    const initialScale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
     let width = Math.max(1, Math.round(bitmap.width * initialScale));
     let height = Math.max(1, Math.round(bitmap.height * initialScale));
     let smallest: Blob | null = null;
@@ -55,7 +55,7 @@ export const compressImageForUpload = async (file: File, targetBytes = 260 * 102
       height = Math.max(1, Math.round(height * nextScale));
     }
 
-    if (!smallest || smallest.size > uploadLimitBytes) throw new Error("图片压缩后仍超过 300KB，请换一张更简单或更小的图片。");
+    if (!smallest || smallest.size > limit) throw new Error(`图片压缩后仍超过 ${limit/1024}KB，请换一张更简单或更小的图片。`);
     return new File([smallest], outputName(file.name, mime), { type: mime, lastModified: Date.now() });
   } finally {
     bitmap.close();
