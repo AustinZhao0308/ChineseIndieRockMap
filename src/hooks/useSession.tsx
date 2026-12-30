@@ -1,7 +1,10 @@
+import {useLocation} from "react-router-dom";
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 type SessionUser = {
   id?: number;
+  isPlatformAdmin?: boolean;
+  personalAdmin?: boolean;
   phoneEnabled?: boolean;
   hasPhoneIdentity?: boolean;
   canWriteArticle?: boolean;
@@ -40,8 +43,10 @@ export function changeSession(key?: "adminToken" | "catbeerUserToken", token?: s
 }
 
 export function SessionProvider({ children, verify }: { children: ReactNode; verify: boolean }) {
-  const adminToken = useSyncExternalStore(subscribe, () => localStorage.getItem("adminToken"));
+  const staff = useSyncExternalStore(subscribe, () => localStorage.getItem("adminToken"));
   const appToken = useSyncExternalStore(subscribe, () => localStorage.getItem("catbeerUserToken"));
+  const path=useLocation().pathname;
+  const adminToken = !appToken || /^\/admin(?:\/|$)/i.test(path) ? staff : null;
   const key = adminToken ? "adminToken" : "catbeerUserToken";
   const token = adminToken || appToken;
   const [result, setResult] = useState<{ token: string; user: SessionUser | null } | null>(null);

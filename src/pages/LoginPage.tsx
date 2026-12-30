@@ -20,8 +20,8 @@ export default function LoginPage() {
   const [mode, setMode] = useState<"login" | "register">(searchParams.get("mode") === "register" ? "register" : "login");
   const redirect = searchParams.get("next") || "/";
   const next = /^\/(?![\\/])/.test(redirect) ? redirect : "/";
-  // A listener token cannot open a protected route, even for an identical username.
-  const workspace = /^\/(?:admin|label-workspace)(?:[/?#]|$)/i.test(next);
+  // The legacy entry remains available for administrators and shared accounts.
+  const workspace = searchParams.get("mode")==="legacy";
   // The previous entry already contains the province and selected public
   // item. Return to it without issuing a like on the listener's behalf.
   const fromMap = location.state?.fromMap === true && /^\/(?:\?|$)/.test(next) && window.history.state?.idx > 0;
@@ -183,8 +183,8 @@ export default function LoginPage() {
             </button>
           )}
           {!register && <div className="mt-4 text-center">
-            <Link aria-disabled={isSubmitting} onClick={event => { if (isSubmitting) event.preventDefault(); }} to={workspace ? "/login" : "/login?next=%2Fadmin"} className="inline-block py-2 text-sm text-white/60 hover:underline">
-              {workspace ? "听众登录" : "管理员和厂牌登录"}
+            <Link aria-disabled={isSubmitting} onClick={event => { if (isSubmitting) event.preventDefault(); }} to={workspace ? "/login?next="+encodeURIComponent(next) : "/login?mode=legacy&next="+encodeURIComponent(next==="/" ? "/admin" : next)} className="inline-block py-2 text-sm text-white/60 hover:underline">
+              {workspace ? "个人账号登录" : "原管理员和厂牌账号登录"}
             </Link>
           </div>}
           </>}

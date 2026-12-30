@@ -65,7 +65,7 @@ export default function PhoneForm({
       if (controller.signal.aborted) return;
       if (
         appToken !== localStorage.getItem("catbeerUserToken") ||
-        localStorage.getItem("adminToken")
+        (!appToken && localStorage.getItem("adminToken"))
       )
         return setError("账号已切换，请刷新页面。");
       if (!verify) {

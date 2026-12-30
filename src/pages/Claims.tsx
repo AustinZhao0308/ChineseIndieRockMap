@@ -1,3 +1,5 @@
+import { PlatformAccess } from "../components/PlatformAccess";
+import { useSession } from "../hooks/useSession";
 import { useState } from "react";
 import { useResource } from "../hooks/useResource";
 import { adminFetch } from "../lib/adminFetch";
@@ -124,14 +126,15 @@ function Selector({
 export function Claims({
   token,
   user,
-  close,
+  changed,
   admin = false,
 }: {
   token: string;
   user?: { id: number; nickname: string };
-  close?: () => void;
+  changed?: () => void;
   admin?: boolean;
 }) {
+  const session=useSession();
   const api = admin ? "/api/admin/claims" : "/api/account/claims";
   const {
     value: d,
@@ -160,6 +163,7 @@ export function Claims({
       const result = await r.json().catch(() => null);
       if (!r.ok || !result?.ok)
         throw Error(result?.error || "操作失败，请刷新重试");
+      changed?.();
       start(undefined);
       say(url === api ? "操作成功" : "已保存到地图");
       retry();
@@ -227,16 +231,8 @@ export function Claims({
             </div>
           </div>
         ))}
-      {user && (
-        <div className="flex justify-between items-center">
-          <b>
-            {user.nickname} · #{user.id}
-          </b>
-          <button className={button} onClick={close}>
-            收起
-          </button>
-        </div>
-      )}
+      {!admin && (session.user?.isPlatformAdmin ? <a className={primary} href="/admin">平台管理员 · 进入管理后台 ↗</a> :
+        <details><summary className="cursor-pointer py-2 text-stone-400">关联已有管理员账号</summary><PlatformAccess link/></details>)}
       {edit ? (
         <Manager
           {...edit}

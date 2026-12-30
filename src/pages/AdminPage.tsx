@@ -307,9 +307,11 @@ const adminNavGroups = [
     { tab: 'review', label: 'mapReview', icon: ClipboardCheck },
     { tab: 'community', label: 'communityReview', icon: ShieldCheck },
   ] },
-  { label: 'administration', items: [
-    { tab: 'accounts', label: 'manageAccounts', icon: Users },
+  { label: 'permissions', items: [
     { tab: 'app-users', label: 'appUsers', icon: ContactRound },
+    { tab: 'accounts', label: 'manageAccounts', icon: Users },
+  ] },
+  { label: 'administration', items: [
     { tab: 'assets', label: 'imageAssets', icon: ImageIcon },
     { tab: 'settings', label: 'settings', icon: KeyRound },
   ] },
@@ -485,8 +487,8 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     manageRehearsalRooms: '管理排练室',
     manageSpots: '管理地点',
     manageEvents: '管理演出',
-    manageAccounts: '厂牌与艺人账号',
-    appUsers: 'App 用户',
+    permissions:'账号与权限', manageAccounts: '厂牌与艺人',
+    appUsers: '用户与角色',
     imageAssets: '图片资源',
     settings: '设置',
     changePassword: '修改密码',
@@ -644,8 +646,8 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     manageRehearsalRooms: 'Manage Rehearsal Rooms',
     manageSpots: 'Manage Spots',
     manageEvents: 'Manage Events',
-    manageAccounts: 'Label and artist accounts',
-    appUsers: 'App users',
+    permissions:'Accounts & access', manageAccounts: 'Labels and artists',
+    appUsers: 'Users and roles',
     imageAssets: 'Image Assets',
     settings: 'Settings',
     changePassword: 'Change Password',
@@ -844,6 +846,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     xiaohongshu_url: '',
     label_account_id: '',
     // Account specific
+    membersOnly: true,
     account_type: 'artist',
     username: '',
     password: '',
@@ -1338,7 +1341,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       }
 
       if (activeTab === 'accounts') {
-        if (!isEditing && !payload.password.trim()) {
+        if (isEditing && payload.account_type==='label' && payload.membersOnly && !accounts.find(a=>a.id===currentId)?.membersOnly &&
+          !confirm('保存后会停用厂牌共享密码，并退出已登录的厂牌设备。确认已为成员绑定个人账号？')) return;
+        if (!isEditing && !payload.password.trim() && !(payload.account_type==='label' && payload.membersOnly)) {
           showMessage('Initial password is required for new accounts');
           return;
         }
@@ -1516,6 +1521,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       venue_id: item.venue_id || '',
       room_id: item.room_id || '',
       spot_id: item.spot_id || '',
+      membersOnly: !!item.membersOnly,
       account_type: item.account_type || 'artist',
       username: item.username || '',
       password: '',
@@ -1580,7 +1586,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       province_id: '', province_zh: '', city_id: '', city_zh: '',
       band_id: '', venue_id: '', room_id: '', spot_id: '', name: '', name_zh: '', genre: '', type: '',
       label_account_id: isLabelEditor && currentUser?.accountId ? String(currentUser.accountId) : '',
-      account_type: 'artist', username: '', password: '', display_name: '', logo_url: '', contact_name: '', linked_entity_id: '', notes: '',
+      membersOnly:true, account_type: 'artist', username: '', password: '', display_name: '', logo_url: '', contact_name: '', linked_entity_id: '', notes: '',
       netease_url: '', xiaohongshu_url: '', social_url: '', ticket_url: '',
       slug: '', title: '', date_str: '', location: '', organizer: '', status: tab === 'accounts' ? 'active' : 'on_sale', is_active: false, lineup: [], stops: [createEmptyStop(0, 'single')], qr_codes: [],
       address: '', capacity: '', equipment: '', price_info: '', business_hours: '', intro: '', image_url: '', contact_info: ''
@@ -1827,7 +1833,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           <ContentAdminPanel />
         ) : activeTab === 'players' ? (
           <AlbumPlayersAdminPanel token={token || ''} />
-        ) : activeTab === 'settings' ? (
+        ) : activeTab === 'settings' && currentUser?.personalAdmin ? <p>请在个人账号中修改密码。</p> : activeTab === 'settings' ? (
           <div className="bg-[#1a1a1a] p-6 rounded-2xl border border-white/10 max-w-md">
             <h2 className="text-xl mb-6 font-medium flex items-center gap-2">
               <KeyRound size={20} className="text-[#ff4e00]" />
@@ -2053,6 +2059,10 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                         <th scope="row" className="col-span-2 min-w-0 font-medium @[48rem]:px-3 @[48rem]:py-3 @[48rem]:pl-4">
                           <span className="block wrap-anywhere @[48rem]:max-w-48">{account.display_name}</span>
                           <span className="mt-0.5 block wrap-anywhere font-mono text-xs text-white/50">@{account.username}</span>
+                          {account.account_type==='label' && <div className="mt-1 space-y-1 text-xs text-stone-400">
+                            <span>{account.membersOnly?'仅成员管理':'保留独立登录'}</span>
+                            <div>{account.members?.map((m:{name:string,id:number})=>m.name+' #'+m.id).join(' · ')||'暂未绑定成员'}</div>
+                          </div>}
                         </th>
                         <td className="whitespace-nowrap @[48rem]:px-3 @[48rem]:py-3">{t(account.account_type === 'label' ? 'labelAccount' : 'artistAccount')}</td>
                         <td className="whitespace-nowrap @[48rem]:px-3 @[48rem]:py-3">
@@ -2454,9 +2464,11 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                     <Field label={t('username')}>
                       <input required placeholder="e.g. maybe-mars" value={formData.username} onChange={e => setFormData({...formData, username: e.target.value})} className={inputClass} />
                     </Field>
-                    <Field label={isEditing ? t('newPasswordKeep') : t('initialPassword')}>
+                    {formData.account_type==='label' && <label className="text-sm self-center"><input type="checkbox" checked={!!formData.membersOnly} onChange={e=>setFormData({...formData,membersOnly:e.target.checked,password:''})}/> 仅限个人账号管理
+                      <span className="block mt-1 text-xs text-white/55">勾选保存后原厂牌密码失效。请在「用户与角色」绑定成员。</span></label>}
+                    {!(formData.account_type==='label' && formData.membersOnly) && <Field label={isEditing ? t('newPasswordKeep') : t('initialPassword')}>
                       <input type="password" required={!isEditing} placeholder={isEditing ? t('newPasswordKeep') : t('initialPassword')} value={formData.password} onChange={e => setFormData({...formData, password: e.target.value})} autoComplete="new-password" className={inputClass} />
-                    </Field>
+                    </Field>}
                   </div>
                   <Field label={t('displayName')}>
                     <input required placeholder="e.g. Maybe Mars / 兵马司" value={formData.display_name} onChange={e => setFormData({...formData, display_name: e.target.value})} className={inputClass} />

@@ -23,7 +23,7 @@ export default function SiteNav() {
   const { user, adminToken, appToken, failed, retry } = useSession();
   const isAdmin = adminToken && user?.role === "admin";
   const isLabel = adminToken && user?.role === "label";
-  const navItems = isAdmin
+  const navItems = isAdmin || user?.isPlatformAdmin
     ? [...baseNavItems, { to: "/admin", label: "管理后台", match: (path: string) => path === "/admin" || path.startsWith("/admin/") }]
     : isLabel
       ? [...baseNavItems, { to: "/label-workspace", label: "厂牌工作台", match: (path: string) => path === "/label-workspace" }]

@@ -1,3 +1,4 @@
+import {accountAccess} from './server/access';
 import {createSessions} from './server/sessions';
 import {metrics} from './server/metrics';
 import { selectedGenres } from "./src/genres/selection";
@@ -524,9 +525,10 @@ if (countVenues.count === 0) {
 }
 
 const sessions = createSessions(db);
+const access = accountAccess(db,sessions,JWT_SECRET);
 const activeAdmin = db.prepare("SELECT 1 FROM admin_users WHERE username=? AND status='active'");
 const validStaff = (user:any, token:string) => ['admin','label','artist'].includes(user.role)
-  && (user.role!=='admin'||activeAdmin.get(user.username)) && sessions.valid(user,token);
+  && (user.role!=='admin'||(user.accessId ? access.valid(user) : activeAdmin.get(user.username))) && sessions.valid(user,token);
 // Middleware to verify JWT
 const authenticateToken = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   const authHeader = req.headers['authorization'];
@@ -638,6 +640,7 @@ const getPublicAppUser = (userId: number) => {
   `).get(userId) as any;
 
   if (!user || user.status !== 'active') return null;
+  const platform = access.role(userId);
   return {
     id: user.id,
     displayName: user.display_name,
@@ -645,6 +648,8 @@ const getPublicAppUser = (userId: number) => {
     username: user.username || null,
     hasAppleIdentity: Boolean(user.has_apple_identity),
     hasPhoneIdentity: !!db.prepare("SELECT 1 FROM auth_identities WHERE provider='phone' AND user_id=?").get(userId),
+    isPlatformAdmin: !!platform,
+    personalAdmin: platform?.admin_id === null,
     phoneEnabled: !!smsProvider,
     canWriteArticle: !!db.prepare('SELECT 1 FROM writers WHERE user_id=?').get(userId)
   };
@@ -707,6 +712,7 @@ const verifyAppleIdentityToken = async (identityToken: string) => {
 
 const publicUserFromToken = (user: any) => ({
   role: user?.role,
+  personalAdmin: user?.accessId ? !access.role(user.memberId)?.admin_id : undefined,
   username: user?.username,
   displayName: user?.displayName,
   accountId: user?.accountId,
@@ -955,6 +961,8 @@ function validateEventReferences(lineup: any[], stops: any[]) {
 const toPublicAccount = (account: any) => {
   return {
     id: account.id,
+    membersOnly: Boolean(account.membersOnly),
+    members: JSON.parse(account.members),
     account_type: account.account_type,
     username: account.username,
     display_name: account.display_name,
@@ -999,9 +1007,10 @@ app.post('/api/session/logout', (req,res) => {
   }
   res.json({success:true});
 });
+access.register(app,requireAppUser,[authenticateToken,requireAdmin,requireRecent],rateLimit(10,10*60*1000));
 app.post('/api/session/confirm',authenticateToken,requireAdmin,adminLoginRateLimit,asyncRoute(async(req,res)=>{
   const p=(req as any).claims;
-  const row=db.prepare("SELECT password_hash FROM admin_users WHERE username=? AND status='active'").get(p.username) as any;
+  const row=p.accessId ? {password_hash:access.role(p.memberId)?.hash} : db.prepare("SELECT password_hash FROM admin_users WHERE username=? AND status='active'").get(p.username) as any;
   if(!row || typeof req.body?.password!=='string' || !await bcrypt.compare(req.body.password,row.password_hash))
     return res.status(400).json({error:'管理员密码不正确'});
   sessions.confirm(p.sid);
@@ -1012,15 +1021,15 @@ app.get('/api/admin/sessions',authenticateToken,requireAdmin,(req,res)=>{
   const p=(req as any).claims, now=Date.now();
   res.json(db.prepare(`SELECT id,client,created,seen,sid=? AS current FROM login_sessions
     WHERE principal=? AND revoked=0 AND expires>? AND seen+idle>? ORDER BY seen DESC`)
-    .all(p.sid,'admin:'+p.username,now,now));
+    .all(p.sid,sessions.principal(p),now,now));
 });
 app.post('/api/admin/sessions/revoke',authenticateToken,requireAdmin,requireRecent,(req,res)=>{
   const p=(req as any).claims;
   const id=req.body?.id;
   if(id!=='all' && !Number.isSafeInteger(id)) return res.sendStatus(400);
-  if(id==='all') sessions.revokeAll('admin:'+p.username);
+  if(id==='all') sessions.revokeAll(sessions.principal(p));
   else db.prepare("UPDATE login_sessions SET revoked=1 WHERE principal=? AND id=?")
-    .run('admin:'+p.username,id);
+    .run(sessions.principal(p),id);
   res.json({success:true});
 });
 app.post('/api/moderation', (req,res,next)=>{
@@ -1055,7 +1064,7 @@ app.post('/api/login', adminLoginRateLimit, asyncRoute(async (req, res) => {
     ? db.prepare('SELECT * FROM accounts WHERE username = ? AND status = ?').get(normalizedUsername, 'active') as any
     : null;
 
-  if (account && await bcrypt.compare(password, account.password_hash)) {
+  if (account && account.password_hash !== '!members-only' && await bcrypt.compare(password, account.password_hash)) {
     if (!db.prepare("SELECT 1 FROM accounts WHERE id=? AND status='active' AND password_hash=?").get(account.id,account.password_hash))
       return res.status(401).json({error:'请重新登录'});
     const role = account.account_type === 'label' ? 'label' : 'artist';
@@ -1640,16 +1649,23 @@ app.get('/api/events/archive', (req, res) => {
   }
 });
 
+const mapRegions: Region[] = JSON.parse(fs.readFileSync(new URL('./public/provincecity.json', import.meta.url), 'utf8'))['地区'];
+claims(app, db, mapRegions, requireAppUser, [authenticateToken, requireAdmin], requireRecent, rateLimit(30, 60 * 1000));
+
 const adminAppUsersPageSize = 50;
 const listAdminAppUsers = db.prepare(`
   SELECT
     users.id,
     users.display_name AS nickname,
+    EXISTS(SELECT 1 FROM auth_identities WHERE user_id=users.id AND provider='phone') hasPhone,
+    EXISTS(SELECT 1 FROM writers WHERE user_id=users.id) writer,
+    (SELECT group_concat(d.name,' · ') FROM identity_requests r JOIN identity_directory d ON d.kind=r.kind AND d.id=r.target WHERE r.user_id=users.id AND r.state='approved') organizations,
+    EXISTS(SELECT 1 FROM active_platform_roles WHERE user_id=users.id) isPlatformAdmin,
     strftime('%Y-%m-%dT%H:%M:%SZ', users.created_at) AS registeredAt,
     EXISTS(SELECT 1 FROM password_credentials WHERE user_id = users.id) AS hasPassword,
     EXISTS(SELECT 1 FROM auth_identities WHERE user_id = users.id AND provider = 'apple') AS hasApple
   FROM users
-  WHERE users.status = 'active' AND (@query = '' OR instr(lower(users.display_name), lower(@query)) > 0)
+  WHERE users.status = 'active' AND (@query = '' OR instr(lower(users.display_name), lower(@query)) > 0 OR CAST(users.id AS TEXT)=@query)
   ORDER BY users.created_at DESC, users.id DESC
   LIMIT @limit OFFSET @offset
 `);
@@ -1665,6 +1681,7 @@ app.get('/api/admin/app-users', authenticateToken, requireAdmin, (req, res) => {
   const rows = listAdminAppUsers.all({ query, limit: adminAppUsersPageSize + 1, offset }) as {
     id: number;
     nickname: string;
+    isPlatformAdmin: number;
     registeredAt: string | null;
     hasPassword: number;
     hasApple: number;
@@ -1673,6 +1690,7 @@ app.get('/api/admin/app-users', authenticateToken, requireAdmin, (req, res) => {
   res.json({
     users: rows.slice(0, adminAppUsersPageSize).map(user => ({
       ...user,
+      isPlatformAdmin:Boolean(user.isPlatformAdmin),
       hasPassword: Boolean(user.hasPassword),
       hasApple: Boolean(user.hasApple),
     })),
@@ -1683,7 +1701,10 @@ app.get('/api/admin/app-users', authenticateToken, requireAdmin, (req, res) => {
 app.get('/api/accounts', authenticateToken, requireAdmin, (_req, res) => {
   const accounts = db
     .prepare(`
-      SELECT id, account_type, username, display_name, logo_url, contact_name, contact_info, linked_entity_id, status, notes, created_at, updated_at
+      SELECT id, password_hash='!members-only' AS membersOnly,
+        (SELECT json_group_array(json_object('id',u.id,'name',u.display_name))
+          FROM identity_requests r JOIN users u ON u.id=r.user_id AND u.status='active'
+          WHERE r.kind='label' AND r.state='approved' AND r.target=accounts.id) AS members, account_type, username, display_name, logo_url, contact_name, contact_info, linked_entity_id, status, notes, created_at, updated_at
       FROM accounts
       ORDER BY updated_at DESC, id DESC
     `)
@@ -1706,12 +1727,12 @@ app.post('/api/accounts', authenticateToken, requireAdmin, requireRecent, async 
     notes
   } = req.body;
 
-  if (!hasText(username) || !hasText(display_name) || !hasText(password)) {
+  if (!hasText(username) || !hasText(display_name) || (account_type !== 'label' && !hasText(password))) {
     return res.status(400).json({ error: 'Username, display name, and initial password are required.' });
   }
 
   try {
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = hasText(password) && !(account_type==='label' && req.body.membersOnly===true) ? await bcrypt.hash(password, 10) : '!members-only';
     const info = db.prepare(`
       INSERT INTO accounts (account_type, username, display_name, password_hash, logo_url, contact_name, contact_info, linked_entity_id, status, notes, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -1753,8 +1774,11 @@ app.put('/api/accounts/:id', authenticateToken, requireAdmin, requireRecent, asy
 
   try {
     if (password != null && typeof password !== 'string') return res.status(400).json({ error: 'Invalid password.' });
-    const passwordHash = hasText(password) ? await bcrypt.hash(password, 10) : null;
-    const existing=db.prepare('SELECT account_type FROM accounts WHERE id=?').get(req.params.id) as any;
+    const passwordHash = account_type==='label' && req.body.membersOnly===true ? '!members-only'
+      : hasText(password) ? await bcrypt.hash(password, 10) : null;
+    const existing=db.prepare("SELECT account_type,password_hash='!members-only' AS membersOnly FROM accounts WHERE id=?").get(req.params.id) as any;
+    if (existing?.membersOnly && !passwordHash && (req.body.membersOnly===false || account_type!=='label'))
+      return res.status(400).json({error:'启用独立登录时需要设置新密码'});
     const result = db.prepare(`
       UPDATE accounts SET
         account_type = ?, username = ?, display_name = ?, password_hash = COALESCE(?, password_hash),
@@ -1791,6 +1815,7 @@ app.post('/api/admin/password', authenticateToken, async (req, res) => {
 
   try {
     const user = (req as any).user;
+    if (user.personalAdmin) return res.status(403).json({error:'请在个人账号中修改密码'});
     const table = user.role === 'admin' ? 'admin_users' : 'accounts';
     const row = user.role === 'admin'
       ? db.prepare('SELECT id, password_hash FROM admin_users WHERE username = ?').get(user.username) as any
@@ -1921,8 +1946,6 @@ app.delete('/api/upload', authenticateToken, (req, res) => {
 });
 
 // Bands API
-const mapRegions: Region[] = JSON.parse(fs.readFileSync(new URL('./public/provincecity.json', import.meta.url), 'utf8'))['地区'];
-claims(app, db, mapRegions, requireAppUser, [authenticateToken, requireAdmin], requireRecent, rateLimit(30, 60 * 1000));
 
 const submissionLimit = rateLimit(15, 10 * 60 * 1000);
 const publicationTargets = {

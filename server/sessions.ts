@@ -5,6 +5,7 @@ import type Database from "better-sqlite3";
 const day = 86400000;
 type Claims = jwt.JwtPayload & { role: string };
 function principal(p: Claims) {
+  if (p.role === "admin" && p.delegated) return "delegated:" + p.accessId;
   if (p.role === "admin") return "admin:" + p.username;
   if (p.role === "user") return "user:" + p.userId;
   return "account:" + p.accountId;
@@ -99,6 +100,7 @@ export function createSessions(db: Database.Database, now = Date.now) {
     ).run(owner, except);
   });
   return {
+    principal,
     issue,
     valid,
     recent: (sid: string) =>

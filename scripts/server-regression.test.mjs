@@ -831,3 +831,67 @@ test('claims require approval, scope writes by identity and revoke immediately',
   db.prepare("UPDATE accounts SET status='disabled' WHERE id=?").run(target);
   await manage({...owner,action:'edit',band:created.id},403);
 });
+
+test('personal accounts require explicit staff verification; revocation and logout invalidate elevated sessions', async () => {
+  const bcrypt = (await import('bcryptjs')).default;
+  const password=randomUUID(), staffPassword=randomUUID();
+  const post=(path,token,body,status=200)=>request(path,{token,body,status,method:'POST'});
+  const register=username=>post('/auth/password/register',null,{username,password},201);
+  const first=await register('firstAdmin'), second=await register('secondAdmin');
+  db.prepare("INSERT INTO admin_users(username,display_name,password_hash) VALUES(?,?,?)")
+    .run('operator','operator',bcrypt.hashSync(staffPassword,4));
+  const link={action:'link',username:'operator',password:staffPassword};
+  const platform='/account/platform';
+  await post(platform,first.token,{...link,password},403);
+  await post(platform,first.token,link);
+  await post(platform,second.token,link,409);
+  assert.equal((await request('/account/me',{token:first.token})).user.isPlatformAdmin,true);
+  await request('/admin/claims',{token:first.token,status:403});
+  const {token}=await post(platform,first.token,{action:'enter',password:staffPassword});
+  const update=(action,actor=token,status=200)=>post('/admin/platform',actor,{action,userId:second.user.id},status);
+  await update('grant');
+  const enter=()=>post(platform,second.token,{action:'enter',password});
+  const delegated=await enter();
+  await request('/admin/claims',{token:delegated.token});
+  await update('revoke',delegated.token,403);
+  await update('revoke');
+  await request('/me',{token:delegated.token,status:401});
+  await update('grant');
+  await request('/me',{token:delegated.token,status:401});
+  const fresh=await enter();
+  await post('/session/logout',second.token,{});
+  await request('/me',{token:fresh.token,status:401});
+  await post('/admin/platform',token,{action:'revoke',userId:first.user.id});
+  await request('/me',{token,status:401});
+  assert.equal((await request('/account/me',{token:first.token})).user.isPlatformAdmin,false);
+});
+
+test('member-only labels retain their organization and cannot sign in with old credentials',async()=>{
+  const password=randomUUID();
+  const body={username:'legacyorg',account_type:'label',display_name:'共享厂牌'};
+  const {id}=await request('/accounts',{token:admin,method:'POST',body:{...body,password}});
+  const login=status=>request('/login',{method:'POST',body:{username:body.username,password},status});
+  const original=await login(200);
+  await request('/accounts/'+id,{token:admin,method:'PUT',body:{...body,membersOnly:true}});
+  await login(401);
+  await request('/me',{token:original.token,status:401});
+  assert.equal((await request('/accounts',{token:admin})).find(row=>row.id===id).membersOnly,true);
+});
+
+test('a members-only label can be managed by two listeners independently', async () => {
+  const {id}=await request('/accounts',{token:admin,method:'POST',body:{
+    username:'orgwithoutpassword',display_name:'独立厂牌',account_type:'label',membersOnly:true,
+  }});
+  const users=['成员甲','成员乙'].map(name=>db.prepare('INSERT INTO users(display_name) VALUES(?)').run(name).lastInsertRowid);
+  const manage=(userId,action)=>request('/admin/claims',{token:admin,method:'POST',body:{userId,action,kind:'label',target:id}});
+  const members=async()=> (await request('/accounts',{token:admin})).find(row=>row.id===id).members.map(m=>m.id).sort();
+  for(const user of users)await manage(user,'bind');
+  assert.deepEqual(await members(),[...users].sort());
+  await manage(users[0],'unbind');
+  assert.deepEqual(await members(),[users[1]]);
+  const token=jwt.sign({role:'user',userId:users[1]},userKey);
+  const state=await request('/account/claims',{token});
+  assert.equal(state.bound[0].managed,1);
+  assert.equal(state.platformAdmin,false);
+  assert.equal((await request('/admin/app-users?q='+users[1],{token:admin})).users.find(u=>u.id===users[1]).organizations,'独立厂牌');
+});

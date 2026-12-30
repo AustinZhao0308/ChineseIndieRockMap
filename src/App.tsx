@@ -1,3 +1,4 @@
+import {PlatformAccess} from "./components/PlatformAccess";
 import { useEffect, Component, type ReactNode } from "react";
 import { BrowserRouter, Link, Navigate, Routes, Route, Outlet, matchPath, useLocation, useParams } from "react-router-dom";
 import { useRouteScroll } from "./hooks/useRouteScroll";
@@ -10,6 +11,7 @@ import type { EventDetail } from "./pages/EventPage";
 import SiteNav from "./components/SiteNav";
 import { SessionProvider, SessionStatus, useSession } from "./hooks/useSession";
 
+const IdentityPanel = loadPage(async()=>({default:(await import("./pages/Claims")).Claims}));
 const Community = loadPage(() => import("./pages/Community"));
 const Workspace = loadPage(() => import("./pages/CommunityWorkspace"));
 const GenresPage = loadPage(() => import("./pages/GenresPage"));
@@ -42,7 +44,7 @@ export default function App() {
 
 function usePageView(path:string, skip:boolean) {
   useEffect(()=>{
-    if(skip||/^\/(admin|label-workspace|login)/.test(path)||localStorage.getItem('adminToken'))return;
+    if(skip||/^\/(admin|label-workspace|login)/.test(path)||(localStorage.getItem('adminToken')&&!localStorage.getItem('catbeerUserToken')))return;
     const timer=setTimeout(()=>{
       const token=localStorage.getItem('catbeerUserToken');
       if(!crypto.randomUUID)return;
@@ -108,8 +110,16 @@ function LabelRoute() {
 }
 
 function AppRoutes() {
-  const { adminToken } = useSession();
-  const { search } = useLocation();
+  const { adminToken, appToken, user } = useSession();
+  const { search, pathname } = useLocation();
+  if(appToken && pathname==="/label-workspace") return <main className="max-w-3xl mx-auto px-5 pt-28 pb-16"><IdentityPanel key={appToken} token={appToken}/></main>;
+  if (appToken && !adminToken && /^\/admin(?:\/|$)/i.test(pathname)) {
+    if(!user)return <SessionStatus/>;
+    if(user.isPlatformAdmin)return <main className="mx-auto max-w-sm px-5 pt-32"><h1 className="mb-5 text-2xl font-bold">管理后台</h1><PlatformAccess key={appToken}/></main>;
+    return <main className="mx-auto max-w-sm px-5 pt-32"><h1 className="text-xl">当前账号没有后台权限</h1>
+      <Link className="block py-4 text-orange-200" to="/label-workspace">身份认领与管理</Link>
+      <Link to={"/login?mode=legacy&next="+encodeURIComponent(pathname+search)}>原管理员账号登录</Link></main>;
+  }
   return (
     <Routes>
       <Route path="/" element={<MapRoute />} />

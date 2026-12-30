@@ -101,6 +101,8 @@ export function claims(
       identities = bound(u);
     const label = identities.some((d) => d.kind === "label" && d.managed);
     res.json({
+      platformAdmin: !!one(`SELECT 1 FROM active_platform_roles WHERE user_id=?`,u),
+      writer: !!one("SELECT 1 FROM writers WHERE user_id=?",u),
       bound: identities,
       options: directory(),
       requests: all(
