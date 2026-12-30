@@ -1,3 +1,4 @@
+import {saveLineup,splitLineup} from "../lib/showLineup";
 import {adminFetch} from '../lib/adminFetch';
 import GenrePicker from "../genres/GenrePicker";
 import { RecordEditSection, inputClass } from "../components/RecordEditSection";
@@ -63,7 +64,7 @@ type EventStopForm = {
   label: string;
   start_at: string;
   venue_id: string;
-  guestBandIds: string[];
+  guestBandIds: string[]; poster_url?: string;
   price_text: string;
   tickets: EventTicketForm[];
   recap_photos: EventRecapPhotoForm[];
@@ -104,7 +105,7 @@ type AdminLanguage = 'zh' | 'en';
 type EventMode = 'single' | 'tour';
 
 const createEmptyStop = (index: number, mode: EventMode = 'tour'): EventStopForm => ({
-  id: '',
+  id: mode === 'tour' ? crypto.randomUUID() : '',
   label: mode === 'single' ? '' : `第 ${index + 1} 站`,
   start_at: '',
   venue_id: '',
@@ -135,6 +136,7 @@ const normalizeStopsForForm = (stops: any): EventStopForm[] => {
     label: stop.label || `第 ${index + 1} 站`,
     start_at: stop.start_at || '',
     venue_id: String(stop.venue_id ?? ''),
+    poster_url: stop.poster_url,
     guestBandIds: eventBandIds(stop.guestBandIds ?? stop.guest_band_ids),
     price_text: stop.price_text || stop.priceText || '',
     tickets: Array.isArray(stop.tickets)
@@ -255,7 +257,7 @@ const cleanEventStopsForSave = (stops: EventStopForm[]) => {
       label: stop.label || (isTour ? `第 ${index + 1} 站` : '演出现场'),
       start_at: stop.start_at,
       venue_id: stop.venue_id,
-      guestBandIds: stop.guestBandIds || [],
+      poster_url: stop.poster_url || undefined,
       price_text: stop.price_text,
       tickets: stop.tickets,
       recap_photos: recapPhotos,
@@ -403,25 +405,21 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     venue: '演出场地',
     venueHint: '选择场地后自动使用场地库城市与地址',
     priceText: '票价 / 时间说明',
-    guestBands: '嘉宾乐队',
     tickets: '购票链接',
     addTicket: '增加购票',
     recapPhotos: '回顾照片',
     addPhoto: '增加照片',
     recapVideo: 'B站回顾视频',
     mainLineup: '演出阵容',
-    mainLineupHelp: '主要演出乐队在这里配置；嘉宾在演出信息中配置，多站巡演可按站点配置。',
-    noMainLineup: '尚未选择主要阵容。',
+    noMainLineup: '尚未选择演出阵容。',
     addBand: '+ 添加乐队',
     searchBand: '搜索乐队名称 / ID...',
-    addGuest: '+ 添加嘉宾',
-    searchGuest: '搜索嘉宾乐队...',
     autoDate: '自动日期',
     autoLocation: '自动地点',
     autoAddress: '自动地址',
     autoEmpty: '将由演出时间与场地自动生成',
     singleHelp: '适合只有一站的专场、联合演出或活动。前台会按单场信息展示，不出现巡演站点样式。',
-    tourHelp: '适合多城市或多场次巡演。每一站可以独立配置场地、嘉宾、票务与回顾。',
+    tourHelp: '适合多城市或多场次巡演。每一站可以独立配置场地、阵容、票务与回顾。',
     slug: '链接标识',
     eventTitle: '活动标题',
     label: '厂牌（可选）',
@@ -562,25 +560,21 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     venue: 'Venue',
     venueHint: 'Venue city and address are pulled from the venue database.',
     priceText: 'Price / Time Notes',
-    guestBands: 'Guest Bands',
     tickets: 'Tickets',
     addTicket: 'Add Ticket',
     recapPhotos: 'Recap Photos',
     addPhoto: 'Add Photo',
     recapVideo: 'Bilibili Recap Video',
     mainLineup: 'Lineup',
-    mainLineupHelp: 'Configure main performers here. Guests live in show details, and tours can set guests per stop.',
     noMainLineup: 'No main lineup bands selected.',
     addBand: '+ Add Band',
     searchBand: 'Search band by name / ID...',
-    addGuest: '+ Add Guest',
-    searchGuest: 'Search guest band...',
     autoDate: 'Auto Date',
     autoLocation: 'Auto Location',
     autoAddress: 'Auto Address',
     autoEmpty: 'Generated from show time and venue',
     singleHelp: 'For one-off shows, showcases, and single-city events. The public page will avoid tour-style stop layouts.',
-    tourHelp: 'For multi-city or multi-show tours. Each stop can have its own venue, guests, tickets, and recap.',
+    tourHelp: 'For multi-city or multi-show tours. Each stop can have its own venue, lineup, tickets, and recap.',
     slug: 'Slug',
     eventTitle: 'Event Title',
     label: 'Label (optional)',
@@ -779,7 +773,6 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const [confirmDeleteAssetUrl, setConfirmDeleteAssetUrl] = useState<string | null>(null);
   const [lineupDay, setLineupDay] = useState(0);
   const [lineupBandQuery, setLineupBandQuery] = useState('');
-  const [guestBandQueries, setGuestBandQueries] = useState<Record<number, string>>({});
   const [adminLanguage, setAdminLanguage] = useState<AdminLanguage>(() => (localStorage.getItem('adminLanguage') === 'en' ? 'en' : 'zh'));
   const [eventMode, setEventModeState] = useState<EventMode>('single');
   const t = (key: string) => adminCopy[adminLanguage][key] || key;
@@ -1044,7 +1037,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       return null;
     }
 
-    const fileToUpload = await compressImageForUpload(file, uploadLimitBytes).catch(() => file);
+    const fileToUpload = await compressImageForUpload(file, uploadLimitBytes).catch(err => {showMessage(err.message,'error');return null;});
+    if (!fileToUpload) return null;
     if (signal.aborted || localStorage.getItem('adminToken') !== token) return null;
     if (fileToUpload.size > uploadLimitBytes) {
       showMessage(t('compressedImageTooLarge'), 'error');
@@ -1200,7 +1194,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       label_account_id: source.label_account_id,
       status: source.status,
       is_active: source.is_active,
-      lineup: source.lineup,
+      lineup: saveLineup(source.lineup,cleanEventStopsForSave(source.stops)),
       stops: cleanEventStopsForSave(source.stops),
       qr_codes: cleanQrCodesForSave(source.qr_codes)
     };
@@ -1215,12 +1209,11 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       const parsed = JSON.parse(eventJsonInput);
       const nextStops = normalizeStopsForForm(parsed.stops);
       const lineup = Array.isArray(parsed.lineup) ? parsed.lineup.map((day: any) => ({
-        day: day.day || '全站阵容',
+        stopId: day.stopId, day: day.day || '全站阵容',
         bandIds: eventBandIds(day.bandIds)
       })) : [];
       setLineupDay(0);
       setLineupBandQuery('');
-      setGuestBandQueries({});
       setEventModeState(nextStops.length > 1 ? 'tour' : 'single');
       setFormData(prev => ({
         ...prev,
@@ -1236,7 +1229,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         label_account_id: parsed.label_account_id || '',
         status: parsed.status || 'on_sale',
         is_active: isFeaturedEvent(parsed.is_active),
-        lineup,
+        lineup: splitLineup(lineup,nextStops),
         stops: nextStops.length ? nextStops : [createEmptyStop(0, 'single')],
         qr_codes: normalizeQrCodesForForm(parsed.qr_codes || parsed.qrCodes)
       }));
@@ -1366,11 +1359,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           return;
         }
 
-        // A label may retain existing guest acts from other labels. New choices stay scoped.
         const availableActs = new Set(bands.map(band => String(band.band_id)));
         const unknownBandId = payload.lineup
           .flatMap((day: { bandIds: string[] }) => day.bandIds || [])
-          .concat(payload.stops.flatMap((stop: EventStopForm) => stop.guestBandIds || []))
           .find((bandId: string) => !availableActs.has(bandId) && !(isLabelEditor && savedEventActs.current.has(bandId)));
         if (unknownBandId) {
           showMessage(`Unknown band ID: ${unknownBandId}`);
@@ -1380,6 +1371,10 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         payload.description = payload.intro;
         Object.assign(payload, buildEventLegacyFields(payload, venues));
         payload.stops = cleanEventStopsForSave(payload.stops);
+        if(new Set(payload.stops.map((s:EventStopForm)=>s.id)).size!==payload.stops.length) {
+          showMessage('场次标识重复，请区分各站名称');return;
+        }
+        payload.lineup = saveLineup(payload.lineup,payload.stops);
         payload.qr_codes = cleanQrCodesForSave(payload.qr_codes);
       }
 
@@ -1481,14 +1476,13 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
 
     setLineupDay(0);
     setLineupBandQuery('');
-    setGuestBandQueries({});
     let parsedLineup: { day: string; bandIds: string[] }[] = [];
     if (item.lineup) {
       try {
         parsedLineup = typeof item.lineup === 'string' ? JSON.parse(item.lineup) : item.lineup;
         // If it's already populated with band objects, map it back to just IDs for the form
         parsedLineup = parsedLineup.map((dayObj: any) => ({
-          day: dayObj.day,
+          stopId: dayObj.stopId, day: dayObj.day,
           bandIds: eventBandIds(dayObj.bandIds)
         }));
       } catch (e) {
@@ -1545,7 +1539,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       organizer: item.organizer || '',
       status: activeTab === 'accounts' ? item.status || 'active' : item.status || 'on_sale',
       is_active: isFeaturedEvent(item.is_active),
-      lineup: parsedLineup,
+      lineup: splitLineup(parsedLineup,parsedStops),
       stops: parsedStops.length ? parsedStops : [createEmptyStop(0, 'single')],
       qr_codes: parsedQrCodes,
       intro: item.intro || item.description || '',
@@ -1574,7 +1568,6 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     savedEventActs.current.clear();
     setLineupDay(0);
     setLineupBandQuery('');
-    setGuestBandQueries({});
     setEventModeState('single');
     setFormData({
       province_id: '', province_zh: '', city_id: '', city_zh: '',
@@ -1676,9 +1669,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const setMainLineupBandIds = (bandIds: string[]) => {
     setFormData({
       ...formData,
-      lineup: formData.lineup.length > 0
-        ? formData.lineup.map((day, i) => i === lineupDay ? { ...day, bandIds } : day)
-        : [{ day: '主要阵容', bandIds }]
+      lineup: (formData.stops.length ? formData.stops : [createEmptyStop(0,'single')]).map((s,i)=>({
+        day:s.label, bandIds:i===lineupDay?bandIds:formData.lineup[i]?.bandIds||[]
+      }))
     });
   };
   const getLabelName = (labelAccountId: any) => {
@@ -1727,14 +1720,14 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     if (mode === 'single' && formData.stops.length > 1 && !window.confirm(adminLanguage === 'zh'
       ? '改为单场只保留第一站。确定移除其他场次吗？'
       : 'Switching to a single show keeps only the first stop. Remove the other stops?')) return;
-    setEventModeState(mode);
+    setEventModeState(mode); setLineupDay(0);
     if (mode === 'single') {
       const firstStop = formData.stops[0] || createEmptyStop(0, 'single');
       setFormData({
         ...formData,
+        lineup: formData.lineup.slice(0,1),
         stops: [{ ...firstStop, label: firstStop.label.match(/^第 \d+ 站$/) ? '' : firstStop.label }]
       });
-      setGuestBandQueries({});
       return;
     }
 
@@ -2546,22 +2539,22 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               {activeTab === 'events' && (
                 <RecordEditSection id="event-lineup" title={t('mainLineup')}>
                   <div>
-                    <p className="mt-1 text-xs text-gray-500">{t('mainLineupHelp')}</p>
                   </div>
 
                   <div className="space-y-3 border border-white/5 p-3 rounded-lg bg-black/40">
-                    {formData.lineup.length > 1 && (
-                      <Field label={adminLanguage === 'zh' ? '编辑哪一天的阵容' : 'Lineup day'}>
+                    {eventStops.length > 1 && (
+                      <Field label={adminLanguage === 'zh' ? '选择场次' : 'Select show'}>
                         <select value={lineupDay} className={compactInputClass} onChange={event => {
                           setLineupDay(Number(event.target.value));
                           setLineupBandQuery('');
                         }}>
-                          {formData.lineup.map((day, index) => (
-                            <option key={index} value={index}>{day.day || String(index + 1)}</option>
+                          {eventStops.map((day, index) => (
+                            <option key={index} value={index}>{[day.label,formatStopDateTime(day.start_at)].filter(Boolean).join(" · ") || String(index + 1)}</option>
                           ))}
                         </select>
                       </Field>
                     )}
+                    {lineupDay>0 && !mainLineupBandIds.length && !!formData.lineup[lineupDay-1]?.bandIds.length && <button type="button" className="text-xs text-orange-300" onClick={()=>setMainLineupBandIds([...formData.lineup[lineupDay-1].bandIds])}>{adminLanguage==="zh"?"沿用上一场阵容":"Copy previous lineup"}</button>}
                     <div className="flex flex-wrap gap-2">
                       {mainLineupBandIds.length > 0 ? mainLineupBandIds.map((bandId, bandIndex) => {
                         const band = bands.find(b => b.band_id === bandId);
@@ -2606,17 +2599,13 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                         <div className="flex justify-between items-center gap-2">
                           <input value={stop.label} onChange={e => updateStop(stopIndex, { label: e.target.value })} className="bg-transparent border-b border-white/10 px-1 py-1 text-sm text-[#ff4e00] font-mono focus:outline-none focus:border-[#ff4e00] flex-1" placeholder={`${t('stopName')}，e.g. 宁波站`} />
                           <button type="button" disabled={uploadingImage || formData.stops.length <= 1} className="text-gray-500 hover:text-red-400 disabled:opacity-30" onClick={() => {
-                            setFormData({...formData, stops: formData.stops.filter((_, i) => i !== stopIndex)});
+                            setLineupDay(0); setLineupBandQuery("");
+                            setFormData({...formData, lineup:formData.lineup.filter((_,i)=>i!==stopIndex), stops: formData.stops.filter((_, i) => i !== stopIndex)});
                           }}><X size={14}/></button>
                         </div>
                       )}
 
-                      <input
-                        placeholder={`${t('stopId')} (e.g. ningbo)`}
-                        value={stop.id}
-                        onChange={e => updateStop(stopIndex, { id: e.target.value })}
-                        className={compactInputClass}
-                      />
+
 
                       <div>
                         <input
@@ -2638,7 +2627,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           }}
                           className={compactInputClass}
                         >
-                          <option value="">Select Venue</option>
+                          <option value="">{adminLanguage==="zh"?"选择场地":"Select Venue"}</option>
                           {venues.map(v => (
                             <option key={v.venue_id} value={v.venue_id}>{v.name_zh || v.name}</option>
                           ))}
@@ -2652,37 +2641,6 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       </div>
 
                       <input placeholder={t('priceText')} value={stop.price_text} onChange={e => updateStop(stopIndex, { price_text: e.target.value })} className={compactInputClass} />
-
-                      <div className="space-y-2">
-                        <span className="text-xs text-gray-400">{t('guestBands')}</span>
-                        <div className="flex flex-wrap gap-2">
-                          {stop.guestBandIds.map((bandId, bandIndex) => {
-                            const band = bands.find(b => b.band_id === bandId);
-                            return (
-                              <div key={bandIndex} className="flex min-w-0 max-w-full wrap-anywhere items-center gap-1 bg-white/10 text-xs px-2 py-1 rounded-full text-gray-300">
-                                {band ? band.name_zh || band.name : bandId}
-                                <button type="button" onClick={() => {
-                                  const nextStops = [...formData.stops];
-                                  nextStops[stopIndex] = {
-                                    ...nextStops[stopIndex],
-                                    guestBandIds: nextStops[stopIndex].guestBandIds.filter((_, i) => i !== bandIndex)
-                                  };
-                                  setFormData({...formData, stops: nextStops});
-                                }} className="hover:text-red-400 ml-1"><X size={12}/></button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                        <div className="space-y-2">
-                          <EventBandPicker
-                            bands={bands} selected={stop.guestBandIds}
-                            searchLabel={t('searchGuest')} addLabel={t('addGuest')}
-                            query={guestBandQueries[stopIndex] || ''}
-                            setQuery={value => setGuestBandQueries(prev => ({ ...prev, [stopIndex]: value }))}
-                            onAdd={id => updateStop(stopIndex, { guestBandIds: [...stop.guestBandIds, id] })}
-                          />
-                        </div>
-                      </div>
 
                       <div className="space-y-2">
                         <div className="flex justify-between items-center">

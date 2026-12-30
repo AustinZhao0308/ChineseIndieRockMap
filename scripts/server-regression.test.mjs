@@ -701,7 +701,19 @@ test('community gates writes, moderates images, preserves author isolation and p
   }
   await send('/community/action',b.token,{kind:'report',target:photo.id,enabled:true});
   const report=(await request('/moderation',{token:admin})).reports[0];
+  const mediaPaths = id => db.prepare('SELECT name FROM community_media WHERE item=?').all(id).map(row=>path.join(uploads+'-community',row.name));
+  const paths = mediaPaths(photo.id);
+  assert.equal(paths.length,2);
+  assert.ok(paths.every(existsSync));
   await mod('remove',report.id,'测试下架');
+  assert.ok(!paths.some(existsSync));
+  const own=await pub({images:[{image}]});
+  const ownPaths=mediaPaths(own.id);
+  assert.equal(ownPaths.length,2);
+  await send('/community/action',b.token,{kind:'delete',enabled:true,target:own.id});
+  assert.ok(ownPaths.every(existsSync));
+  await send('/community/action',a.token,{kind:'delete',enabled:true,target:own.id});
+  assert.ok(!ownPaths.some(existsSync));
   assert.equal((await fetch(new URL(file,api))).status,404);
   const identities=(await request('/moderation/identities',{token:admin})).items;
   assert.ok(identities.length>0);

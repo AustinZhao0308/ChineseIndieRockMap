@@ -63,6 +63,13 @@ CREATE INDEX IF NOT EXISTS review_manuscripts ON manuscripts(id) WHERE state='pe
 CREATE INDEX IF NOT EXISTS conversation_topic ON conversations(topic,id);
 CREATE TABLE IF NOT EXISTS community_media(name TEXT PRIMARY KEY,item INTEGER REFERENCES conversations ON DELETE CASCADE,thumb INTEGER);
 CREATE INDEX IF NOT EXISTS media_item ON community_media(item);
+CREATE TABLE IF NOT EXISTS community_media_cleanup(item INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS queue_removed_media AFTER UPDATE OF state ON conversations
+WHEN NEW.state='removed' AND OLD.state!='removed' AND NEW.article IS NULL
+AND EXISTS(SELECT 1 FROM community_media WHERE item=NEW.id)
+BEGIN
+  INSERT OR IGNORE INTO community_media_cleanup VALUES(NEW.id);
+END;
 CREATE TABLE IF NOT EXISTS community_actions(user_id INTEGER REFERENCES users,kind TEXT,target INTEGER,PRIMARY KEY(user_id,kind,target));
 CREATE INDEX IF NOT EXISTS actions_target ON community_actions(target,kind,user_id);
 CREATE TABLE IF NOT EXISTS community_rules(word TEXT PRIMARY KEY,action TEXT NOT NULL);
@@ -159,6 +166,23 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
     process.env.COMMUNITY_MEDIA_DIR ||
       path.resolve(uploads, "../" + path.basename(uploads) + "-community"),
   );
+  // Only process committed removals. Failed unlinks survive a restart.
+  function cleanupMedia() {
+    for (const {item} of all("SELECT item FROM community_media_cleanup LIMIT 25")) {
+      if (!one("SELECT 1 FROM conversations WHERE id=? AND state='removed' AND article IS NULL",item)) continue;
+      try {
+        for (const {name} of all("SELECT name FROM community_media WHERE item=?",item)) {
+          if (!/^[a-f0-9-]{36}(-thumb)?\.jpg$/i.test(name)) throw Error("Invalid media path");
+          fs.rmSync(path.join(root,name), {force:true});
+        }
+        run("DELETE FROM community_media WHERE item=?",item);
+        run("DELETE FROM community_media_cleanup WHERE item=?",item);
+      } catch {
+        console.warn("Community media cleanup pending",item);
+      }
+    }
+  }
+  setInterval(cleanupMedia, 60000).unref();
   const safety = contentSafety(app, db, g.admin, scanner);
   // Never release unfinished work after a process restart.
   run(
@@ -1037,6 +1061,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
           target,
           u,
         );
+        cleanupMedia();
         return res.json({ ok: true });
       } else {
         const p = one("SELECT * FROM public_threads WHERE id=?", target);
@@ -1531,7 +1556,9 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
           fs.rmSync(path.join(uploads, file), { force: true });
         throw e;
       }
+      cleanupMedia();
       res.json({ ok: true });
     }),
   );
+  return cleanupMedia;
 }

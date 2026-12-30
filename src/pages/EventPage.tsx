@@ -31,7 +31,7 @@ type EventStop = {
   label: string;
   start_at?: string;
   venue_id?: string;
-  guestBandIds?: string[];
+  poster_url?:string;
   guestBands?: Band[];
   price_text?: string;
   tickets?: EventTicket[];
@@ -41,6 +41,7 @@ type EventStop = {
 };
 
 type EventLineupDay = {
+  stopId?:string;
   day: string;
   bandIds?: string[];
   bands?: Band[];
@@ -219,23 +220,25 @@ function EventContent({ event }: { event: EventDetail }) {
   const recapMediaGridClass = hasActiveRecapPhoto && hasActiveRecapVideo
     ? "grid gap-5 lg:grid-cols-2 lg:items-start"
     : "grid gap-5 max-w-5xl";
+  const performers = (stop: EventStop) => Array.from(new Set([
+    ...event?.lineup?.filter(g=>!g.stopId||g.stopId===stop.id).flatMap(g=>g.bands||[])||[],
+    ...stop.guestBands||[]
+  ].map(b=>b.name_zh||b.name))).join(' / ');
   const lineupBands = useMemo(() => {
-    const bandMap = new Map<string, { band: Band; notes: Set<string>; isGuest: boolean }>();
+    const bandMap = new Map<string, { band: Band; notes: Set<string> }>();
 
     event?.lineup?.forEach(day => {
       day.bands?.forEach(band => {
-        const entry = bandMap.get(band.id) || { band, notes: new Set<string>(), isGuest: false };
-        if (day.day && day.day !== '全站阵容' && day.day !== '主要阵容') entry.notes.add(day.day);
-        entry.isGuest = false;
+        const entry = bandMap.get(band.id) || { band, notes: new Set<string>() };
+        if (multiple && day.day && day.day !== '全站阵容' && day.day !== '主要阵容') entry.notes.add(day.day);
         bandMap.set(band.id, entry);
       });
     });
 
     event?.stops?.forEach(stop => {
       stop.guestBands?.forEach(band => {
-        const entry = bandMap.get(band.id) || { band, notes: new Set<string>(), isGuest: true };
+        const entry = bandMap.get(band.id) || { band, notes: new Set<string>() };
         if (multiple && stop.label) entry.notes.add(stop.label);
-        if (!bandMap.has(band.id)) entry.isGuest = true;
         bandMap.set(band.id, entry);
       });
     });
@@ -410,8 +413,8 @@ function EventContent({ event }: { event: EventDetail }) {
                     <p className="text-sm text-white/65">{stop.label || "第 " + (index + 1) + " 场"}</p>
                     <p className="mt-2 text-xl font-medium text-white">{formatStopTime(stop.start_at)}</p>
                     {!sharedVenue && <p className="mt-1 text-sm text-white/62">{stop.venue?.name_zh || stop.venue?.name || stop.venue_id}</p>}
-                    {!!stop.guestBands?.length && (
-                      <p className="mt-2 text-xs text-white/52">嘉宾 {stop.guestBands.map(band => band.name_zh || band.name).join(' / ')}</p>
+                    {!!performers(stop) && (
+                      <p className="mt-2 text-xs text-white/52">{performers(stop)}</p>
                     )}
                   </Link>
                 ))}
@@ -458,14 +461,15 @@ function EventContent({ event }: { event: EventDetail }) {
                         <p className="mt-1">{stop.venue?.address || '地址待公布'}</p>
                       </div>
                     </div>
+                    {stop.poster_url?.startsWith("/uploads/") && stop.poster_url!==event.image_url && <a href={stop.poster_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-3 text-sm"><img loading="lazy" src={stop.poster_url} className="w-12 rounded" alt={stop.label}/>查看本场海报 ↗</a>}
                     {stop.price_text && <div className="flex gap-3">
                       <Ticket size={18} className="mt-0.5 text-white/55 shrink-0" />
                       <p>{stop.price_text}</p>
                     </div>}
-                    {!!stop.guestBands?.length && (
+                    {!!performers(stop) && (
                       <div className="flex gap-3">
                         <Users size={18} className="mt-0.5 text-white/55 shrink-0" />
-                        <p>嘉宾 {stop.guestBands.map(band => band.name_zh || band.name).join(' / ')}</p>
+                        <p>{performers(stop)}</p>
                       </div>
                     )}
                   </div>
@@ -497,12 +501,6 @@ function EventContent({ event }: { event: EventDetail }) {
                     <div className="flex gap-3">
                       <Ticket size={18} className="mt-0.5 text-white/55 shrink-0" />
                       <p>{primaryStop.price_text}</p>
-                    </div>
-                  )}
-                  {!!primaryStop.guestBands?.length && (
-                    <div className="flex gap-3">
-                      <Users size={18} className="mt-0.5 text-white/55 shrink-0" />
-                      <p>嘉宾 {primaryStop.guestBands.map(band => band.name_zh || band.name).join(' / ')}</p>
                     </div>
                   )}
                 </div>
@@ -604,7 +602,7 @@ function EventContent({ event }: { event: EventDetail }) {
               <h2 className="mt-2 text-3xl md:text-5xl font-serif">演出阵容</h2>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              {lineupBands.map(({ band, notes, isGuest }) => (
+              {lineupBands.map(({ band, notes}) => (
                 <button
                   key={band.id}
                   type="button"
@@ -621,10 +619,8 @@ function EventContent({ event }: { event: EventDetail }) {
                     <div>
                       <p className="text-lg font-medium text-white">{band.name_zh || band.name}</p>
                       <p className="mt-1 text-sm text-white/55">{band.genre}</p>
-                      {isGuest && !multiple ? (
-                        <p className="mt-2 text-xs text-white/45">嘉宾</p>
-                      ) : notes.length > 0 ? (
-                        <p className="mt-2 text-xs text-white/45">{isGuest ? '嘉宾 · ' : ''}{notes.join(' / ')}</p>
+                      {notes.length > 0 ? (
+                        <p className="mt-2 text-xs text-white/45">{notes.join(' / ')}</p>
                       ) : multiple ? (
                         <p className="mt-2 text-xs text-white/45">全站阵容</p>
                       ) : null}

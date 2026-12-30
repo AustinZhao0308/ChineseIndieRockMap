@@ -166,7 +166,7 @@ function imageUpload(destination: multer.DiskStorageOptions['destination']) {
         cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
       }
     }),
-    limits: { fileSize: 1024 * 1024 },
+    limits: { fileSize: 300 * 1024 },
     fileFilter: (_req, file, cb) => {
       if (file.mimetype.startsWith('image/')) cb(null, true);
       else cb(new Error('Not an image! Please upload an image.'));
@@ -885,6 +885,9 @@ const collectImageReferences = () => {
     });
 
     parseJsonArray(event.stops).forEach((stop: any, stopIndex: number) => {
+      addImageReference(refs, stop?.poster_url, {
+        type:'Event Poster', id:event.id, title:event.title, field:`stops[${stopIndex}].poster_url`
+      });
       parseJsonArray(stop?.recap_photos || stop?.recapPhotos).forEach((photo: any, photoIndex: number) => {
         addImageReference(refs, photo?.image_url || photo?.imageUrl, {
           type: 'Event Recap',
@@ -951,11 +954,13 @@ function validateEventReferences(lineup: any[], stops: any[]) {
   }
   for (const day of lineup) {
     if (!day || typeof day !== 'object') throw new Error('Invalid lineup');
+    if (day.stopId && stops.filter(s => s?.id === day.stopId).length !== 1) throw new Error('Invalid lineup stop');
     checkBands(day.bandIds, 'band_id');
   }
   for (const stop of stops) {
     if (!stop?.venue_id) throw new Error(`Missing venue_id for stop: ${stop?.label || 'Unnamed stop'}`);
     if (!venueExists.get(stop.venue_id)) throw new Error(`Unknown venue_id: ${stop.venue_id}`);
+    if (stop.poster_url && !/^\/uploads\/[a-zA-Z0-9_/-]+\.(?:jpe?g|png|webp)$/i.test(stop.poster_url)) throw new Error('Invalid stop poster');
     checkBands(stop.guestBandIds, 'guest band_id');
   }
 }
@@ -1209,7 +1214,7 @@ const readPostPayload = (body: any) => {
 const smsProvider=USER_JWT_SECRET && Buffer.byteLength(process.env.CATBEER_PHONE_KEY||'')>=32 ? aliyunSMS(process.env):undefined;
 const metric=metrics(app,db,USER_JWT_SECRET,optionalAppUser,[authenticateToken,requireAdmin],rateLimit(180,60000));
 phoneAuth(app,db,{metric,provider:smsProvider,secret:process.env.CATBEER_PHONE_KEY,login:requireAppUser,session:(id,req,bind)=>appUserSession(id,req,false,bind)});
-community(app, db, {login: requireAppUser, optional: optionalAppUser, admin: [authenticateToken, requireAdmin], limit: authenticatedMutationRateLimit}, uploadsDir, readPostPayload);
+const cleanupCommunityMedia = community(app, db, {login: requireAppUser, optional: optionalAppUser, admin: [authenticateToken, requireAdmin], limit: authenticatedMutationRateLimit}, uploadsDir, readPostPayload);
 
 app.post('/api/auth/apple', appLoginRateLimit, async (req, res) => {
   if (!USER_JWT_SECRET) {
@@ -1436,6 +1441,7 @@ app.delete('/api/account', requireAppUser, (req, res) => {
     db.prepare('DELETE FROM auth_identities WHERE user_id = ?').run(appUser.userId);
     db.prepare("UPDATE users SET status = 'deleted', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(appUser.userId);
   })();
+  cleanupCommunityMedia();
   res.json({ success: true });
 });
 
@@ -1862,7 +1868,7 @@ const deleteLocalImage = (imageUrl: string, references?: ReturnType<typeof colle
 const handleImageUpload = (middleware: express.RequestHandler): express.RequestHandler => (req, res) => {
   middleware(req, res, err => {
     if (err) {
-      const message = err.code === 'LIMIT_FILE_SIZE' ? 'File size exceeds 1MB limit' : err.message;
+      const message = err.code === 'LIMIT_FILE_SIZE' ? 'File size exceeds 300 KB limit' : err.message;
       return res.status(400).json({ error: message });
     }
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
@@ -2398,6 +2404,7 @@ app.delete('/api/featured_events/:id', authenticateToken, (req, res) => {
       if (qrCode?.image_url) deleteLocalImage(qrCode.image_url, remainingReferences);
     });
     parseJsonArray(event?.stops).forEach((stop: any) => {
+      if (stop?.poster_url) deleteLocalImage(stop.poster_url, remainingReferences);
       if (Array.isArray(stop?.recap_photos)) {
         stop.recap_photos.forEach((photo: any) => {
           if (photo?.image_url) deleteLocalImage(photo.image_url, remainingReferences);

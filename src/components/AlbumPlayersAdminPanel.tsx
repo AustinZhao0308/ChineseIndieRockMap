@@ -178,8 +178,7 @@ function PlayerEditor({ token }: { token: string }) {
     }
     void run({ type: "upload" }, async signal => {
       const upload = new FormData();
-      // Preserve originals accepted by /api/upload, including small animated covers.
-      upload.append("image", file.size > 1024 * 1024 ? await compressImageForUpload(file) : file);
+      upload.append("image", await compressImageForUpload(file));
       signal.throwIfAborted();
       const data = await catalogRequest<{ url: string }>("/api/upload", { method: "POST", headers, body: upload, signal });
       if (!data?.url) throw new Error("上传失败，未取得封面地址。");

@@ -8,6 +8,7 @@ export type LabelSummary = {
 
 type ArchiveBand = { dbId?: number; band_id?: string; name?: string; name_zh?: string };
 type ArchiveStop = {
+  id?: string;
   venue_id?: string | number;
   guestBands?: ArchiveBand[];
   recap_photos?: { title?: string; image_url: string; caption?: string }[];
@@ -30,7 +31,7 @@ export type ArchiveEvent = {
   organizer?: string;
   status?: string;
   stops?: ArchiveStop[];
-  lineup?: { bands?: ArchiveBand[] }[];
+  lineup?: { stopId?:string; bands?: ArchiveBand[] }[];
   label?: LabelSummary | null;
 };
 
@@ -164,8 +165,9 @@ export function eventSearchText(event: ArchiveEvent) {
 export function relatedEvent(event: ArchiveEvent, kind: "band" | "venue", id: string | number) {
   if (!id) return null;
   const matches = (band: ArchiveBand) => typeof id === "number" ? band.dbId === id : band.band_id === id;
-  if (kind === "band" && event.lineup?.some(group => group.bands?.some(matches))) return event;
+  const appearances=event.lineup?.filter(group=>group.bands?.some(matches))||[];
+  if (kind==="band" && appearances.some(group=>!group.stopId)) return event;
   const stops = event.stops?.filter(stop => kind === "venue" ? stop.venue_id === id
-    : stop.guestBands?.some(matches));
+    : appearances.some(group=>group.stopId===stop.id) || stop.guestBands?.some(matches));
   return stops?.length ? { ...event, stops, date_str: "" } : null;
 }

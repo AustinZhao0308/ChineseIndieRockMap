@@ -1,3 +1,4 @@
+import { compressImageForUpload } from "../lib/imageCompression";
 import { selectedGenres } from "../genres/selection";
 import GenrePicker from "../genres/GenrePicker";
 import React, { useState, useRef, useEffect, useMemo } from 'react';
@@ -415,9 +416,8 @@ function ImportSession({ onClose, activeTab, currentList, locations, token, canM
     setUploading(true);
     setImageError('');
     const formData = new FormData();
-    formData.append('image', file);
-
     try {
+      formData.append('image', await compressImageForUpload(file));
       const data = await postImport('/api/upload', formData, token, signal);
       if (!data.url) throw new Error('图片上传失败。');
       if (!signal.aborted) setEditFormData((current: any) => ({ ...current, image_url: data.url }));
