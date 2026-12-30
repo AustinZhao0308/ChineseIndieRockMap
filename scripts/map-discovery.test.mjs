@@ -81,3 +81,11 @@ test("random discovery handles empty and single-band directories", () => {
   assert.equal(drawBand([], new Set()), undefined);
   assert.equal(drawBand([only], new Set([7]), 7), only);
 });
+
+test("incomplete regions retain addressable bands and punctuation never selects the full map", () => {
+  const atlas = buildDirectory([{...row,province_zh:"",city_zh:"",band_id:"echo",genre:"Indie Rock"}],[],[],[]);
+  assert.equal(findDetail(atlas,"bands.42").province,"地区待补");
+  assert.equal(searchDirectory(atlas,"独立摇滚")[0].item.dbId,42);
+  for(const input of ["...", "。", " / — ", "•••"]) assert.equal(searchDirectory(atlas,input).length,0);
+  assert.equal(searchDirectory(atlas,"","bands").length,1);
+});

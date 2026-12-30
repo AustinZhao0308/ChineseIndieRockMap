@@ -726,6 +726,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const pendingList = useRef<AbortController | null>(null);
   const visibleTab = useRef<AdminTab | null>(null);
   const [bands, setBands] = useState<any[]>([]);
+  const savedDirectory = useRef<Record<string, unknown>>({});
+  const savedBandLinks = useRef<CatalogLink[]>([]);
   const savedEventActs = useRef(new Set<string>());
   const [venues, setVenues] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
@@ -823,6 +825,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     }).then(data => {
       if (controller.signal.aborted) return;
       const slug = data.band.slug === String(currentId) ? '' : data.band.slug;
+      savedBandLinks.current = data.links;
       setBandHub({ id: currentId, slug, savedSlug: slug, links: data.links, linksEdited: false });
     }).catch(error => {
       if (!controller.signal.aborted) setBandHubError(error.message);
@@ -1338,6 +1341,11 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       }
 
       if (activeTab === 'accounts') {
+        const previous = accounts.find(a => a.id === currentId);
+        if (previous?.account_type === 'label' && previous.status === 'active' && payload.status !== 'active') {
+          const members = previous.members?.map((m:{name:string;id:number}) => m.name+' #'+m.id).join('、');
+          if (!window.confirm(`暂停该厂牌的管理权限？${members ? '涉及成员 ' + members + '。' : ''}记录会保留，重新启用后需要在「用户与角色」逐一复核。`)) return;
+        }
         payload.membersOnly=true;
         delete payload.password;
         payload.display_name = payload.display_name || payload.name_zh || payload.name;
@@ -1381,13 +1389,28 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         payload.qr_codes = cleanQrCodesForSave(payload.qr_codes);
       }
 
+      let requestBody = payload;
+      if (isEditing && (activeTab === 'bands' || activeTab === 'venues')) {
+        const expectedFields: Record<string,unknown> = {};
+        requestBody = {expectedFields};
+        for (const [field, before] of Object.entries(savedDirectory.current)) {
+          if (!Object.hasOwn(payload, field) || String(before ?? '') === String(payload[field] ?? '')) continue;
+          expectedFields[field] = before;
+          requestBody[field] = payload[field];
+        }
+        if (payload.band_hub) {
+          requestBody.band_hub = payload.band_hub;
+          requestBody.expectedLinks = savedBandLinks.current;
+        }
+      }
+
       const res = await adminFetch(url, {
         method,
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(requestBody)
       });
 
       if (epoch !== formEpoch.current) {
@@ -1405,14 +1428,18 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           setAccountEditorOpen(false);
           resetForm();
         } else {
-          if (!isEditing) {
+          if (activeTab === 'bands' || activeTab === 'venues') {
+            const saved = await res.json();
+            if (epoch !== formEpoch.current) return;
+            if (saved.record) handleEdit(saved.record);
+            else if (!isEditing) { setCurrentId(Number(saved.id)); setIsEditing(true); }
+          } else if (!isEditing) {
             const saved = await res.json();
             if (epoch !== formEpoch.current) return;
             setCurrentId(Number(saved.id));
             setIsEditing(true);
           }
           if (activeTab === 'bands') {
-            setFormData(current => ({ ...current, name: payload.name }));
             setBandHubRetry(value => value + 1);
           }
         }
@@ -1550,6 +1577,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       contact_info: item.contact_info || ''
     };
 
+    savedDirectory.current = item;
     setFormData(nextFormData);
     if (activeTab === 'events') {
       setEventJsonInput(JSON.stringify(getEventJsonPayload(nextFormData), null, 2));
@@ -1745,7 +1773,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   };
 
   return (
-    <div className="min-h-[100dvh] min-[960px]:h-dvh min-[960px]:overflow-hidden bg-[#0a0502] text-white px-5 pb-5 pt-[calc(4.4rem+env(safe-area-inset-top))] sm:px-6 md:px-10 md:pb-8 md:pt-24 lg:px-12 xl:px-14 font-sans">
+    <div className="min-h-[100dvh] min-[960px]:fixed min-[960px]:inset-0 min-[960px]:min-h-0 min-[960px]:overflow-hidden bg-[#0a0502] text-white px-5 pb-5 pt-[calc(4.4rem+env(safe-area-inset-top))] sm:px-6 md:px-10 md:pb-8 md:pt-24 lg:px-12 xl:px-14 font-sans">
       <div className="mx-auto max-w-[1440px] min-[960px]:flex min-[960px]:h-full min-[960px]:flex-col">
         <div className="flex flex-wrap justify-between items-center gap-3 mb-5 shrink-0">
           <h1 className="text-3xl font-serif">{consoleTitle}</h1>
@@ -1808,7 +1836,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
             </nav>
           </aside>
 
-          <section key={activeTab} className="@container min-w-0 min-[960px]:h-full min-[960px]:overflow-y-auto min-[960px]:overscroll-contain min-[960px]:[scrollbar-width:thin]" aria-label={activeNavItem ? t(activeNavItem.label) : consoleTitle}>
+          <section key={activeTab} className="@container relative min-h-0 min-w-0 min-[960px]:h-full min-[960px]:overflow-y-auto min-[960px]:overscroll-contain min-[960px]:[scrollbar-width:thin]" aria-label={activeNavItem ? t(activeNavItem.label) : consoleTitle}>
         {activeTab === 'community' && isAdmin ? (
           <CommunityReviewPanel token={token || ''} />
         ) : activeTab === 'review' && isAdmin ? (
@@ -2053,6 +2081,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           {account.account_type==='label' && <div className="mt-1 space-y-1 text-xs text-stone-400">
                             <span>成员管理</span>
                             <div>{account.members?.map((m:{name:string,id:number})=>m.name+' #'+m.id).join(' · ')||'暂未绑定成员'}</div>
+                            {account.pendingMembers?.length > 0 && <div className="mt-1 text-xs text-orange-200">
+                              {account.status === 'active' ? '请在「用户与角色」复核' : '启用后待复核'} · {account.pendingMembers.map((m:{name:string,id:number})=>m.name+' #'+m.id).join('、')}
+                            </div>}
                           </div>}
                         </th>
                         <td className="whitespace-nowrap @[48rem]:px-3 @[48rem]:py-3">{t(account.account_type === 'label' ? 'labelAccount' : 'artistAccount')}</td>
@@ -2214,9 +2245,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                     </Field>}
                   </div>
                   <Field label="内部编号">
-                    <input required placeholder="例如 carsick-cars" value={formData.band_id}
+                    <input required readOnly={isEditing} placeholder="例如 carsick-cars" value={formData.band_id}
                       onChange={event => setFormData({ ...formData, band_id: event.target.value })} className={`${inputClass} font-mono`} />
-                    <span className="text-xs text-white/50">{isEditing ? '用于关联地图和演出资料，修改前请核对已有引用。' : '建议使用英文小写和连字符。'}</span>
+                    <span className="text-xs text-white/50">{isEditing ? '编号用于关联地图和历史演出，保存后固定。' : '建议使用英文小写和连字符。'}</span>
                   </Field>
                 </RecordEditSection>
 
@@ -2334,7 +2365,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               )}
 
               {activeTab === 'venues' ? (
-                <Field label={t('venueId')}><input required placeholder="e.g. school-bar" value={formData.venue_id} onChange={e => setFormData({...formData, venue_id: e.target.value})} className={inputClass} /></Field>
+                <Field label={t('venueId')}><input required readOnly={isEditing} title="编号用于关联历史演出，保存后固定。" placeholder="e.g. school-bar" value={formData.venue_id} onChange={e => setFormData({...formData, venue_id: e.target.value})} className={inputClass} /></Field>
               ) : activeTab === 'rehearsal_rooms' ? (
                 <Field label={t('roomId')}><input required placeholder="e.g. super-rehearsal" value={formData.room_id} onChange={e => setFormData({...formData, room_id: e.target.value})} className={inputClass} /></Field>
               ) : activeTab === 'spots' ? (

@@ -43,7 +43,7 @@ export default function MapSearch({ data, onSelect, close, covered, pending, una
       animate={compact ? { transform: "translate3d(0, 0px, 0)", opacity: 1 } : { y: 0, scale: 1, opacity: 1 }} transition={enter}
       exit={compact ? { transform: "translate3d(0, 16px, 0)", opacity: 0, transition: leave }
         : { y: -8, scale: .98, opacity: 0, transition: leave }}
-      role="dialog" aria-label="全站搜索" aria-modal="true" onKeyDown={e => handleDialogKey(e, close)}
+      role="dialog" aria-label="地图搜索" aria-modal="true" onKeyDown={e => handleDialogKey(e, close)}
       className="relative origin-top flex w-full sm:max-w-xl flex-col bg-[#161619] text-white sm:shadow-2xl sm:h-[75dvh] sm:rounded-3xl sm:border sm:border-white/10 pt-[env(safe-area-inset-top)]">
       <div className="flex gap-3 px-4 py-4">
         <label className="flex flex-1 min-w-0 items-center gap-2 rounded-xl bg-white/[.07] px-3">
@@ -77,7 +77,7 @@ export default function MapSearch({ data, onSelect, close, covered, pending, una
         </> : <>
           {genre && <Link className="flex items-center justify-between gap-3 border-b border-white/10 py-4 text-sm text-[#ff925e]"
             to={genrePath(genre)}>查看 {genre.name} 的风格谱系 <ArrowUpRight size={16}/></Link>}
-          <p role="status" className="py-4 text-xs text-white/60">{hits.length ? hits.length + " 条结果" : pending ? "正在查找…" : "没有匹配的结果，试试其他名称或切换分类"}</p>
+          <p role="status" className="py-4 text-xs text-white/60">{query.trim()&&!/[\p{L}\p{N}]/u.test(query)?"请输入名称或关键词":hits.length ? hits.length + " 条结果" : pending ? "正在查找…" : "没有匹配的结果，试试其他名称或切换分类"}</p>
           {hits.slice(0, limit).map(hit => {
             const { item, kind } = hit;
             const name = item.name_zh || item.name;

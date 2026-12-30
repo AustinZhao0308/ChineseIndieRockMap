@@ -85,18 +85,22 @@ export default function LoginPage() {
     setIsSubmitting(true);
 
     try {
+      const retryMessage = (response: Response) => {
+        const seconds = Number(response.headers.get("Retry-After"));
+        return seconds > 0 ? `尝试次数过多，请在 ${seconds} 秒后重试。` : "尝试次数过多，请稍后再试。";
+      };
       const app = await requestLogin(register ? "/api/auth/password/register" : "/api/auth/password/login", controller.signal);
       if (!isCurrent()) return;
       if (app?.response.ok && app.data.token) {
         changeSession("catbeerUserToken", app.data.token);
       } else if (register && app) {
         setError(app.response.status === 409 || (app.response.status === 400 && app.data.error === "This nickname is already in use.") ? "用户名已被使用，请换一个。" :
-          app.response.status === 429 ? "尝试次数过多，请稍后再试。" :
+          app.response.status === 429 ? retryMessage(app.response) :
           app.response.status >= 500 ? "注册服务暂时不可用，请稍后再试。" :
           "注册失败，请检查用户名和密码后重试。");
         return;
       } else {
-        setError(app?.response.status===429 ? "尝试次数过多，请稍后再试。" : (app?.response.status || 0)>=500 ? "登录服务暂时不可用" : "用户名或密码不正确，请重试。");
+        setError(app?.response.status===429 ? retryMessage(app.response) : (app?.response.status || 0)>=500 ? "登录服务暂时不可用" : "用户名或密码不正确，请重试。");
         return;
       }
       if (fromMap) navigate(-1);

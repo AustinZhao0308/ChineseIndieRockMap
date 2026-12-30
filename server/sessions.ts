@@ -15,7 +15,20 @@ export function createSessions(db: Database.Database, now = Date.now) {
  id INTEGER PRIMARY KEY AUTOINCREMENT,sid TEXT UNIQUE NOT NULL,principal TEXT NOT NULL,client TEXT NOT NULL,
  created INTEGER NOT NULL, seen INTEGER NOT NULL,idle INTEGER NOT NULL,expires INTEGER NOT NULL,confirmed INTEGER NOT NULL,revoked INTEGER DEFAULT 0);
  CREATE TABLE IF NOT EXISTS login_cutoffs(principal TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
- CREATE INDEX IF NOT EXISTS sessions_owner ON login_sessions(principal)`);
+ CREATE INDEX IF NOT EXISTS sessions_owner ON login_sessions(principal);
+ CREATE TABLE IF NOT EXISTS user_activity(principal TEXT PRIMARY KEY,seen INTEGER NOT NULL);
+ INSERT INTO user_activity SELECT principal,max(seen) FROM login_sessions
+ WHERE principal LIKE 'user:%' GROUP BY principal
+ ON CONFLICT(principal) DO UPDATE SET seen=max(seen,excluded.seen);`);
+  // Activity outlives the disposable authentication sessions. Only track
+  // actual user activity, never moves to revoked/expired sessions.
+  for (const event of ["INSERT", "UPDATE OF seen"]) {
+    db.exec(`CREATE TRIGGER IF NOT EXISTS activity_${event.split(" ")[0]} AFTER ${event} ON login_sessions
+      WHEN NEW.principal LIKE 'user:%' AND NEW.revoked=0 BEGIN
+        INSERT INTO user_activity VALUES(NEW.principal,NEW.seen)
+        ON CONFLICT(principal) DO UPDATE SET seen=max(seen,excluded.seen);
+      END;`);
+  }
   const add = db.prepare(
     "INSERT OR IGNORE INTO login_sessions(sid,principal,client,created,seen,idle,expires,confirmed) VALUES(?,?,?,?,?,?,?,?)",
   );

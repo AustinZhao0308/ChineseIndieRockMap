@@ -37,6 +37,9 @@ export default function ContentEditorPage({studio=false}:{studio?:boolean}) {
   const [error, setError] = useState("");
   const [isAssetPickerOpen, setIsAssetPickerOpen] = useState(false);
   const [imageTarget, setImageTarget] = useState<"cover" | "body">("cover");
+  const previewDialog = useRef<HTMLDialogElement>(null);
+  const [preview, setPreview] = useState<PostDraft | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -70,6 +73,7 @@ export default function ContentEditorPage({studio=false}:{studio?:boolean}) {
           if (signal.aborted) return;
           const post = data.post as Post;
           if (studio && !["draft","returned"].includes((post as any).state)) { navigate(library,{replace:true}); return; }
+          if (id) setSavedState("saved");
           setDraft(id ? post : { ...post, status: "draft", publishedAt: null, slug: "" });
           setTagsInput(post.tags.join(", "));
         } catch (cause) {
@@ -141,7 +145,29 @@ export default function ContentEditorPage({studio=false}:{studio?:boolean}) {
     setDraft(current => ({ ...current, ...patch }));
   };
 
+  const showPreview = async () => {
+    if (previewing || saving || isUploadingImage) return;
+    setPreviewing(true);
+    setError("");
+    try {
+      const response = await fetch(api + "/preview", {
+        method:"POST", headers:{"Content-Type":"application/json", ...tokenHeaders(adminToken, tokenKey)},
+        body:JSON.stringify({body:draft.body})
+      });
+      const result = await response.json();
+      if (!response.ok || typeof result.body !== "string") throw new Error(result.error || "预览失败");
+      if (!mounted.current || localStorage.getItem(tokenKey) !== adminToken) return;
+      setPreview({...draft,body:result.body});
+      previewDialog.current?.showModal();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "暂时无法预览");
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
   const validate = (nextDraft: PostDraft) => {
+    if (nextDraft.status === "draft") return "";
     if (!nextDraft.title.trim()) return "请先填写标题。";
     if (!nextDraft.summary.trim()) return "请为信息流填写一段摘要。";
     return "";
@@ -177,7 +203,7 @@ export default function ContentEditorPage({studio=false}:{studio?:boolean}) {
       try { cache.current?.clearSaved(); } catch { /* Server save already succeeded. */ }
       if (!mounted.current || localStorage.getItem(tokenKey) !== adminToken) return;
       setDirty(false);
-      setDraft({ ...nextDraft, updatedAt: data.updatedAt ?? nextDraft.updatedAt, publishedAt: data.publishedAt ?? nextDraft.publishedAt });
+      setDraft({ ...nextDraft, liveStatus: nextStatus === "published" ? undefined : data.liveStatus, updatedAt: data.updatedAt ?? nextDraft.updatedAt, publishedAt: data.publishedAt ?? nextDraft.publishedAt });
       setSavedState("saved");
       setIsPublishing(false);
       if (studio && intent === "publish") navigate(library, {replace:true});
@@ -243,24 +269,40 @@ export default function ContentEditorPage({studio=false}:{studio?:boolean}) {
   if (loading) return <main className="grid min-h-[100dvh] place-items-center bg-[#0a0502] text-sm text-white/42">正在打开编辑器...</main>;
 
   const scheduleValue = dateTimeInputValue(draft.publishedAt);
+  const saveLabel = savedState === "local" ? "本机暂存" : savedState !== "saved" ? "编辑中" :
+    draft.status === "published" ? (draft.publishedAt && Date.parse(draft.publishedAt) > Date.now() ? "已定时" : "已发布") :
+    draft.liveStatus === "published" ? "草稿已存 · 原版仍公开" : draft.status === "archived" ? "已归档" : "云端已存";
 
   return (
     <main className="min-h-[100dvh] bg-[#0a0502] pb-14 pt-[calc(3.2rem+env(safe-area-inset-top))] text-white md:pt-[3.65rem]">
-      <header className="sticky top-[calc(3.2rem+env(safe-area-inset-top))] z-30 border-b border-white/[0.09] bg-[#100907]/94 px-4 backdrop-blur-xl sm:px-6 md:top-[3.65rem] md:px-10">
-        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <Link to={library} title="返回内容库" className="grid h-8 w-8 shrink-0 place-items-center border border-white/10 text-white/65 transition-colors hover:bg-white/[0.08] hover:text-white"><ArrowLeft size={16} /></Link>
-            <div className="min-w-0"><p className="truncate text-sm font-medium">{studio ? (isNew?"写文章":"编辑文章") : isNew ? "新建内容" : "编辑内容"}</p><p className="hidden text-[11px] text-white/38 sm:block">{savedState === "saved" ? "已保存到服务器" : savedState === "local" ? "已在本机暂存" : "正在编辑"}</p></div>
+      <header className="sticky top-[calc(3.2rem+env(safe-area-inset-top))] z-30 border-b border-white/[0.09] bg-[#100907]/95 px-2 backdrop-blur-xl sm:px-6 md:top-[3.65rem] md:px-10">
+        <div className="mx-auto flex min-h-14 max-w-[1440px] items-center justify-between gap-1 sm:gap-3">
+          <Link to={library} aria-label="返回内容库" className="grid size-9 shrink-0 place-items-center text-white/70 hover:text-white"><ArrowLeft size={18} /></Link>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium">{studio ? (isNew?"写文章":"编辑文章") : isNew ? "新建内容" : "编辑内容"}</p>
+            <p className="text-[11px] text-white/60" role="status">{saveLabel}</p>
           </div>
-          <div className="flex items-center gap-2">
-            {id ? <Link to={`${library}/${id}/preview`} title="预览内容" className="grid h-8 w-8 place-items-center border border-white/10 text-white/65 transition-colors hover:bg-white/[0.08] hover:text-white"><Eye size={16} /></Link> : <span title="保存后可预览" className="grid h-8 w-8 place-items-center border border-white/[0.06] text-white/20"><Eye size={16} /></span>}
-            <button type="button" disabled={saving || isUploadingImage} onClick={() => void save("draft")} className="inline-flex h-8 items-center gap-1.5 border border-white/12 px-3 text-xs text-white/76 transition-colors hover:bg-white/[0.08] disabled:opacity-45 sm:inline-flex"><Save size={14} />保存草稿</button>
-            <button type="button" disabled={saving || isUploadingImage} onClick={() => studio ? void save("publish") : setIsPublishing(true)} className="inline-flex h-8 items-center gap-1.5 bg-[#ff4e00] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#ff681f] disabled:opacity-45"><Send size={14} />{studio?"提交审核":"发布"}</button>
+          <div className="flex shrink-0 items-center gap-1 whitespace-nowrap sm:gap-2">
+            <button type="button" onClick={showPreview} disabled={saving || previewing || isUploadingImage} aria-label="预览当前内容" title="预览当前内容" className="grid size-9 place-items-center rounded-lg text-white/75 hover:bg-white/10">{previewing ? <LoaderCircle className="animate-spin" size={16}/> : <Eye size={17} />}</button>
+            <button type="button" disabled={saving || previewing || isUploadingImage} onClick={() => void save("draft")} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/12 px-2 text-xs text-white/80 hover:bg-white/[0.08] disabled:opacity-45 sm:px-3"><Save className="hidden sm:block" size={14} />保存草稿</button>
+            <button type="button" disabled={saving || previewing || isUploadingImage} onClick={() => studio ? void save("publish") : setIsPublishing(true)} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#ff4e00] px-2 text-xs font-semibold text-white hover:bg-[#ff681f] disabled:opacity-45 sm:px-3"><Send className="hidden sm:block" size={14} />{studio?"提交审核":"发布"}</button>
           </div>
         </div>
       </header>
+      <dialog ref={previewDialog} onClose={() => setPreview(null)} aria-label="当前稿件预览" className="m-auto max-h-[90dvh] w-[94vw] max-w-3xl overflow-y-auto rounded-2xl border border-white/10 bg-[#151311] text-white backdrop:bg-black/80">
+        <div className="sticky top-0 flex items-center justify-between border-b border-white/10 bg-[#151311] px-5 py-3 text-sm text-white/70">
+          当前内容预览
+          <button type="button" className="grid size-9 place-items-center rounded-full hover:bg-white/10" aria-label="关闭预览" onClick={() => previewDialog.current?.close()}><X size={18}/></button>
+        </div>
+        {preview && <article className="space-y-5 wrap-anywhere p-5 sm:p-10">
+          <h1 className="text-2xl font-bold sm:text-4xl">{preview.title || "未命名草稿"}</h1>
+          {preview.summary && <p className="text-white/60">{preview.summary}</p>}
+          {preview.coverImageURL && <img className="w-full rounded-lg" src={preview.coverImageURL} alt="封面" />}
+          <div className="rich-content whitespace-pre-wrap leading-8" dangerouslySetInnerHTML={{__html:preview.body}}/>
+        </article>}
+      </dialog>
 
-      <div inert={saving} className="mx-auto grid max-w-[1440px] gap-8 px-5 pt-8 sm:px-8 md:grid-cols-[minmax(0,1fr)_300px] md:px-10 lg:gap-14">
+      <div inert={saving || previewing} className="mx-auto grid max-w-[1440px] gap-8 px-5 pt-8 sm:px-8 md:grid-cols-[minmax(0,1fr)_300px] md:px-10 lg:gap-14">
         <section className="min-w-0 md:max-w-[800px]">
           {studio && (options.length>0 || draft.identity) && <label className="flex items-center gap-3 pb-5 text-sm text-stone-400">发布身份
             <select className="max-w-[75%] bg-stone-900 rounded-xl p-2 text-white" value={draft.identity?draft.identity.kind+draft.identity.id:""} onChange={e=>updateDraft({identity:options.find(i=>i.kind+i.id===e.target.value)})}>

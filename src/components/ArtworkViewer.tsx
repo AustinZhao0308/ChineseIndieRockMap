@@ -2,6 +2,7 @@ import {useLayoutEffect, useRef, useState, type PointerEvent} from "react";
 import {ChevronLeft,ChevronRight,Minus,Plus,X} from "lucide-react";
 import {useBodyScrollLock} from "../hooks/useBodyScrollLock";
 import {useLocation} from "react-router-dom";
+import {useSession} from "../hooks/useSession";
 
 type Gallery = { urls:string[]; index:number; title:string };
 const eventName="catbeer:artwork";
@@ -20,12 +21,15 @@ export function viewInlineArtwork(e: React.MouseEvent<HTMLElement>) {
 export default function ArtworkViewer(){
   const [gallery,set]=useState<Gallery>();
   const {key}=useLocation();
+  // Revoking a private object URL does not clear a decoded image that is
+  // already open. Dismiss it before painting a different account's UI.
+  const {appToken,adminToken}=useSession();
   useLayoutEffect(()=>{
     set(undefined);
     const open=(e:Event)=>set((e as CustomEvent<Gallery>).detail);
     window.addEventListener(eventName,open);
     return ()=>window.removeEventListener(eventName,open);
-  },[key]);
+  },[key,appToken,adminToken]);
   return gallery?<Viewer {...gallery} close={()=>set(undefined)}/>:null;
 }
 

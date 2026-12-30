@@ -170,8 +170,7 @@ export default function SiteNav() {
                 )}
                 {personal && <>
                   <button className={row} onClick={() => {close(); setEditingAvatar(true)}}><Camera size={17} />编辑头像</button>
-                  {user.phoneEnabled && !user.hasPhoneIdentity &&
-                    <Link className={row} onClick={close} to={"/login?mode=bind&next="+encodeURIComponent(pathname)}><Smartphone size={17} />绑定手机</Link>}
+                  <Link className={row} onClick={close} to="/account"><Smartphone size={17} />账号与登录</Link>
                 </>}
                 {(personal || isLabel) &&
                   <Link className={row} onClick={close} to="/label-workspace" aria-current={pathname === "/label-workspace" ? "page" : undefined}>

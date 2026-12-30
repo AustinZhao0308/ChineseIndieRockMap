@@ -370,11 +370,11 @@ const bandDraft = {
   name_zh: '链接测试乐队', genre: 'Indie Rock', intro: '乐队介绍', province_id: 'Beijing', city_id: 'Beijing',
 };
 
-async function submitBand(values, { targetId, original, image, status = 201 } = {}) {
+async function submitBand(values, { targetId, original, image, token, status = 201 } = {}) {
   const body = new FormData();
   body.set('submission', JSON.stringify({ kind: 'band', values, targetId, original }));
   if (image) body.set('image', new Blob([image], { type: 'image/png' }), 'cover.png');
-  return request('/map-submissions', { method: 'POST', body, status });
+  return request('/map-submissions', { method: 'POST', body, token, status });
 }
 
 test('reviewers can preview private covers and only the chosen image becomes public', async () => {
@@ -385,7 +385,13 @@ test('reviewers can preview private covers and only the chosen image becomes pub
   const approve = (id, values, includeImage) => request('/admin/map-submissions/' + id + '/review', {
     token: admin, method: 'POST', body: { decision: 'approve', values, includeImage },
   });
-  const { id } = await submitBand(draft, { image });
+  const { id,receipt } = await submitBand(draft, { image });
+  assert.ok(receipt && receipt.length>20);
+  const check=(code,status=200)=>request('/map-submissions/status',{method:'POST',body:{receipt:code},status});
+  await check(String(id),404);
+  assert.equal((await check(receipt)).status,'pending');
+  assert.notEqual(db.prepare('SELECT digest FROM map_receipts WHERE submission=?').get(id).digest,receipt);
+  assert.ok(!(await request('/map-submissions/mine',{token:viewer})).items.some(row=>row.id===id));
   const { items } = await request('/admin/map-submissions', { token: admin });
   const pending = items.find(row => row.id === id);
   assert.equal(pending.has_image, 1);
@@ -401,6 +407,10 @@ test('reviewers can preview private covers and only the chosen image becomes pub
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), image);
 
   await approve(id, pending.payload, true);
+  const reviewed=await check(receipt);
+  assert.equal(reviewed.status,'approved');
+  assert.equal(reviewed.note,null);
+  assert.ok(!('payload' in reviewed) && !('image' in reviewed));
   const band = await readBand();
   assert.equal(band.image_url, '/api' + path);
   assert.deepEqual(Buffer.from(await (await fetch(api + path)).arrayBuffer()), image);
@@ -432,9 +442,14 @@ test('band registration and link-only corrections publish only after review and 
     });
   };
 
-  const registration = await submitBand({ ...bandDraft, links });
+  const registration = await submitBand({ ...bandDraft, links }, {token:viewer});
+  assert.equal(registration.receipt,null);
+  const myStatus=async()=> (await request('/map-submissions/mine',{token:viewer})).items.find(row=>row.id===registration.id);
+  assert.equal((await myStatus()).status,'pending');
+  await request('/map-submissions/mine',{status:401});
   assert.equal(await readBand(), undefined);
   await approve(registration);
+  assert.equal((await myStatus()).status,'approved');
   const band = await readBand();
   assert.equal(band.netease_url, netease.url);
   assert.equal(band.xiaohongshu_url, xhs.url);
@@ -467,6 +482,12 @@ test('band registration and link-only corrections publish only after review and 
   });
   assert.deepEqual(await readBand(), before);
   await approve(removal, 409);
+  await request('/admin/map-submissions/'+removal.id+'/review',{
+    token:admin,method:'POST',body:{decision:'reject',reason:'请补充最新地址'},
+  });
+  const declined=await request('/map-submissions/status',{method:'POST',body:{receipt:removal.receipt}});
+  assert.equal(declined.status,'rejected');
+  assert.equal(declined.note,'请补充最新地址');
   await correct(links, [netease, xhs], 409);
   assert.deepEqual(await published(), [spotify, custom, netease, xhs]);
   await approve(await correct([...links, custom], []));
@@ -644,7 +665,8 @@ test('community gates writes, moderates images, preserves author isolation and p
   db.prepare("INSERT INTO auth_identities(user_id,provider,provider_subject) VALUES(?,'phone',?)").run(a.id,randomUUID());
   const nonce=randomUUID();
   const first=await pub({nonce,topic:'听歌'});
-  assert.equal((await pub({nonce})).id,first.id);
+  assert.equal((await pub({nonce,topic:'听歌'})).id,first.id);
+  await pub({nonce},409);
   assert.equal((await list('topic','听歌')).items[0].id,first.id);
   await send('/community/action',b.token,{kind:'follow',enabled:true,target:a.id});
   assert.equal((await list('following',0,b.token)).items[0].id,first.id);
@@ -697,6 +719,20 @@ test('community gates writes, moderates images, preserves author isolation and p
     assert.equal((await request('/community/blocked',{token:b.token})).length,Number(enabled));
     assert.equal((await list('profile',a.id,b.token)).items.length===0,enabled);
   }
+  // Exercise the editorial restore of an existing, moderated manuscript.
+  // The report/removal endpoints themselves are exercised below on a photo.
+  db.prepare("UPDATE posts SET status='archived' WHERE id=?").run(entry.article);
+  db.prepare("UPDATE conversations SET state='removed',reason='文章待勘误' WHERE id=?").run(entry.id);
+  assert.equal((await request(route,{token:a.token})).post.state,'archived');
+  await request('/posts/'+entry.article,{status:404});
+  const editPath='/admin/posts/'+entry.article;
+  const oldArticle=(await request(editPath,{token:admin})).post;
+  await send(editPath,admin,{...oldArticle,status:'published',title:'校对版',body:'更正内容',expectedUpdatedAt:oldArticle.updatedAt},200,'PUT');
+  const corrected=(await request(route,{token:a.token})).post;
+  assert.equal(corrected.state,'published');
+  assert.equal(corrected.body,'更正内容');
+  assert.equal((await list('articles')).items.find(r=>r.id===entry.id).title,'校对版');
+  assert.equal((await request('/posts/'+entry.article,{token:b.token})).post.viewerHasSaved,true);
   await send('/community/action',b.token,{kind:'report',target:photo.id,enabled:true});
   const report=(await request('/moderation',{token:admin})).reports[0];
   const mediaPaths = id => db.prepare('SELECT name FROM community_media WHERE item=?').all(id).map(row=>path.join(uploads+'-community',row.name));
@@ -708,7 +744,7 @@ test('community gates writes, moderates images, preserves author isolation and p
   const own=await pub({images:[{image}]});
   const ownPaths=mediaPaths(own.id);
   assert.equal(ownPaths.length,2);
-  await send('/community/action',b.token,{kind:'delete',enabled:true,target:own.id});
+  await send('/community/action',b.token,{kind:'delete',enabled:true,target:own.id},403);
   assert.ok(ownPaths.every(existsSync));
   await send('/community/action',a.token,{kind:'delete',enabled:true,target:own.id});
   assert.ok(!ownPaths.some(existsSync));
@@ -846,8 +882,42 @@ test('claims require approval, scope writes by identity and revoke immediately',
   assert.equal(db.prepare("SELECT label_account_id FROM bands WHERE id=?").get(created.id).label_account_id,target);
   const event=await manage({...owner,action:'event',values:{venue,title:'小演出',start:'2027-01-01T20:00',description:'现场',acts:[created.id],is_active:true}});
   assert.deepEqual(db.prepare("SELECT label_account_id,organizer,is_active FROM featured_events WHERE id=?").get(event.id),{label_account_id:target,organizer:'新厂牌',is_active:0});
+  const dashboard=await request('/account/claims',{token});
+  assert.ok(dashboard.events.some(e=>e.id===event.id && e.labelId===target));
+  assert.ok(dashboard.members.some(m=>m.id===userId && m.labelId===target));
+  const read='/account/management/label/'+target+'/events/'+event.id;
+  const loaded=await request(read,{token});
+  assert.equal(loaded.values.stops[0].start,'2027-01-01T20:00:00+08:00');
+  await request(read,{token:viewer,status:403});
+  const write={...owner,action:'editEvent',version:loaded.version,values:loaded.values};
+  write.values.stops[0].tickets=[{label:'新票务',url:'https://example.org/tickets'}];
+  write.values.stops[0].price='早鸟票 80';
+  write.values.poster='invalid';
+  await manage(write,400);
+  write.values.poster='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  write.values.title='演出新标题';
+  await manage(write);
+  await manage(write,409);
+  const fresh=(await request(read,{token})).values;
+  assert.equal(fresh.title,'演出新标题');
+  assert.ok(existsSync(uploads+'/'+fresh.image.split('/').at(-1)));
+  assert.deepEqual(fresh.stops,write.values.stops);
+  assert.equal(db.prepare("SELECT ticket_url FROM featured_events WHERE id=?").get(event.id).ticket_url,'https://example.org/tickets');
+  const changed=await request(read,{token});
+  changed.values.stops[0].tickets=[];
+  await manage({...owner,action:'editEvent',...changed});
+  assert.equal(db.prepare("SELECT ticket_url FROM featured_events WHERE id=?").get(event.id).ticket_url,'');
+  await manage({...write,values:{...write.values,eventId:999999}},403);
   db.prepare("UPDATE accounts SET status='disabled' WHERE id=?").run(target);
   await manage({...owner,action:'edit',band:created.id},403);
+  assert.ok(db.prepare("SELECT 1 FROM listener_affiliations WHERE user_id=? AND kind='label' AND target=?").get(userId,target));
+  await request('/accounts/'+target,{token:admin,method:'DELETE',status:409});
+  db.prepare("UPDATE accounts SET status='active' WHERE id=?").run(target);
+  const review=(await request('/admin/claims',{token:admin})).pending.find(r=>r.userId===userId && r.target===target);
+  assert.ok(review);
+  await manage({...owner,action:'edit',band:created.id},403);
+  await grant({action:'approve',id:review.id});
+  assert.ok((await request('/account/signatures',{token})).some(r=>r.id===target && r.kind==='label'));
 });
 
 test('personal accounts require explicit staff verification; revocation and logout invalidate elevated sessions', async () => {
@@ -1017,6 +1087,158 @@ test('only approved members can sign posts, separate organization feeds and foll
   assert.equal(entry.userId,null);
 });
 
+test('draft revisions leave the permalink live and linked articles archive safely', async()=>{
+  const call=(path,method,body,status=200)=>request(path,{token:admin,method,body,status});
+  const item={contentType:'article',title:'Published',slug:'permalink',body:'Old',status:'published'};
+  const {id}=await call('/admin/posts','POST',item,201);
+  const path='/admin/posts/'+id;
+  const current=async()=> (await request(path,{token:admin})).post;
+  const old=await current();
+  const next={...item,body:'<b>New</b><script>unsafe</script>',status:'draft',expectedUpdatedAt:old.updatedAt};
+  assert.equal((await call('/admin/posts/preview','POST',next)).body,'<b>New</b>');
+  await call(path,'PUT',next);
+  await call(path,'PUT',next,409);
+  const revision=await current();
+  assert.equal(revision.hasDraft,true);
+  assert.equal(revision.body,'<b>New</b>');
+  const published=(await request('/posts/permalink')).post;
+  assert.equal(published.body,'Old');
+  assert.ok(published.conversationId);
+  db.prepare("INSERT INTO conversations(parent,text) VALUES(?,'reply')").run(published.conversationId);
+  db.prepare("INSERT INTO conversations(quote,text) VALUES(?,'quote')").run(published.conversationId);
+  assert.ok((await call(path,'DELETE',{expectedUpdatedAt:revision.updatedAt})).archived);
+  await request('/posts/permalink',{status:404});
+  db.prepare("UPDATE conversations SET state='removed',reason='reported' WHERE article=?").run(id);
+  await call(path,'PUT',{...await current(),status:'published'});
+  assert.equal(db.prepare('SELECT state FROM conversations WHERE article=?').get(id).state,'public');
+  assert.equal((await request('/posts/permalink')).post.body,'<b>New</b>');
+  assert.equal((await current()).hasDraft,undefined);
+  await call('/admin/posts','POST',{status:'draft',body:'No title yet'},201);
+});
+
+test('a block hides personal articles across read paths while signed work survives operator deletion',async()=>{
+  const author=db.prepare('INSERT INTO users(display_name) VALUES(?)').run(randomUUID()).lastInsertRowid;
+  const token=jwt.sign({role:'user',userId:author},userKey);
+  const publish=slug=>{
+    const id=db.prepare("INSERT INTO posts(slug,content_type,status,title) VALUES(?,'article','published',?)").run(slug,slug).lastInsertRowid;
+    const item=db.prepare('UPDATE conversations SET user_id=? WHERE article=? RETURNING id').get(author,id).id;
+    return {id,item};
+  };
+  const personal=publish('personal-story'), signed=publish('signed-story');
+  db.prepare("INSERT INTO org_signatures VALUES(?,'label',1,'Fixture')").run(signed.item);
+  const thread=db.prepare("INSERT INTO conversations(user_id,text) VALUES(?,'label post')").run(author).lastInsertRowid;
+  db.prepare("INSERT INTO org_signatures VALUES(?,'label',1,'Fixture')").run(thread);
+  db.prepare('INSERT INTO user_saved_posts(user_id,post_id) VALUES(1,?)').run(personal.id);
+  db.prepare("INSERT INTO community_actions VALUES(1,'block',?)").run(author);
+  await request('/posts/personal-story',{token:viewer,status:404});
+  assert.equal((await request('/directory/search?q=personal-story',{token:viewer})).posts.length,0);
+  await request('/posts/signed-story',{token:viewer});
+  for (const path of ['/feed?type=article','/account/bookmarks','/directory/search?q=personal-story&scope=articles'])
+    assert.ok(!(await request(path,{token:viewer})).posts.some(x=>x.id===personal.id));
+  await request('/account/bookmarks/'+personal.id,{method:'POST',token:viewer,status:404});
+  await request('/account',{method:'DELETE',token});
+  await request('/posts/personal-story',{status:404});
+  await request('/posts/signed-story',{});
+  assert.equal(db.prepare('SELECT state FROM conversations WHERE id=?').get(thread).state,'public');
+});
+
+test('directory references stay intact and stale per-field changes require reconciliation',async()=>{
+  const band=db.prepare("SELECT * FROM bands WHERE band_id='hedgehog'").get();
+  const venue=db.prepare("SELECT * FROM venues WHERE venue_id='school-bar'").get();
+  await writeEvent('',{...concert,slug:'protected-directory-keys'});
+  for (const [name,key,row] of [['bands','band_id',band],['venues','venue_id',venue]]) {
+    const path='/'+name+'/'+row.id;
+    const update=(body,status=200)=>request(path,{method:'PUT',token:admin,body,status});
+    await update({...row,[key]:'renamed'},409);
+    await request(path,{method:'DELETE',token:admin,status:409});
+    db.prepare('UPDATE '+name+' SET intro=? WHERE id=?').run('Member edit',row.id);
+    const result=await update({name:'Admin name',expectedFields:{name:row.name}});
+    assert.equal(result.record.intro,'Member edit');
+    await update({intro:'Stale edit',expectedFields:{intro:row.intro}},409);
+  }
+});
+
+test('successful logins release failure limits and activity outlasts session cleanup',async()=>{
+  const password=randomUUID(),username='venueShared';
+  const {user,token}=await request('/auth/password/register',{body:{username,password},method:'POST',status:201});
+  await request('/session/logout',{token,method:'POST'});
+  db.prepare("DELETE FROM login_sessions WHERE principal=?").run('user:'+user.id);
+  assert.ok((await request('/admin/app-users?q='+username,{token:admin})).users[0].lastSeen>0);
+  const login=(username,password,status=200)=>request('/auth/password/login',{body:{username,password},method:'POST',status});
+  // Keep the 11 successful attempts inexpensive in the disposable fixture.
+  const bcrypt=(await import('bcryptjs')).default;
+  db.prepare("UPDATE password_credentials SET password_hash=? WHERE user_id=?").run(bcrypt.hashSync(password,4),user.id);
+  for(let i=0;i<11;i++) await login(username,password);
+  for(let i=0;i<6;i++) await login('invalidCredential',password,401);
+  assert.ok((await login('invalidCredential',password,429)).retryAfter>0);
+  await login(username,password);
+});
+
+test('a recent phone session can set an initial password without changing identity, profile or admin grants',async()=>{
+  const id=db.prepare("INSERT INTO users(display_name) VALUES('手机测试员')").run().lastInsertRowid;
+  db.prepare("INSERT INTO auth_identities(user_id,provider,provider_subject) VALUES(?,'phone',?)").run(id,randomUUID());
+  const first=jwt.sign({role:'user',userId:id,device:1},userKey);
+  const second=jwt.sign({role:'user',userId:id,device:2},userKey);
+  const credentials={username:'MyPhoneUser',password:randomUUID()};
+  const create=(token,status)=>request('/auth/credentials',{token,method:'POST',body:{...credentials,displayName:'Do not rename'},status});
+  assert.equal((await request('/account/me',{token:first})).user.username,null);
+  db.prepare("UPDATE login_sessions SET confirmed=0 WHERE principal=?").run('user:'+id);
+  await create(first,428);
+  const result=await create(second,201);
+  assert.equal(result.token,second);
+  assert.equal(result.user.id,id);
+  assert.equal(result.user.username,'myphoneuser');
+  assert.equal(result.user.displayName,'手机测试员');
+  assert.ok(result.user.hasPhoneIdentity && !result.user.isPlatformAdmin);
+  await request('/admin/claims',{token:second,status:403});
+  await request('/account/me',{token:first,status:401});
+  await create(second,409);
+  const {user,token}=await request('/auth/password/login',{method:'POST',body:credentials});
+  assert.equal(user.id,id);
+  assert.ok(!(await request('/map-submissions/mine',{token})).items.length);
+  await request('/account',{method:'DELETE',token});
+  await request('/account/me',{token:second,status:401});
+  await request('/auth/password/login',{method:'POST',body:credentials,status:401});
+  assert.equal(db.prepare("SELECT 1 FROM auth_identities WHERE user_id=?").get(id),undefined);
+  assert.equal(db.prepare("SELECT 1 FROM password_credentials WHERE user_id=?").get(id),undefined);
+});
+
+test('archive search reaches old articles and ordinary releases, respecting blocks and publication status',async()=>{
+  const term='beyondfeedxyz';
+  const insert=db.prepare("INSERT INTO posts(slug,title,status,content_type) VALUES(?,?,?,'article')");
+  for(let i=1;i<=22;i++) insert.run(term+i,term+i,i===22?'draft':'published');
+  const band=db.prepare('SELECT id FROM bands LIMIT 1').get().id;
+  db.prepare("INSERT INTO releases(band_id,slug,title,kind,status) VALUES(?,?,?,'ep','published'),(?,?,?,'ep','archived')")
+    .run(band,term,term,band,term+'hidden',term+'hidden');
+  const page=await request('/directory/search?q='+term);
+  assert.equal(page.posts.length,20);
+  assert.deepEqual(page.releases.map(r=>r.title),[term]);
+  const next=await request('/directory/search?q='+term+'&offset='+page.next);
+  assert.deepEqual(next.posts.map(p=>p.slug),[term+'1']);
+  assert.equal(next.next,null);
+  assert.equal((await request('/directory/search?q='+term+'&scope=records')).posts.length,0);
+  assert.equal((await request('/directory/search?q='+term+'&scope=articles')).releases.length,0);
+});
+
+test('article opens count separately on each platform and the same signed-in reader counts once',async()=>{
+  const id=Number(db.prepare("INSERT INTO users(display_name) VALUES('指标读者')").run().lastInsertRowid);
+  const token=jwt.sign({role:'user',userId:id},userKey);
+  const today=async source=>(await request('/admin/metrics?source='+source,{token:admin})).days[0];
+  const before=await today('all');
+  for(const source of ['ios','web']) {
+    const base=await today(source);
+    const device=randomUUID();
+    for(let n=0;n<3;n++){
+      if(source==='web')await request('/metrics/view',{method:'POST',token,body:{device,source}});
+      await request('/metrics/view',{method:'POST',token,body:{device,source,event:'article'}});
+    }
+    const now=await today(source);
+    assert.equal(now.reads,(base.reads||0)+3);
+    assert.equal(now.pv,(base.pv||0)+3);
+    assert.equal(now.users,(base.users||0)+1);
+  }
+  assert.equal((await today('all')).users,(before.users||0)+1);
+});
 test('owner migration keeps original password and closes shared logins', async()=>{
   const {migrate}=await import('./migrate-members.mjs');
   const bcrypt=(await import('bcryptjs')).default;
@@ -1032,6 +1254,7 @@ test('owner migration keeps original password and closes shared logins', async()
   const staff=await post('/account/platform',{action:'enter',password},token);
   await request('/admin/claims',{token:staff.token});
   await post('/admin/platform',{action:'revoke',userId:user.id},staff.token,403);
+  await request('/account',{method:'DELETE',token,status:403});
   await post('/login',{username:'admin',password},null,410);
   await request('/admin/claims',{token:admin,status:401});
 });

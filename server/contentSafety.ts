@@ -234,7 +234,29 @@ export function contentSafety(
     }
     return "自动审核异常";
   }
+  // Reserve a slot for the whole review, including all images. Hand the
+  // released slot directly to the oldest waiter so later arrivals cannot jump it.
   let running = 0;
+  const waiting = new Set<() => void>();
+  async function acquire() {
+    if (running < 4) { running++; return true; }
+    if (waiting.size >= 100) return false;
+    return new Promise<boolean>((resolve) => {
+      const take = () => { clearTimeout(timeout); resolve(true); };
+      const timeout = setTimeout(() => {
+        waiting.delete(take);
+        resolve(false);
+      }, 60_000);
+      timeout.unref();
+      waiting.add(take);
+    });
+  }
+  function release() {
+    const next = waiting.values().next().value;
+    if (next) { waiting.delete(next); next(); }
+    else running--;
+  }
+
   return {
     enabled: !!scanner,
     async review(
@@ -242,8 +264,7 @@ export function contentSafety(
       text: string,
       files: () => AsyncIterable<Buffer>,
     ) {
-      if (!scanner || running >= 4) return "等待人工复核";
-      running++;
+      if (!scanner || !(await acquire())) return "等待人工复核";
       try {
         const chars = Array.from(text);
         for (let i = 0; i < chars.length; i += 600) {
@@ -262,7 +283,7 @@ export function contentSafety(
       } catch {
         return "自动审核异常";
       } finally {
-        running--;
+        release();
       }
     },
   };

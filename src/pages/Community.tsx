@@ -1,7 +1,9 @@
+import {recordView} from "../lib/recordView";
 import { viewArtwork, viewInlineArtwork } from "../components/ArtworkViewer";
 import {
   HubBar,
   Inbox,
+  Blocked,
   People,
   ProfileHeader,
   ShareButton,
@@ -9,6 +11,7 @@ import {
 import { Avatar } from "../components/AccountAvatar";
 import {
   Link,
+  Navigate,
   useParams,
   useSearchParams,
   useLocation,
@@ -27,7 +30,23 @@ import {
 import { useSession } from "../hooks/useSession";
 import { useResource } from "../hooks/useResource";
 
-type Item = {
+import {
+  More,
+  ReviewStatus,
+  publish,
+  act,
+  readDraft,
+  writeDraft,
+  lengthOf,
+} from "./CommunityActions";
+export type Item = {
+  venue?: number;
+  venueName?: string;
+  state?: string;
+  reason?: string;
+  mediaExpiresAt?: string;
+  ownSignature?: boolean;
+  replyTo?: number;
   id: number;
   userId: number | null;
   writer: number;
@@ -37,6 +56,7 @@ type Item = {
   parent?: number;
   parentPreview?: string;
   mention?: { id: number; name: string };
+  hadMention?: number;
   event?: number;
   eventTitle?: string;
   record?: number;
@@ -67,9 +87,15 @@ type Item = {
 };
 type Feed = { items: Item[]; topics: string[]; next: number | null };
 function Body({ id }: { id: number }) {
+  const { appToken } = useSession();
   const { value, error } = useResource<{
     post: { body: string; externalURL?: string };
-  }>("/api/posts/" + id);
+  }>("/api/posts/" + id, appToken);
+  useEffect(()=>{
+    if(!value||new URLSearchParams(location.search).get("embed")==="ios")return;
+    const timer=setTimeout(()=>recordView("article"),250);
+    return ()=>clearTimeout(timer);
+  },[id,!!value]);
   if (!value) return <p>{error || "正在加载文章…"}</p>;
   const { body, externalURL } = value.post;
   return (
@@ -104,8 +130,11 @@ function displayTime(raw: string) {
 type ComposeMode = "reply" | "repost";
 type ActionKind = "like" | "save" | "repost";
 
-const compactCount = new Intl.NumberFormat("zh-CN", {notation:"compact", maximumFractionDigits:1});
-function actionCount(n:number) {
+const compactCount = new Intl.NumberFormat("zh-CN", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+function actionCount(n: number) {
   return n > 0 ? compactCount.format(n) : null;
 }
 
@@ -113,12 +142,10 @@ function Interactions({
   item,
   detail,
   onReply,
-  added = 0,
 }: {
   item: Item;
   detail: boolean;
   onReply?: () => void;
-  added?: number;
 }) {
   const { appToken, user } = useSession();
   const navigate = useNavigate();
@@ -129,11 +156,15 @@ function Interactions({
   const [mode, setMode] = useState<ComposeMode | null>(null);
   const [text, setText] = useState("");
   const nonce = useRef("");
+  const draftKey = (m: ComposeMode) =>
+    "cb-compose:" + user?.id + ":" + item.id + ":" + m;
+  const [locked, lock] = useState(false);
+  const [conflict, setConflict] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const reply = mode === "reply";
   const plain = !reply && !text.trim();
   const limit = reply ? 300 : 500;
-  const count = Array.from(text).length;
+  const count = lengthOf(text);
   const title = reply
     ? "回复"
     : plain
@@ -142,7 +173,11 @@ function Interactions({
         : "转发"
       : "发布引用";
   function signedIn() {
-    if (appToken) return true;
+    if (appToken && user?.id) return true;
+    if (appToken) {
+      setMessage("正在核对账号，请稍后重试");
+      return false;
+    }
     navigate(
       "/login?next=" + encodeURIComponent(location.pathname + location.search),
     );
@@ -152,8 +187,12 @@ function Interactions({
     if (!signedIn()) return;
     setMode(next);
     setMessage("");
-    setText("");
-    nonce.current = crypto.randomUUID();
+    const draft = readDraft(draftKey(next));
+    setText(draft.text);
+    lock(!!draft.uncertain);
+    setConflict(draft.conflict ?? "");
+    if (draft.uncertain && !draft.conflict) setMessage("发送结果待确认，请重试原稿");
+    nonce.current = draft.nonce;
   }
   useEffect(() => {
     if (mode) {
@@ -162,44 +201,49 @@ function Interactions({
     }
   }, [mode]);
   async function submit(kind?: ActionKind) {
-    if (busy || !signedIn()) return;
+    if (busy || (mode && conflict) || !signedIn()) return;
     setBusy(true);
     setMessage("");
     const enabled =
       kind === "like" ? !i.liked : kind === "save" ? !i.saved : !i.reposted;
-    const payload = kind
-      ? { kind, enabled, target: i.id }
-      : {
-          text: text.trim(),
-          nonce: nonce.current,
-          ...(reply
-            ? { parent: i.parent ?? i.id, replyTo: i.parent ? i.id : undefined }
-            : { quote: i.id }),
-        };
     try {
-      const r = await fetch("/api/community/" + (kind ? "action" : "publish"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: "Bearer " + appToken,
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = await r.json().catch(() => null);
-      if (!r.ok || !(kind ? data?.ok : data?.id))
-        throw Error(data?.error || "没有提交成功，请重试");
+      const data = kind
+        ? await act(appToken!, kind, i.id, enabled)
+        : await publish(
+            appToken!,
+            {
+              text: text.trim(),
+              nonce: nonce.current,
+              ...(reply
+                ? {
+                    parent: i.parent ?? i.id,
+                    replyTo: i.parent ? i.id : undefined,
+                  }
+                : { quote: i.id }),
+            },
+            (uncertain, conflict) => {
+              lock(uncertain);
+              setConflict(conflict ?? "");
+              writeDraft(draftKey(mode!), {
+                text,
+                nonce: nonce.current,
+                uncertain,
+                conflict,
+              });
+            },
+          );
+      if (mode) writeDraft(draftKey(mode));
       dialog.current?.close();
       if (kind === "like") setItem({ ...i, liked: enabled, likes: data.count });
-      else if (kind === "save") setItem({ ...i, saved: enabled });
-      else if (kind === "repost")
+      else if (kind === "save") {
+        setItem({ ...i, saved: enabled });
+        if (!enabled && location.pathname === "/community/saved") onReply?.();
+      } else if (kind === "repost")
         setItem({ ...i, reposted: enabled, reposts: data.count });
       else if (data.state !== "public")
         setMessage(data.state === "pending" ? "内容审核中" : "内容未通过审核");
-      else if (reply) {
-        if (!onReply) setItem({ ...i, comments: i.comments + 1 });
-        onReply?.();
-        if (!onReply) setMessage("已回复");
-      } else setMessage("已发布引用");
+      else if (onReply) onReply();
+      else setMessage(reply ? "已回复" : "已发布引用");
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "操作失败，请重试");
     } finally {
@@ -209,6 +253,11 @@ function Interactions({
   const note = message && (
     <p role="status" className="text-sm text-orange-200">
       {message}
+      {message.includes("审核") && (
+        <Link to="/community/mine" className="ml-2 underline">
+          查看审核记录
+        </Link>
+      )}
     </p>
   );
   return (
@@ -231,7 +280,7 @@ function Interactions({
         </button>
         <button disabled={busy} aria-label="回复" onClick={() => open("reply")}>
           <MessageCircle />
-          {!i.parent && actionCount(i.comments + added)}
+          {!i.parent && actionCount(i.comments)}
         </button>
         {!i.parent && (
           <>
@@ -310,16 +359,16 @@ function Interactions({
               </button>
               <strong>{reply ? "写回复" : "转发"}</strong>
               <button
-                disabled={busy || count > limit || (!plain && !text.trim())}
+                disabled={busy || !!conflict || count > limit || (!plain && !text.trim())}
                 className="rounded-full bg-orange-500 px-4 py-2 text-sm font-semibold disabled:opacity-40"
               >
-                {busy ? "提交中" : title}
+                {busy ? "提交中" : locked && !conflict ? "重试原稿" : title}
               </button>
             </div>
             <textarea
               className="my-4 block w-full resize-none bg-transparent text-base outline-none"
               rows={4}
-              disabled={busy}
+              disabled={busy || locked}
               aria-label={reply ? "回复内容" : "转发附言"}
               placeholder={
                 reply
@@ -331,9 +380,22 @@ function Interactions({
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
-                nonce.current = crypto.randomUUID();
+                writeDraft(draftKey(mode), {
+                  text: e.target.value,
+                  nonce: nonce.current,
+                });
               }}
             />
+            {conflict && <div className="mb-3 break-words text-sm text-orange-200">
+              <p>{conflict}</p>
+              <button type="button" className="mt-2 underline" onClick={() => {
+                nonce.current = crypto.randomUUID();
+                writeDraft(draftKey(mode), { nonce: nonce.current, text });
+                setConflict("");
+                lock(false);
+                setMessage("已另存新稿，确认后再发送");
+              }}>保留当前文字，另存新稿</button>
+            </div>}
             <div className="rounded-2xl border border-white/15 p-4 text-sm">
               <div className="flex items-center gap-2 font-semibold">
                 <span className="grid place-items-center bg-orange-300/10 text-orange-200 size-6 overflow-hidden rounded-full">
@@ -360,7 +422,7 @@ function Interactions({
 
 function Entry({
   onReply,
-  added,
+  refresh,
   item: i,
   detail = false,
   comment = false,
@@ -368,10 +430,17 @@ function Entry({
   item: Item;
   detail?: boolean;
   comment?: boolean;
-  added?: number;
+  refresh: () => void;
+
   onReply?: () => void;
 }) {
   const { user, adminToken, appToken } = useSession();
+  const [searchParams] = useSearchParams();
+  const highlighted = comment && Number(searchParams.get("focus")) === i.id;
+  const row = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (highlighted) row.current?.scrollIntoView({ block: "center" });
+  }, [highlighted]);
   const avatarUrl =
     !adminToken && user?.id && user.id === i.userId
       ? user.avatarUrl
@@ -396,7 +465,9 @@ function Entry({
   );
   return (
     <article
+      ref={row}
       className={
+        (highlighted ? "bg-orange-400/10 " : "") +
         "flex gap-3 border-b border-white/[.09] [overflow-wrap:anywhere] " +
         (comment ? "pt-4 pb-1" : "pt-5 pb-3 sm:gap-4")
       }
@@ -438,11 +509,13 @@ function Entry({
           <time className="ml-auto text-xs tabular-nums text-stone-400">
             {displayTime(i.created)}
           </time>
+          <More item={i} refresh={refresh} />
         </div>
         {!comment && i.parent && i.parentPreview && (
           <Link
             className="block text-sm text-stone-400 my-2 pl-3 border-l-2 border-white/15"
-            to={"/community/item/" + i.parent}
+            state={{ fromFeed: true }}
+            to={"/community/item/" + i.parent + (i.state ? "" : "?focus=" + i.id)}
           >
             {i.parentPreview}
           </Link>
@@ -456,13 +529,17 @@ function Entry({
             @{i.mention.name}
           </Link>
         )}
-        {detail || comment ? (
+        {detail || comment || i.state ? (
           content
         ) : (
           <Link
             className="block"
             state={{ fromFeed: true }}
-            to={"/community/item/" + (i.parent ?? i.id)}
+            to={
+              "/community/item/" +
+              (i.parent ?? i.id) +
+              (i.parent ? "?focus=" + i.id : "")
+            }
           >
             {content}
           </Link>
@@ -483,7 +560,7 @@ function Entry({
           />
         )}
         {detail && i.article && <Body id={i.article} />}
-        {i.images.length > 0 && (
+        {!i.state && i.images.length > 0 && (
           <div
             className={
               "mt-3 grid gap-1.5 " +
@@ -519,6 +596,7 @@ function Entry({
           (i.excerpt ? (
             <Link
               className="mt-3 block rounded-xl border border-white/15 p-3 text-sm"
+              state={{ fromFeed: true }}
               to={"/community/item/" + i.quote}
             >
               {i.excerpt}
@@ -533,6 +611,14 @@ function Entry({
             state={{ fromCommunity: true }}
           >
             <Disc3 size={15} /> {i.bandName} <ChevronRight size={13} />
+          </Link>
+        )}
+        {i.venueName && (
+          <Link
+            className="block py-2 text-orange-200"
+            to={"/community/orgvenue/" + i.venue}
+          >
+            场地 · {i.venueName} ↗
           </Link>
         )}
         {i.eventTitle && (
@@ -551,17 +637,27 @@ function Entry({
             唱片 · {i.recordTitle} ↗
           </Link>
         )}
-        <Interactions
-          added={added}
-          key={i.id + ":" + appToken + ":" + i.created}
-          item={i}
-          detail={detail}
-          onReply={onReply}
-        />
+        {i.state ? (
+          <ReviewStatus key={user?.id} item={i} refresh={refresh} />
+        ) : (
+          <Interactions
+            key={i.id + ":" + appToken + ":" + i.created}
+            item={i}
+            detail={detail}
+            onReply={onReply ?? refresh}
+          />
+        )}
       </div>
     </article>
   );
 }
+function fullThread(search: string) {
+  const query = new URLSearchParams(search);
+  query.delete("focus");
+  query.delete("before");
+  return { search: query.toString() };
+}
+
 export default function Community() {
   const { mode = "latest", value = "0" } = useParams();
   const [params] = useSearchParams();
@@ -570,10 +666,10 @@ export default function Community() {
   const navigate = useNavigate();
   const cursor = Number(params.get("before")) || 0;
   const detail = mode === "item";
-  const [updated, refresh] = useState<{ feed?: Feed; count: number }>({
-    count: 0,
-  });
-  const special = ["inbox", "fans", "follows", "likes"].includes(mode);
+  const focus = Number(params.get("focus")) || 0;
+  const special = ["blocked", "inbox", "fans", "follows", "likes"].includes(
+    mode,
+  );
   const feed = useResource<Feed>(
     special
       ? null
@@ -585,9 +681,44 @@ export default function Community() {
           (detail ? 0 : cursor),
     appToken,
   );
-  const revision = updated.feed === feed.value ? updated.count : 0;
-  function replied() {
-    refresh({ feed: feed.value, count: revision + 1 });
+  const scanning = mode === "mine" && !!appToken &&
+    !!feed.value?.items.some(i => i.state === "pending" && i.reason === "自动审核中");
+  const attempts = useRef(0);
+  useEffect(() => {
+    attempts.current = 0;
+  }, [mode, cursor, appToken, scanning]);
+  useEffect(() => {
+    if (!scanning || feed.refreshing) return;
+    const delay = [3, 5, 10, 15, 30][attempts.current];
+    if (!delay) return;
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState !== "visible") return;
+      timer = window.setTimeout(() => {
+        if (document.visibilityState !== "visible") return;
+        attempts.current++;
+        feed.refresh();
+      }, delay * 1000);
+    };
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [scanning, feed.refreshing, feed.refresh]);
+  // Older shared links may point at the reply itself. Only the parent has
+  // a comments collection, so redirect before mounting the replies loader.
+  const target = detail ? feed.value?.items[0] : undefined;
+  if (target?.parent) return (
+    <Navigate replace state={location.state}
+      to={"/community/item/" + target.parent + "?focus=" + target.id} />
+  );
+  function reload() {
+    if (focus || (detail && cursor)) navigate(fullThread(location.search), { replace: true, state: location.state });
+    if (mode === "mine") feed.refresh();
+    else feed.retry();
   }
   const tabs = [
     ["latest", "动态"],
@@ -678,8 +809,26 @@ export default function Community() {
                 <h2 className="text-orange-200 font-semibold">动态与文章</h2>
               </>
             )}
+            {["mine", "saved"].includes(mode) && (
+              <>
+                <div className="my-4 flex items-center justify-between gap-4">
+                  <h2 className="text-xl font-semibold">{mode === "mine" ? "审核记录" : "我的收藏"}</h2>
+                  {mode === "mine" && appToken && (
+                    <button type="button" className="py-2 text-sm text-orange-200 disabled:opacity-60"
+                      onClick={() => { attempts.current = 0; feed.refresh(); }}
+                      disabled={feed.loading || feed.refreshing}>
+                      {feed.refreshing ? "刷新中…" : "刷新状态"}
+                    </button>
+                  )}
+                </div>
+                {mode === "mine" && feed.refreshError &&
+                  <p role="status" className="text-sm text-orange-200">刷新失败，正在显示上次结果。请稍后重试。</p>}
+              </>
+            )}
             {special ? (
-              mode === "inbox" ? (
+              mode === "blocked" ? (
+                <Blocked />
+              ) : mode === "inbox" ? (
                 <Inbox />
               ) : (
                 <People key={mode + value} mode={mode} id={value} />
@@ -692,13 +841,7 @@ export default function Community() {
                 topics
               ) : feed.value?.items.length ? (
                 feed.value.items.map((i) => (
-                  <Entry
-                    key={i.id}
-                    item={i}
-                    detail={detail}
-                    added={revision}
-                    onReply={detail ? replied : undefined}
-                  />
+                  <Entry key={i.id} item={i} detail={detail} refresh={reload} />
                 ))
               ) : (
                 <p className="py-16 text-center text-stone-400">
@@ -708,29 +851,29 @@ export default function Community() {
                       ? "暂时还没有文章"
                       : mode === "following"
                         ? "关注的人和机构还没有新动态"
-                        : "暂无内容"}
+                        : mode === "mine"
+                          ? "没有待审或退回的内容。通过后可在发布身份的主页查看。"
+                          : "暂无内容"}
                 </p>
               ))
             )}
             {detail && !!feed.value?.items.length && (
               <>
                 <h3 className="border-b border-white/10 py-3 text-sm font-semibold">
-                  回复 <span className="ml-1 tabular-nums text-stone-400">{feed.value.items[0].comments + revision}</span>
+                  回复{" "}
+                  <span className="ml-1 tabular-nums text-stone-400">
+                    {feed.value.items[0].comments}
+                  </span>
                 </h3>
                 <Pages
-                  onReply={replied}
+                  onReply={reload}
+                  focus={focus}
                   key={
-                    revision +
-                    ":" +
-                    value +
-                    ":" +
-                    cursor +
-                    ":" +
-                    (appToken ?? "")
+                    focus + ":" + value + ":" + cursor + ":" + (appToken ?? "")
                   }
                   mode="comments"
                   id={Number(value)}
-                  initial={revision ? 0 : cursor}
+                  initial={cursor}
                 />
               </>
             )}
@@ -889,20 +1032,26 @@ function Pages({
   mode,
   id,
   initial = 0,
+  focus = 0,
   onReply,
 }: {
   mode: string;
   id: number;
   initial?: number;
+  focus?: number;
   onReply?: () => void;
 }) {
   const { appToken } = useSession();
   const [cursor, move] = useState(initial);
   const [before, keep] = useState<Item[]>([]);
+  const location = useLocation();
+  const nextQuery = new URLSearchParams(location.search);
   const { value, loading, error, retry } = useResource<Feed>(
-    `/api/community/list/${mode}/${id}/${cursor}`,
+    `/api/community/list/${mode}/${id}/${cursor}` +
+      (!cursor && focus ? "?focus=" + focus : ""),
     appToken,
   );
+  if (value?.next) nextQuery.set("sectionBefore", String(value.next));
   const items = [
     ...new Map(
       [...before, ...(value?.items ?? [])].map((i) => [i.id, i]),
@@ -910,10 +1059,28 @@ function Pages({
   ];
   return (
     <>
+      {focus > 0 && (
+        <Link
+          className="block py-3 text-sm text-orange-200"
+          replace
+          state={location.state}
+          to={fullThread(location.search)}
+        >
+          查看全部回复
+        </Link>
+      )}
       {items.map((i) => (
         <Entry
           key={i.id}
           item={i}
+          refresh={
+            onReply ??
+            (() => {
+              keep([]);
+              move(0);
+              retry();
+            })
+          }
           comment={mode === "comments"}
           onReply={onReply}
         />
@@ -926,6 +1093,8 @@ function Pages({
         <p className="py-4 opacity-60">
           {mode === "comments" ? "还没有回复" : "暂无内容"}
         </p>
+      ) : value?.next && mode !== "comments" ? (
+        <Link className="block py-5 text-center" state={location.state} to={{search: nextQuery.toString()}}>查看更多</Link>
       ) : value?.next ? (
         <button
           className="block w-full py-5 text-center"
@@ -950,7 +1119,12 @@ export function OrganizationSections({
   id?: number;
   children: React.ReactNode;
 }) {
-  const [section, select] = useState("");
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const requested = params.get("section");
+  const section = requested === "org" + kind || (kind === "band" && requested === "band") ? requested : "";
+  const cursor = Number(params.get("sectionBefore"));
+  const initial = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
   const { appToken } = useSession();
   if (!id) return <>{children}</>;
   return (
@@ -973,7 +1147,13 @@ export function OrganizationSections({
                 ? "border-orange-500 font-bold"
                 : "opacity-65 border-transparent")
             }
-            onClick={() => select(mode)}
+            onClick={() => {
+              const next = new URLSearchParams(params);
+              if (mode) next.set("section", mode);
+              else next.delete("section");
+              next.delete("sectionBefore");
+              setParams(next, {replace: true, state: location.state, preventScrollReset: true});
+            }}
           >
             {label}
           </button>
@@ -986,7 +1166,7 @@ export function OrganizationSections({
           {section === "org" + kind && (
             <OrgHeader kind={kind} id={String(id)} embedded />
           )}
-          <Pages key={section + id + (appToken ?? "")} mode={section} id={id} />
+          <Pages key={[section, id, initial, appToken].join(":")} mode={section} id={id} initial={initial} />
         </div>
       )}
     </>

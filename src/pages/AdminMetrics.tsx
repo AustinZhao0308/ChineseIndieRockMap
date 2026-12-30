@@ -48,7 +48,7 @@ export default function AdminMetrics({
         "人机验证未通过",
         "人机验证限流",
       ]
-    : ["登录活跃用户", "游客设备", "浏览量", "游客浏览占比"];
+    : ["登录活跃用户", "游客设备", "浏览量", "游客浏览占比", "文章阅读次数"];
   const values = (d: Day) =>
     sms
       ? [
@@ -69,6 +69,7 @@ export default function AdminMetrics({
           d.guests || 0,
           d.pv || 0,
           d.pv ? Math.round((d.guestViews / d.pv) * 1000) / 10 : 0,
+          d.reads || 0,
         ];
   const display = (x: number, i: number) =>
     !sms && i === 3 ? x + "%" : x.toLocaleString();
@@ -194,7 +195,7 @@ export default function AdminMetrics({
           <p className="text-xs text-white/50">
             {sms
               ? "新注册计入登录成功。数据仅含本服务发起的短信。"
-              : "登录用户按账号跨端去重，游客按浏览器或安装标识统计。网页统计公开路由打开，App 统计启动和主标签切换。游客占比按浏览量计算。"}{" "}
+              : "文章阅读按进入详情计。浏览量包含网页公开页面，或 App 启动、登录、切换主栏目及阅读。登录用户按账号跨端去重，游客按设备统计，登录前后分开计算。游客占比按浏览量计算。"}{" "}
             未采集的日期显示为 0。
           </p>
         </>

@@ -50,6 +50,56 @@ async function render(icons: LucideIcon[], guide = false) {
       .toBuffer()
   ).toString("base64");
 }
+
+// Non-musical sound effects for the screen-reader alternative. Each cue is
+// independently rendered even when it represents the same sound as a pad.
+// The wire format is always a fixed-length mono PCM WAV, with no labels.
+function renderCue(sound: number) {
+  const rate = 8000;
+  const frames = 5120;
+  const wav = Buffer.alloc(44 + frames * 2);
+  wav.write("RIFF");
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24);
+  wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(frames * 2, 40);
+  const timbre = sound % 4;
+  const start = randomInt(20, 65) / 1000;
+  const second = randomInt(250, 320) / 1000;
+  const pitch = randomInt(94, 107) / 100;
+  const gain = randomInt(16500, 20400);
+  const wave = (cycles: number) => Math.sin(2 * Math.PI * pitch * cycles);
+  for (let i = 0; i < frames; i++) {
+    const elapsed = i / rate - start;
+    const t = sound >= 4 && elapsed >= second ? elapsed - second : elapsed;
+    if (t < 0 || t > 0.23) continue;
+    const envelope = Math.min(1, t * 220, (0.23 - t) * 30);
+    let value: number;
+    switch (timbre) {
+      case 0: // Low knock
+        value = wave(190 * t + 1 - Math.exp(-90 * t)) * Math.exp(-17 * t);
+        break;
+      case 1: // Short brush of air
+        value = (Math.random() * 2 - 1) * Math.exp(-8 * t);
+        break;
+      case 2: // High metallic click
+        value = (wave(1370 * t) + 0.6 * wave(2153 * t)) * Math.exp(-19 * t) * 0.6;
+        break;
+      default: // Rising electronic sweep
+        value = wave(330 * t + 2100 * t * t) * Math.exp(-4 * t) * 0.72;
+    }
+    wav.writeInt16LE(Math.round(gain * envelope * value), 44 + i * 2);
+  }
+  return wav.toString("base64");
+}
+
 export function soundcheck(db: Database.Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS soundchecks(
  id TEXT PRIMARY KEY,subject TEXT,owner INTEGER,ip TEXT,created INTEGER,answer TEXT);
@@ -102,10 +152,18 @@ export function soundcheck(db: Database.Database) {
     },
   );
   return {
-    async create(subject: string, owner: number, ip: string) {
+    async create(subject: string, owner: number, ip: string, audio = false) {
       const order = shuffle([0, 1, 2, 3, 4, 5, 6, 7]).slice(0, 4);
       const puzzleId = issue.immediate(subject, owner, ip, order.join(""));
       if (!puzzleId) return null;
+      if (audio) {
+        const sounds = shuffle([0, 1, 2, 3, 4, 5, 6, 7]);
+        return {
+          puzzleId,
+          cues: order.map((index) => renderCue(sounds[index])),
+          pads: sounds.map(renderCue),
+        };
+      }
       const icons = shuffle([
         Guitar,
         Headphones,

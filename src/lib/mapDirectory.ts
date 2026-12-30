@@ -28,6 +28,7 @@ const fold = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[\s
 export function searchDirectory(data: Record<string, Province>, text: string, filter?: Kind) {
   const tokens = text.trim().split(/\s+/).map(fold).filter(Boolean);
   const results: (Hit & { rank: number })[] = [];
+  if (text.trim() && !tokens.some(t => /[\p{L}\p{N}]/u.test(t))) return results;
   for (const [province, group] of Object.entries(data)) {
     for (const city of group.cities) {
       for (const kind of filter ? [filter] : kinds) {

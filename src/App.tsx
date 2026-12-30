@@ -1,3 +1,4 @@
+import {recordView} from "./lib/recordView";
 import ArtworkViewer from "./components/ArtworkViewer";
 import {PlatformAccess} from "./components/PlatformAccess";
 import { useEffect, Component, type ReactNode } from "react";
@@ -13,6 +14,7 @@ import SiteNav from "./components/SiteNav";
 import { SessionProvider, SessionStatus, useSession } from "./hooks/useSession";
 
 const IdentityPanel = loadPage(async()=>({default:(await import("./pages/Claims")).Claims}));
+const AccountSettings = loadPage(() => import("./pages/AccountSettings"));
 const Community = loadPage(() => import("./pages/Community"));
 const Workspace = loadPage(() => import("./pages/CommunityWorkspace"));
 const GenresPage = loadPage(() => import("./pages/GenresPage"));
@@ -47,14 +49,7 @@ function usePageView(path:string, skip:boolean) {
   useEffect(()=>{
     if(skip||/^\/(admin|label-workspace|login)/.test(path)||(localStorage.getItem('adminToken')&&!localStorage.getItem('catbeerUserToken')))return;
     const timer=setTimeout(()=>{
-      const token=localStorage.getItem('catbeerUserToken');
-      if(!crypto.randomUUID)return;
-      const key='catbeerVisitor';
-      const today=new Date(Date.now()+28800000).toISOString().slice(0,10);
-      const existing=localStorage.getItem(key);
-      const device=existing?.startsWith(today)?existing.slice(10):crypto.randomUUID();
-      if(!token&&existing!==today+device)localStorage.setItem(key,today+device);
-      void fetch('/api/metrics/view',{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({source:'web',device})}).catch(()=>{});
+      recordView();
     },250);
     return ()=>clearTimeout(timer);
   },[path,skip]);
@@ -125,6 +120,7 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/" element={<MapRoute />} />
+      <Route path="/account" element={<AccountSettings />} />
       <Route path="/community/:mode?/:value?" element={<Community />} />
       <Route path="/studio" element={<Workspace />} />
       <Route path="/studio/new" element={<Workspace><ContentEditorPage studio /></Workspace>} />

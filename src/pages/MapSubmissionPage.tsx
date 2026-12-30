@@ -1,3 +1,4 @@
+import {useSession} from "../hooks/useSession";
 import { LinkedCover, SubmittedCover } from "../components/ReviewCover";
 import MusicLinksEditor from "../components/MusicLinksEditor";
 import { linkPlatforms, type BandPageData, type CatalogLink } from "../lib/releases";
@@ -397,6 +398,30 @@ function CorrectionSearch({ entries, selected, loading, choose }: {
   </div>;
 }
 
+type StatusRow = {id:number; kind: SubmissionKind; status:"approved"|"pending"|"rejected"; created_at:string;note?:string};
+function SubmissionTracking({initial=""}:{initial?:string}) {
+  const {appToken}=useSession();
+  const [code,set]=useState(initial),[row,show]=useState<StatusRow>(),[error,fail]=useState(""),[cursor,change]=useState(0);
+  const list=useResource<{items:StatusRow[];next?:number}>(appToken?"/api/map-submissions/mine?before="+cursor:null,appToken);
+  function render(r:StatusRow){return <p key={r.id} className="border-b border-white/10 py-3 text-sm">#{r.id} · {submissionLabels[r.kind]} · {r.created_at.slice(0,10)} · {{approved:"已通过",pending:"待审核",rejected:"已退回"}[r.status]} {r.note&&<span className="block text-orange-200">{r.note}</span>}</p>}
+  return <details open={!!initial} className="mb-5 rounded-xl border border-white/10 p-4">
+    <summary className="cursor-pointer text-sm">{appToken?"我的提交":"查询提交进度"}</summary>
+    {list.value?.items.map(render)}{list.error}
+    {appToken&&<div className="flex gap-4 py-3 text-sm">
+      <button onClick={()=>{change(0);list.retry()}}>刷新</button>
+      {list.value?.next&&<button onClick={()=>change(list.value!.next!)}>更早的记录</button>}
+    </div>}
+    <form className="flex items-end gap-2" onSubmit={async e=>{
+      e.preventDefault();fail("");show(undefined);
+      try{show(await jsonRequest<StatusRow>("/api/map-submissions/status",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({receipt:code})}))}
+      catch(e){fail((e as Error).message)}
+    }}>
+      <input className={control+" flex-1"} value={code} onChange={e=>{set(e.target.value);show(undefined)}} aria-label="游客查询码" placeholder="输入游客查询码"/>
+      <button className={action} disabled={!code.trim()}>查询</button>
+    </form>
+    {row&&render(row)}{error}
+  </details>
+}
 export default function MapSubmissionPage({ isCorrection = false }: { isCorrection?: boolean }) {
   const { regions, regionError, retryRegions } = useRegions();
   const [params] = useSearchParams();
@@ -421,7 +446,8 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
   const [image, setImage] = useState<File | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [receipt, setReceipt] = useState<number | null>(null);
+  const {appToken}=useSession();
+  const [receipt, setReceipt] = useState<{id:number;receipt?:string} | null>(null);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -496,9 +522,9 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
         processingImage = false;
       }
       if (controller.signal.aborted) return;
-      const result = await jsonRequest<{ id: number }>("/api/map-submissions", { method: "POST", body: form, signal: controller.signal });
+      const result = await jsonRequest<{ id: number;receipt?:string }>("/api/map-submissions", { method: "POST", headers:appToken?{Authorization:"Bearer "+appToken}:undefined, body: form, signal: controller.signal });
       if (!Number.isSafeInteger(result.id)) throw new Error("没有收到提交编号，请先核对提交状态。");
-      if (!controller.signal.aborted) setReceipt(result.id);
+      if (!controller.signal.aborted) setReceipt(result);
     } catch (err) {
       if (controller.signal.aborted) return;
       const message = (err as Error).message;
@@ -519,7 +545,9 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
 
   if (receipt != null) return <main className={layout}><section className={panel}>
     <h1 className="text-2xl font-semibold">资料已提交</h1>
-    <p className="my-4 text-white/70">编号 #{receipt}。当前状态为待审核。通过后，资料会更新到地图。</p>
+    <p className="my-4 text-white/70">编号 #{receipt.id}。当前状态为待审核。通过后，资料会更新到地图。</p>
+    {receipt.receipt && <p className="mb-4 text-sm">请保存私密查询码，凭此码可查看审核进度和退回原因。<code className="block select-all break-all text-orange-200">{receipt.receipt}</code></p>}
+    <SubmissionTracking initial={receipt.receipt}/>
     <button className={action} onClick={resetForm}>继续提交</button>
   </section></main>;
 
@@ -532,6 +560,7 @@ export default function MapSubmissionPage({ isCorrection = false }: { isCorrecti
     <Link to={isCorrection ? "/submit" : "/corrections"} onClick={e => { if (!discard()) e.preventDefault(); }} className="mb-6 inline-block text-sm text-orange-300 underline">
       {isCorrection ? "想新增一个条目？去地图报名" : "资料已收录？去提交勘误"}
     </Link>
+    <SubmissionTracking/>
     <form className="text-sm text-white/80" onSubmit={submit}>
       <fieldset disabled={saving} className="min-w-0 space-y-5">
         <div className={panel + (isCorrection ? " grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]" : "")}>

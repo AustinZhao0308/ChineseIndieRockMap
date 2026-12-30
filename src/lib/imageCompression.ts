@@ -7,11 +7,11 @@ const canvasBlob = (canvas: HTMLCanvasElement, type: string, quality: number) =>
 
 const outputName = (name: string, mime: string) => `${name.replace(/\.[^.]+$/, "") || "image"}.${mime === "image/jpeg" ? "jpg" : "webp"}`;
 
-export const compressImageForUpload = async (file: File, targetBytes = 260 * 1024, limit = uploadLimitBytes, edge = maxDimension) => {
+export const compressImageForUpload = async (file: File, targetBytes = 260 * 1024, limit = uploadLimitBytes, edge = maxDimension, forceEncode = false) => {
   if (!file.type.startsWith("image/")) throw new Error("请选择图片文件。");
   if (["image/gif", "image/svg+xml"].includes(file.type)) throw new Error("请上传 JPG、PNG、WebP 或 HEIC 图片。");
   if (file.size > sourceLimitBytes) throw new Error("图片原文件不能超过 12MB。");
-  if (file.size <= limit && edge === maxDimension) return file;
+  if (!forceEncode && file.size <= limit && edge === maxDimension) return file;
 
   const bitmap = await createImageBitmap(file).catch(() => null);
   if (!bitmap) throw new Error("无法读取这张图片，请换一张 JPG、PNG 或 WebP 图片。");

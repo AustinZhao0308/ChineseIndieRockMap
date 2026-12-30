@@ -41,10 +41,11 @@ async function fixture(t) {
   db.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,display_name,status);
  INSERT INTO users VALUES(1,'test','active');CREATE TABLE posts(id INTEGER PRIMARY KEY,content_type,status,published_at,source_name,title,summary,cover_image_url,body);
  CREATE TABLE bands(id INTEGER PRIMARY KEY,name,name_zh); CREATE TABLE venues(id INTEGER PRIMARY KEY,name,name_zh);
- CREATE TABLE featured_events(id INTEGER PRIMARY KEY,title);
+ CREATE TABLE featured_events(id INTEGER PRIMARY KEY,title,date_str,stops,status);
  CREATE TABLE releases(id INTEGER PRIMARY KEY,title,slug,status,band_id);
  CREATE TABLE accounts(id,display_name,status,account_type,username);
  CREATE TABLE identity_directory(kind,id,name,city);
+ CREATE TABLE identity_requests(user_id,kind,target,state);
  CREATE TABLE band_cheers(user_id,band_id,created_at);
  CREATE TABLE user_saved_posts(user_id,post_id);
  CREATE TABLE auth_identities(user_id,provider,provider_subject);
@@ -228,7 +229,7 @@ test("Listener profiles, moderated edits, private music taste, scoped replies an
   f.db
     .exec(`INSERT INTO users VALUES(2,'乐迷乙','active'),(3,'乐迷丙','active');
  INSERT INTO bands(id,name) VALUES(15,'海边'); INSERT INTO band_cheers VALUES(1,15,CURRENT_TIMESTAMP);
- INSERT INTO featured_events VALUES(77,'海边音乐节');INSERT INTO releases VALUES(11,'黑胶','vinyl','published',15);
+ INSERT INTO featured_events VALUES(77,'海边音乐节','2020-01-01',NULL,'ended');INSERT INTO releases VALUES(11,'黑胶','vinyl','published',15);
  INSERT INTO conversations(user_id,text) VALUES(2,'原帖'),(3,'其他动态');
  INSERT INTO conversations(user_id,parent,text) VALUES(2,1,'先来');
  INSERT INTO community_actions VALUES(2,'follow',1);`);
@@ -404,7 +405,7 @@ test("signed-in listeners can interact without a phone, standalone posts remain 
       assert.equal(res.status,200);
       const result=await res.json();
       assert.ok(result.ok);
-      if(kind!=="save") assert.equal(result.count, Number(enabled));
+      if(kind!=="save") assert.equal(result.count, Number(enabled) + Number(kind==="repost")); // The quote remains.
     }
   }
 });

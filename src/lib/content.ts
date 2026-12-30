@@ -6,6 +6,8 @@ export type Post = {
   slug: string;
   contentType: ContentType;
   status: ContentStatus;
+  hasDraft?: boolean;
+  liveStatus?: ContentStatus;
   title: string;
   summary: string;
   body: string;

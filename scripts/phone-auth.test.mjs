@@ -83,6 +83,30 @@ async function setup(t, enabled = true) {
 }
 const phone = "13000000001",
   code = "123456";
+test("audio access uses the existing puzzle budget, subject and single-use proof", async (t) => {
+  const { raw, db } = await setup(t);
+  const task = await raw("bind/puzzle", { phone, mode: "audio" }, 1);
+  assert.deepEqual(Object.keys(task).sort(), ["cues", "pads", "puzzleId"]);
+  assert.equal(task.cues.length, 4);
+  assert.equal(task.pads.length, 8);
+  for (const cue of [...task.cues, ...task.pads]) {
+    const data = Buffer.from(cue, "base64");
+    assert.equal(data.toString("ascii", 0, 4), "RIFF");
+    assert.equal(data.toString("ascii", 8, 12), "WAVE");
+    assert.equal(data.readUInt32LE(40), data.length - 44);
+    assert.ok(data.subarray(44).some(Boolean));
+  }
+  assert.equal(new Set([...task.cues, ...task.pads]).size, 12);
+  const { answer } = db.prepare("SELECT answer FROM soundchecks WHERE id=?").get(task.puzzleId);
+  const body = { phone, puzzleId: task.puzzleId, answer };
+  await raw("send", body, null, 428);
+  await raw("bind/send", body, 2, 428);
+  await raw("bind/send", body, 1);
+  await raw("bind/send", body, 1, 428);
+  for (let i = 0; i < 5; i++) await raw("puzzle", { phone, mode: i % 2 ? "audio" : "image" });
+  await raw("puzzle", { phone, mode: "audio" }, null, 429);
+  await raw("puzzle", { phone }, null, 429);
+});
 test("SMS disabled without config", async (t) => {
   const { call } = await setup(t, false);
   assert.equal(aliyunSMS({}), undefined);

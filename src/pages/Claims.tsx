@@ -2,6 +2,7 @@
 import { useSession } from "../hooks/useSession";
 import { useState } from "react";
 import { useResource } from "../hooks/useResource";
+import { compressImageForUpload } from "../lib/imageCompression";
 import { adminFetch } from "../lib/adminFetch";
 import { Fields, useRegions } from "./MapSubmissionPage";
 import type { SubmissionFields } from "../lib/mapSubmissions";
@@ -30,6 +31,8 @@ type Data = {
   pending: Claim[];
   requests: Claim[];
   bands: { id: number; name: string; labelId: number }[];
+  events?: {id:number;labelId:number;title:string;date:string}[];
+  members?: {id:number;labelId:number;name:string}[];
 };
 const field =
   "w-full min-w-0 rounded-lg border border-white/15 bg-stone-950 p-2.5 text-sm";
@@ -148,6 +151,7 @@ export function Claims({
     identity: Identity;
     action: string;
     band: number;
+    eventId?: number;
   }>();
   async function send(body: object, url = api) {
     wait(true);
@@ -299,6 +303,19 @@ export function Claims({
                     >
                       新增主办演出
                     </button>
+                    <details className="basis-full space-y-2">
+                      <summary className="cursor-pointer py-1">主办演出 · {d.events?.filter(e=>e.labelId===i.id).length || 0}</summary>
+                      {d.events?.filter(e=>e.labelId===i.id).map(e=>(
+                        <button type="button" key={e.id} className="flex w-full flex-wrap justify-between gap-1 border-t border-white/10 py-2 text-left" onClick={()=>start({identity:i,action:"editEvent",band:0,eventId:e.id})}>
+                          <span>{e.title}</span><span className="text-stone-400">{e.date} · 编辑</span>
+                        </button>
+                      ))}
+                    </details>
+                    <details className="basis-full space-y-2">
+                      <summary className="cursor-pointer py-1">公开成员</summary>
+                      <p>{d.members?.filter(m=>m.labelId===i.id).map(m=>m.name).join("、") || "暂无公开成员"}</p>
+                      <p className="text-stone-400">成员可申请认领，平台管理员审核通过后才能署名和维护资料。</p>
+                    </details>
                     {d.bands
                       .filter((b) => b.labelId === i.id)
                       .map((b) => (
@@ -371,8 +388,15 @@ export function Claims({
     </section>
   );
 }
+type ManagedStop = {
+  label:string; start:string; price:string; tickets:{label:string;url:string}[];
+};
+type ManagedEvent = {
+  title:string; description:string; image?:string; ticket?:string; stops:ManagedStop[];
+};
 function Manager({
   identity: i,
+  eventId,
   action,
   band,
   token,
@@ -382,6 +406,7 @@ function Manager({
   data,
 }: {
   identity: Identity;
+  eventId?: number;
   action: string;
   band: number;
   token: string;
@@ -398,7 +423,35 @@ function Manager({
     token,
   );
   const [values, set] = useState<SubmissionFields>();
-  const event = action === "event";
+  const event = action === "event" || action === "editEvent";
+  const eventRecord = useResource<{values:ManagedEvent;version:string}>(
+    eventId ? "/api/account/management/label/" + i.id + "/events/" + eventId : null, token);
+  const original = eventRecord.value?.values;
+  const [editedStops, setStops] = useState<ManagedStop[]>();
+  const stops = editedStops ?? original?.stops ?? [];
+  const changeStop = (index:number, changes:Partial<ManagedStop>) =>
+    setStops(stops.map((s,n)=> n===index ? {...s,...changes} : s));
+  const [poster, setPoster] = useState("");
+  const [converting, setConverting] = useState(false);
+  const [posterError, setPosterError] = useState("");
+  async function choosePoster(file?:File) {
+    if (!file) return;
+    setConverting(true);
+    setPosterError("");
+    try {
+      const compressed = await compressImageForUpload(file, undefined, undefined, undefined, true);
+      const dataURL = await new Promise<string>((resolve, reject)=>{
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("无法读取海报"));
+        reader.onload = () => resolve(String(reader.result));
+        reader.readAsDataURL(compressed);
+      });
+      setPoster(dataURL);
+    } catch (err) { setPosterError((err as Error).message); }
+    finally {setConverting(false);}
+  }
+  if (eventRecord.loading) return <p>正在读取演出…</p>;
+  if (eventRecord.error) return <p>{eventRecord.error} <button className={button} onClick={cancel}>返回</button></p>;
   return (
     <form
       className="grid gap-4"
@@ -408,16 +461,17 @@ function Manager({
         if (confirm("保存后将直接公开，确认继续？"))
           save(
             event
-              ? { ...Object.fromEntries(f), acts: f.getAll("acts") }
+              ? { ...Object.fromEntries(f), poster:poster.split(",")[1],
+                  ...(eventId ? {eventId,stops} : {acts:f.getAll("acts")}) }
               : values || r.value?.values || {},
-            r.value?.version,
+            eventRecord.value?.version || r.value?.version,
           );
       }}
     >
       <strong>
         {title(i)} ·{" "}
         {event
-          ? "新增主办演出"
+          ? eventId ? "维护主办演出" : "新增主办演出"
           : action === "edit"
             ? "编辑资料"
             : "新增旗下乐队"}
@@ -428,8 +482,10 @@ function Manager({
             className={field}
             required
             name="title"
+            defaultValue={original?.title}
             placeholder="演出名称"
           />
+          {!eventId && <>
           <label>
             演出时间（北京时间）
             <input
@@ -460,24 +516,41 @@ function Manager({
                 </label>
               ))}
           </fieldset>
+          </>}
           <textarea
-            required
+            defaultValue={original?.description}
+            required={!eventId}
             className={field}
             name="description"
             placeholder="演出介绍"
           />
-          <input
-            className={field}
-            type="url"
-            name="image"
-            placeholder="海报链接（HTTPS，选填）"
-          />
-          <input
-            className={field}
-            type="url"
-            name="ticket"
-            placeholder="购票链接（HTTPS，选填）"
-          />
+          <div className="flex flex-wrap items-center gap-3">
+            {(poster || original?.image) && <img className="max-h-28 max-w-28 rounded object-contain" alt="当前海报" src={poster || original?.image}/>}
+            <label className={button+" cursor-pointer"}>
+              {converting ? "压缩中…" : original?.image || poster ? "更换海报" : "上传海报"}
+              <input className="sr-only" type="file" accept="image/*" disabled={converting || busy}
+                onChange={e=>{void choosePoster(e.target.files?.[0]); e.target.value="";}}/>
+            </label>
+            {poster && <button type="button" onClick={()=>setPoster("")}>撤销更换</button>}
+            {posterError && <p role="alert" className="text-red-200">{posterError}</p>}
+          </div>
+          {!eventId && !poster && <input className={field} type="url" name="image" placeholder="或填写 HTTPS 海报链接"/>}
+          {!stops.length && <input className={field} type="url" name="ticket" defaultValue={original?.ticket} placeholder="购票链接（选填）"/>}
+          {stops.map((stop,index)=>(
+            <fieldset className="grid min-w-0 gap-2 border-t border-white/10 pt-3" key={index}>
+              <legend className="pr-2">{stop.label} · {stop.start.slice(0,10)}</legend>
+              <input className={field} placeholder="票价或入场说明" value={stop.price} onChange={e=>changeStop(index,{price:e.target.value})}/>
+              {stop.tickets.map((ticket,n)=>(
+                <div key={n} className="grid grid-cols-[1fr_2fr_auto] gap-2">
+                  <input required className={field} aria-label="渠道" value={ticket.label} onChange={e=>changeStop(index,{tickets:stop.tickets.map((t,k)=>k===n?{...t,label:e.target.value}:t)})}/>
+                  <input required type="url" className={field} aria-label="购票网址" value={ticket.url} onChange={e=>changeStop(index,{tickets:stop.tickets.map((t,k)=>k===n?{...t,url:e.target.value}:t)})}/>
+                  <button type="button" onClick={()=>changeStop(index,{tickets:stop.tickets.filter((_,k)=>k!==n)})}>移除</button>
+                </div>
+              ))}
+              <button type="button" className={button} onClick={()=>changeStop(index,{tickets:[...stop.tickets,{label:"购票",url:""}]})}>添加购票渠道</button>
+            </fieldset>
+          ))}
+          {eventId && <p className="text-stone-400">海报、介绍和票务保存后立即公开。修改阵容、场地和时间请联系平台管理员。</p>}
         </>
       ) : r.loading || r.error ? (
         <span>{r.error || "加载中…"}</span>
@@ -492,8 +565,8 @@ function Manager({
         />
       )}
       <div className="flex gap-3">
-        <button disabled={busy || r.loading || !!r.error} className={primary}>
-          {event ? "发布演出" : "保存并公开"}
+        <button disabled={busy || converting || r.loading || !!r.error} className={primary}>
+          {event && !eventId ? "发布演出" : "保存并公开"}
         </button>
         <button type="button" className={button} onClick={cancel}>
           取消

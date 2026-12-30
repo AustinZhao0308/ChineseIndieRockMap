@@ -1,6 +1,62 @@
 import { useState, useEffect, useRef } from "react";
 import { changeSession, useSession } from "../hooks/useSession";
-type Soundcheck = { puzzleId: string; guide: string; pads: string[] };
+type Soundcheck = { puzzleId: string; guide?: string; cues?: string[]; pads: string[] };
+
+function AudioCheck({
+  puzzle, taps, busy, choose,
+}: {
+  puzzle: Soundcheck;
+  taps: string;
+  busy: boolean;
+  choose: (index: number) => void;
+}) {
+  const player = useRef<HTMLAudioElement | null>(null);
+  const cue = useRef<HTMLButtonElement | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => () => player.current?.pause(), []);
+  function play(clip: string) {
+    player.current?.pause();
+    const audio = new Audio("data:audio/wav;base64," + clip);
+    player.current = audio;
+    setError(false);
+    void audio.play().catch(() => {
+      if (player.current === audio) setError(true);
+    });
+  }
+  const step = Math.min(3, taps.length);
+  useEffect(() => { cue.current?.focus(); }, [step]);
+  return (
+    <div className="text-sm">
+      <p id="audio-challenge-guide" className="mt-3 text-white/75">
+        先听目标声音，再逐个试听，选出相同的一项。共四次，选完发送短信。
+      </p>
+      <button type="button" disabled={busy} ref={cue} aria-describedby="audio-challenge-guide"
+        className="min-h-11 my-3 w-full bg-orange-400/15 text-orange-200 rounded-xl"
+        onClick={() => play(puzzle.cues![step])}>
+        播放第 {step + 1} 个目标声音
+      </button>
+      {error && <p role="alert">播放失败，请检查设备音量或改用图形验证。</p>}
+      <div className="grid grid-cols-2 gap-2">
+        {puzzle.pads.map((pad, index) => {
+          const pos = taps.indexOf(String(index));
+          return (
+            <div key={index} className="flex rounded-lg border border-white/15">
+              <button type="button" disabled={busy} className="min-h-11 flex-1"
+                aria-label={'试听声音 ' + (index + 1)} onClick={() => play(pad)}>
+                试听 {index + 1}
+              </button>
+              <button type="button" disabled={busy || pos >= 0} onClick={() => choose(index)}
+                className="min-h-11 min-w-11 text-orange-300 border-l border-white/15 disabled:text-white/50"
+                aria-label={(pos >= 0 ? "已选声音 " : "选择声音 ") + (index + 1)}>
+                {pos >= 0 ? '第' + (pos + 1) + '项' : '选择'}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 export default function PhoneForm({
   binding,
   done,
@@ -25,7 +81,7 @@ export default function PhoneForm({
     const timer = setTimeout(() => setLeft(left - 1), 1000);
     return () => clearTimeout(timer);
   }, [left]);
-  async function request(verify: boolean, answer = "") {
+  async function request(verify: boolean, answer = "", audio = !!puzzle?.cues) {
     if (
       !valid ||
       pending.current ||
@@ -56,7 +112,7 @@ export default function PhoneForm({
               ? { id, code }
               : answer
                 ? { puzzleId: puzzle?.puzzleId, answer }
-                : {}),
+                : audio ? { mode: "audio" } : {}),
             source: "web",
           }),
         },
@@ -142,6 +198,10 @@ export default function PhoneForm({
         >
           <div className="flex justify-between items-center text-sm">
             <strong>人机验证</strong>
+            <button type="button" disabled={busy} onClick={() => request(false, "", !puzzle.cues)}
+              className="min-h-11 text-orange-300">
+              {puzzle.cues ? "改用图形" : "改用声音"}
+            </button>
             <button
               disabled={busy}
               type="button"
@@ -151,6 +211,14 @@ export default function PhoneForm({
               换一组
             </button>
           </div>
+          {puzzle.cues ? (
+            <AudioCheck key={puzzle.puzzleId} puzzle={puzzle} taps={taps} busy={busy} choose={(index) => {
+              if (busy || taps.length >= 4 || taps.includes(String(index))) return;
+              const next = taps + index;
+              setTaps(next);
+              if (next.length === 4) void request(false, next);
+            }} />
+          ) : <>
           <p className="mt-1 text-xs text-white/65">
             从左到右，依次点下对应图标，点完发送短信
           </p>
@@ -209,6 +277,7 @@ export default function PhoneForm({
               );
             })}
           </div>
+          </>}
           <div className="flex justify-between mt-4 text-xs text-white/60">
             <button
               type="button"
@@ -221,7 +290,7 @@ export default function PhoneForm({
               取消
             </button>
             <span aria-live="polite">
-              {busy ? "处理中…" : taps.length + " / 4"}
+              {busy ? "处理中…" : taps.length + " / 4" + (puzzle.cues ? " 已选择" : "")}
             </span>
             <button
               type="button"

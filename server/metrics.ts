@@ -14,11 +14,13 @@ export function metrics(
 ) {
   db.exec(`
  CREATE TABLE IF NOT EXISTS daily_sms(day TEXT,source TEXT,event TEXT,n INTEGER,PRIMARY KEY(day,source,event));
+ CREATE TABLE IF NOT EXISTS daily_reads(day TEXT,source TEXT,n INTEGER,PRIMARY KEY(day,source));
  CREATE TABLE IF NOT EXISTS daily_views(day TEXT,source TEXT,visitor TEXT,signed INTEGER,views INTEGER, PRIMARY KEY(day,source,visitor));
  `);
   const sms = db.prepare(
     "INSERT INTO daily_sms VALUES(?,?,?,1) ON CONFLICT(day,source,event) DO UPDATE SET n=n+1",
   );
+  const read = db.prepare("INSERT INTO daily_reads VALUES(?,?,1) ON CONFLICT(day,source) DO UPDATE SET n=n+1");
   const visit = db.prepare(
     "INSERT INTO daily_views VALUES(?,?,?,?,1) ON CONFLICT(day,source,visitor) DO UPDATE SET views=views+1",
   );
@@ -33,7 +35,7 @@ export function metrics(
       return res.sendStatus(400);
     const today = date();
     if (today !== last) {
-      for (const table of ["daily_sms", "daily_views"])
+      for (const table of ["daily_sms", "daily_views", "daily_reads"])
         db.prepare("DELETE FROM " + table + " WHERE day<?").run(
           date(Date.now() - 90 * day),
         );
@@ -43,6 +45,11 @@ export function metrics(
     const visitor = createHmac("sha256", secret)
       .update(today + (user ? "user:" + user : "guest:" + source + device))
       .digest("hex");
+    if(req.body.event==="article") {
+      read.run(today,source);
+      // Web routes already count a page view. iOS detail opens are extra views.
+      if(source==="web")return res.json({ok:true});
+    }
     visit.run(today, source, visitor, user ? 1 : 0);
     res.json({ ok: true });
   });
@@ -61,6 +68,7 @@ export function metrics(
  FROM daily_views WHERE day>=? AND (?='all' OR source=?) GROUP BY day`,
       )
       .all(start, src, src) as any[];
+    const reads = db.prepare("SELECT day,sum(n) reads FROM daily_reads WHERE day>=? AND (?='all' OR source=?) GROUP BY day").all(start,src,src) as any[];
     const events = db
       .prepare(
         "SELECT day,event,sum(n) n FROM daily_sms WHERE day>=? AND (?='all' OR source=?) GROUP BY day,event",
@@ -74,6 +82,7 @@ export function metrics(
       const d = date(Date.now() - i * day);
       return {
         day: d,
+        ...reads.find((v) => v.day === d),
         ...views.find((v) => v.day === d),
         ...Object.fromEntries(
           events.filter((e) => e.day === d).map((e) => [e.event, e.n]),

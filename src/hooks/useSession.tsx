@@ -32,6 +32,9 @@ function subscribe(listener: () => void) {
 }
 
 export function changeSession(key?: "adminToken" | "catbeerUserToken", token?: string) {
+  if(localStorage.getItem("catbeerUserToken")!==token){
+    for(const key of Object.keys(sessionStorage)) if(key.startsWith("cb-compose:"))sessionStorage.removeItem(key);
+  }
   for (const name of ["adminToken", "catbeerUserToken"]) {
     const old=localStorage.getItem(name);
     if(old && old!==token) void fetch('/api/session/logout',{method:'POST',headers:{Authorization:'Bearer '+old},keepalive:true}).catch(()=>{});

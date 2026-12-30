@@ -1,6 +1,7 @@
 import {passwordReset} from './server/passwordReset';
 import {accountAccess} from './server/access';
 import {createSessions} from './server/sessions';
+import { bandTags, searchableGenres } from './src/genres/catalog';
 import {metrics} from './server/metrics';
 import { selectedGenres } from "./src/genres/selection";
 import { mapShareUrl, siteOrigin } from "./src/lib/shareUrl";
@@ -15,7 +16,7 @@ import fs from 'fs';
 import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import { createServer as createViteServer } from 'vite';
-import { createPublicKey, randomUUID } from 'crypto';
+import { createHash, createPublicKey, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { phoneAuth, aliyunSMS } from "./server/phoneAuth";
@@ -69,7 +70,8 @@ if (productionErrors.length) {
 }
 
 type RateLimitEntry = { count: number; resetAt: number };
-const rateLimit = (maxRequests: number, windowMs: number): express.RequestHandler => {
+const rateLimit = (maxRequests: number, windowMs: number,
+  failureScope?: (req: express.Request) => string, perUser = false): express.RequestHandler => {
   const requests = new Map<string, RateLimitEntry>();
   let nextSweepAt = 0;
 
@@ -81,7 +83,9 @@ const rateLimit = (maxRequests: number, windowMs: number): express.RequestHandle
       }
       nextSweepAt = now + windowMs;
     }
-    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = perUser ? ((req as any).appUser ? 'listener:' + (req as any).appUser.userId : 'staff:' + (req as any).user?.username) :
+      failureScope ? ip + '/' + failureScope(req) : ip;
     const existing = requests.get(key);
     const entry = !existing || existing.resetAt <= now
       ? { count: 0, resetAt: now + windowMs }
@@ -90,15 +94,26 @@ const rateLimit = (maxRequests: number, windowMs: number): express.RequestHandle
     entry.count += 1;
     requests.set(key, entry);
     if (entry.count > maxRequests) {
-      res.setHeader('Retry-After', Math.ceil((entry.resetAt - now) / 1000));
-      return res.status(429).json({ error: 'Too many requests. Please try again later.' });
+      const retryAfter = Math.ceil((entry.resetAt - now) / 1000);
+      res.setHeader('Retry-After', retryAfter);
+      return res.status(429).json({ error: 'Too many requests. Please try again later.', retryAfter });
     }
+    if (failureScope) res.once('finish', () => {
+      // Count in-flight attempts but free a slot on success, unrelated quota
+      // errors or transient service failures. Nested limiters share no counters.
+      if (res.statusCode < 400 || res.statusCode === 429 || res.statusCode >= 500) entry.count--;
+    });
     next();
   };
 };
 
-const adminLoginRateLimit = rateLimit(10, 10 * 60 * 1000);
-const appLoginRateLimit = rateLimit(10, 10 * 60 * 1000);
+const loginLimits = () => [
+  rateLimit(120, 10 * 60 * 1000),
+  rateLimit(20, 10 * 60 * 1000, req => req.path),
+  rateLimit(6, 10 * 60 * 1000, req => req.path + '/' + normalizeUsername(req.body?.username).slice(0, 64))
+];
+const adminLoginRateLimit = loginLimits();
+const appLoginRateLimit = loginLimits();
 const authenticatedMutationRateLimit = rateLimit(60, 60 * 1000);
 
 app.set('trust proxy', process.env.TRUSTED_PROXY_CIDRS || 'loopback');
@@ -117,6 +132,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use('/api/community/publish', express.json({limit:'2mb'}));
+app.use('/api/account/management', express.json({limit:'512kb'}));
 app.use('/api/account/avatar', express.json({limit:'280kb'}));
 app.use(express.json());
 app.use('/api', (req, res, next) => {
@@ -370,6 +386,11 @@ db.exec(`
     FOREIGN KEY(featured_event_id) REFERENCES featured_events(id) ON DELETE SET NULL
   );
 
+  CREATE TABLE IF NOT EXISTS post_revisions (
+    post_id INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+    payload TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS user_saved_posts (
     user_id INTEGER NOT NULL,
     post_id INTEGER NOT NULL,
@@ -554,6 +575,8 @@ const authenticateToken = (req: express.Request, res: express.Response, next: ex
 };
 
 type AppUserToken = {
+  sid?: string;
+  iat?: number;
   role: 'user';
   userId: number;
   username?: string;
@@ -916,7 +939,9 @@ const collectImageReferences = () => {
     });
   }
 
-  const posts = db.prepare('SELECT id, title, cover_image_url, body FROM posts').all() as any[];
+  const posts = db.prepare(`SELECT id, title, cover_image_url, body FROM posts
+      UNION ALL SELECT post_id,json_extract(payload,'$.title'),json_extract(payload,'$.coverImageURL'),
+        json_extract(payload,'$.body') FROM post_revisions`).all() as any[];
   posts.forEach(post => {
     addImageReference(refs, post.cover_image_url, {
       type: 'Post Cover',
@@ -970,6 +995,7 @@ const toPublicAccount = (account: any) => {
     id: account.id,
     membersOnly: Boolean(account.membersOnly),
     members: JSON.parse(account.members),
+    pendingMembers: JSON.parse(account.pendingMembers),
     account_type: account.account_type,
     username: account.username,
     display_name: account.display_name,
@@ -1156,6 +1182,7 @@ const toPublicPost = (post: any, published = false) => {
   const tags = normalizePostTags(post.tags_json);
   return {
     id: post.id,
+    conversationId: post.conversation_id ?? null,
     slug: post.slug,
     contentType: post.content_type,
     title: post.title,
@@ -1187,10 +1214,13 @@ const readPostPayload = (body: any) => {
   const contentType = ['event', 'article', 'note'].includes(body.contentType) ? body.contentType : 'note';
   const status = ['draft', 'published', 'archived'].includes(body.status) ? body.status : 'draft';
   const title = String(body.title || '').trim();
-  if (!title) throw new Error('Title is required.');
+  const cleanBody = sanitizePostBody(body.body);
+  if (!title && status !== 'draft') throw new Error('请先填写标题。');
+  if (!title && !String(body.summary || '').trim() && !cleanBody.replace(/<(?!img\b)[^>]+>/gi,'').trim() && !body.coverImageURL)
+    throw new Error('请先填写草稿内容。');
 
   const rawSlug = String(body.slug || '').trim();
-  const slug = sanitizePathSegment(rawSlug || title, 'post');
+  const slug = sanitizePathSegment(rawSlug || title, 'post-' + randomUUID());
   const featuredEventId = body.featuredEventId ? Number(body.featuredEventId) : null;
   if (featuredEventId && !db.prepare('SELECT id FROM featured_events WHERE id = ?').get(featuredEventId)) {
     throw new Error('Linked event does not exist.');
@@ -1202,7 +1232,7 @@ const readPostPayload = (body: any) => {
     status,
     title,
     summary: String(body.summary || '').trim(),
-    body: sanitizePostBody(body.body),
+    body: cleanBody,
     coverImageURL: String(body.coverImageURL || '').trim() || null,
     sourceName: String(body.sourceName || '').trim() || null,
     externalURL: String(body.externalURL || '').trim() || null,
@@ -1264,8 +1294,12 @@ app.post('/api/auth/apple', appLoginRateLimit, async (req, res) => {
   }
 });
 
+function recentlySignedIn(user: AppUserToken) {
+  return user.sid ? sessions.recent(user.sid) : !!user.iat && user.iat * 1000 > Date.now() - 600000;
+}
 app.post('/api/auth/credentials', appLoginRateLimit, requireOnboardingOrAppUser, asyncRoute(async (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
+  if (!appUser.onboarding && !recentlySignedIn(appUser)) return res.status(428).json({error:'请重新登录，并在 10 分钟内设置密码'});
   const username = normalizeUsername(req.body?.username);
   const password = String(req.body?.password || '');
   const displayName = String(req.body?.displayName || '').trim();
@@ -1286,15 +1320,18 @@ app.post('/api/auth/credentials', appLoginRateLimit, requireOnboardingOrAppUser,
     }
     const passwordHash = await bcrypt.hash(password, 12);
     db.transaction(() => {
+      if(!activeAppUser.get(appUser.userId)) throw new Error('账号已注销');
+      if(usernameIsReservedForMapAccount(username)) throw new Error('用户名已被使用');
       db.prepare(`
         INSERT INTO password_credentials (user_id, username, username_normalized, password_hash, updated_at)
         VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
       `).run(appUser.userId, username, username, passwordHash);
-      if (displayName) {
+      if (displayName && appUser.onboarding) {
         db.prepare('UPDATE users SET display_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(displayName, appUser.userId);
       }
     })();
-    res.status(201).json(appUserSession(appUser.userId, req));
+    if (!appUser.onboarding) sessions.others(appUser);
+    res.status(201).json(appUserSession(appUser.userId, req,false,!appUser.onboarding));
   } catch (error: any) {
     const message = error?.code?.startsWith('SQLITE_CONSTRAINT')
       ? 'This username is already in use.'
@@ -1425,18 +1462,29 @@ app.post('/api/auth/apple/bind', authenticatedMutationRateLimit, requireAppUser,
 });
 
 app.delete('/api/account', requireAppUser, (req, res) => {
+  if (!recentlySignedIn((req as any).appUser)) return res.status(428).json({error:'请重新登录，并在 10 分钟内完成注销'});
   if(access.owner((req as any).appUser.userId)) return res.status(403).json({error:'请先移交平台管理权'});
   const appUser = (req as any).appUser as AppUserToken;
   db.transaction(() => {
+    db.prepare('DELETE FROM map_receipts WHERE owner=?').run(appUser.userId);
+    sessions.revokeAll(sessions.principal(appUser));
     db.prepare('DELETE FROM identity_requests WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM listener_affiliations WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM listener_shows WHERE user_id=?').run(appUser.userId);
+    db.prepare('DELETE FROM listener_stops WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM listener_profiles WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM inbox WHERE recipient=? OR actor=?').run(appUser.userId,appUser.userId);
     db.prepare('DELETE FROM user_avatars WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM writers WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM manuscripts WHERE user_id=?').run(appUser.userId);
-    db.prepare("UPDATE conversations SET state='removed' WHERE user_id=? AND article IS NULL").run(appUser.userId);
+    db.prepare("DELETE FROM user_activity WHERE principal='user:'||?").run(appUser.userId);
+    // Leave the operator id on signed work for audit. It belongs to the
+    // organisation and must still be available to its other managers.
+    db.prepare(`UPDATE posts SET status='archived',updated_at=CURRENT_TIMESTAMP
+      WHERE id IN (SELECT article FROM conversations WHERE user_id=? AND article IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM org_signatures WHERE item=conversations.id))`).run(appUser.userId);
+    db.prepare(`UPDATE conversations SET state='removed' WHERE user_id=?
+      AND NOT EXISTS(SELECT 1 FROM org_signatures WHERE item=conversations.id)`).run(appUser.userId);
     db.prepare("DELETE FROM community_actions WHERE user_id=? OR (target=? AND kind IN ('block','follow'))").run(appUser.userId,appUser.userId);
     db.prepare('DELETE FROM org_follows WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM user_saved_posts WHERE user_id = ?').run(appUser.userId);
@@ -1450,14 +1498,41 @@ app.delete('/api/account', requireAppUser, (req, res) => {
 });
 
 const visiblePost = `posts.status = 'published'
-  AND (posts.published_at IS NULL OR datetime(posts.published_at) <= CURRENT_TIMESTAMP)`;
+  AND (posts.published_at IS NULL OR datetime(posts.published_at) <= CURRENT_TIMESTAMP)
+  AND (posts.content_type <> 'article' OR EXISTS(
+    SELECT 1 FROM public_threads t WHERE t.article=posts.id AND NOT EXISTS(
+      SELECT 1 FROM community_actions a WHERE a.kind='block' AND
+      ((a.user_id=t.user_id AND a.target=?) OR (a.user_id=? AND a.target=t.user_id)))))`;
+
+// Search beyond the discovery feed, applying the same audience rules as /api/posts.
+app.get('/api/directory/search', optionalAppUser, rateLimit(120,60000), (req, res) => {
+  const q = String(req.query.q ?? '').trim().slice(0, 80);
+  const scope = String(req.query.scope || 'all');
+  const offset = Math.min(10000, Math.max(0, Math.trunc(Number(req.query.offset) || 0)));
+  const me = (req as any).appUser?.userId || -1;
+  if (!q && scope !== 'records') return res.json({posts:[], releases:[], next:null});
+  const posts = scope === 'records' ? [] : db.prepare(`
+    SELECT posts.*, (SELECT id FROM conversations WHERE article=posts.id) conversation_id,
+      EXISTS(SELECT 1 FROM user_saved_posts WHERE user_id=? AND post_id=posts.id) viewer_has_saved
+    FROM posts WHERE ${visiblePost}
+      AND instr(lower(title||' '||summary||' '||coalesce(source_name,'')||' '||coalesce(tags_json,'')),lower(?))>0
+    ORDER BY published_at DESC, id DESC LIMIT 21 OFFSET ?
+  `).all(me,me,me,q,offset) as any[];
+  const releases = scope === 'articles' ? [] : db.prepare(`
+    SELECT r.*,coalesce(nullif(b.name_zh,''),b.name) AS artist FROM releases r JOIN bands b ON b.id=r.band_id
+    WHERE r.status='published' AND instr(lower(r.title||' '||coalesce(b.name_zh,'')||' '||coalesce(b.name,'')),lower(?))>0
+    ORDER BY r.release_date DESC, r.id DESC LIMIT 21 OFFSET ?
+  `).all(q,offset);
+  res.set('Cache-Control','private, no-store').json({ posts:publicPosts(posts.slice(0,20)), releases:releases.slice(0,20),
+    next: Math.max(posts.length,releases.length)>20 ? offset+20 : null });
+});
 
 app.get('/api/feed', optionalAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken | null;
   const contentType = ['event', 'article', 'note'].includes(String(req.query.type || '')) ? String(req.query.type) : null;
   const limit = Math.max(1, Math.min(50, Math.trunc(Number(req.query.limit) || 20)));
   const posts = db.prepare(`
-    SELECT posts.*, EXISTS(
+    SELECT posts.*, (SELECT id FROM conversations WHERE article=posts.id) conversation_id, EXISTS(
       SELECT 1 FROM user_saved_posts
       WHERE user_saved_posts.user_id = ? AND user_saved_posts.post_id = posts.id
     ) AS viewer_has_saved
@@ -1466,14 +1541,14 @@ app.get('/api/feed', optionalAppUser, (req, res) => {
       AND (? IS NULL OR posts.content_type = ?)
     ORDER BY posts.sort_order DESC, posts.published_at DESC, posts.id DESC
     LIMIT ?
-  `).all(appUser?.userId || -1, contentType, contentType, limit) as any[];
+  `).all(appUser?.userId || -1, appUser?.userId || -1, appUser?.userId || -1, contentType, contentType, limit) as any[];
   res.json({ posts: publicPosts(posts) });
 });
 
 app.get('/api/posts/:slugOrId', optionalAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken | null;
   const post = db.prepare(`
-    SELECT posts.*, EXISTS(
+    SELECT posts.*, (SELECT id FROM conversations WHERE article=posts.id) conversation_id, EXISTS(
       SELECT 1 FROM user_saved_posts
       WHERE user_saved_posts.user_id = ? AND user_saved_posts.post_id = posts.id
     ) AS viewer_has_saved
@@ -1481,7 +1556,7 @@ app.get('/api/posts/:slugOrId', optionalAppUser, (req, res) => {
     WHERE ${visiblePost}
       AND (posts.slug = ? OR posts.id = ?)
     LIMIT 1
-  `).get(appUser?.userId || -1, req.params.slugOrId, req.params.slugOrId) as any;
+  `).get(appUser?.userId || -1, appUser?.userId || -1, appUser?.userId || -1, req.params.slugOrId, req.params.slugOrId) as any;
   if (!post) return res.status(404).json({ error: 'Post not found.' });
   res.json({ post: publicPosts([post])[0] });
 });
@@ -1489,18 +1564,18 @@ app.get('/api/posts/:slugOrId', optionalAppUser, (req, res) => {
 app.get('/api/account/bookmarks', requireAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
   const posts = db.prepare(`
-    SELECT posts.*, 1 AS viewer_has_saved
+    SELECT posts.*, (SELECT id FROM conversations WHERE article=posts.id) conversation_id, 1 AS viewer_has_saved
     FROM user_saved_posts
     JOIN posts ON posts.id = user_saved_posts.post_id
     WHERE user_saved_posts.user_id = ? AND ${visiblePost}
     ORDER BY user_saved_posts.created_at DESC, posts.id DESC
-  `).all(appUser.userId) as any[];
+  `).all(appUser.userId, appUser.userId, appUser.userId) as any[];
   res.json({ posts: publicPosts(posts) });
 });
 
 app.post('/api/account/bookmarks/:postId', requireAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
-  const post = db.prepare(`SELECT id FROM posts WHERE id = ? AND ${visiblePost}`).get(req.params.postId) as any;
+  const post = db.prepare(`SELECT id FROM posts WHERE id = ? AND ${visiblePost}`).get(req.params.postId, appUser.userId, appUser.userId) as any;
   if (!post) return res.status(404).json({ error: 'Post not found.' });
   db.prepare('INSERT OR IGNORE INTO user_saved_posts (user_id, post_id) VALUES (?, ?)').run(appUser.userId, post.id);
   res.status(201).json({ saved: true });
@@ -1537,15 +1612,25 @@ app.get('/api/account/cheers', requireAppUser, (req, res) => {
   });
 });
 
+// A preview renders the current unsaved editor buffer, using exactly the same
+// HTML allow-list as publication. It must not overwrite a draft or its version.
+const previewBody: express.RequestHandler = (req, res) => {
+  res.set('Cache-Control', 'private, no-store').json({body: sanitizePostBody(req.body?.body)});
+};
+app.post('/api/admin/posts/preview', authenticateToken, requireAdmin, previewBody);
+app.post('/api/studio/posts/preview', requireAppUser, authenticatedMutationRateLimit, previewBody);
+
 app.get('/api/admin/posts', authenticateToken, requireAdmin, (_req, res) => {
-  const posts = db.prepare('SELECT * FROM posts ORDER BY updated_at DESC, id DESC').all() as any[];
-  res.json({ posts: posts.map(post => ({ ...toPublicPost(post), status: post.status, sortOrder: post.sort_order, featuredEventId: post.featured_event_id })) });
+  const posts = db.prepare('SELECT *, EXISTS(SELECT 1 FROM post_revisions WHERE post_id=posts.id) hasDraft FROM posts ORDER BY updated_at DESC, id DESC').all() as any[];
+  res.json({ posts: posts.map(post => ({ ...toPublicPost(post), hasDraft: Boolean(post.hasDraft), status: post.status, sortOrder: post.sort_order, featuredEventId: post.featured_event_id })) });
 });
 
 app.get('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) => {
   const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id) as any;
   if (!post) return res.status(404).json({ error: 'Post not found.' });
-  res.json({ post: { ...toPublicPost(post), status: post.status, sortOrder: post.sort_order, featuredEventId: post.featured_event_id } });
+  const revision = db.prepare('SELECT payload FROM post_revisions WHERE post_id=?').get(post.id) as {payload:string}|undefined;
+  res.json({ post: { ...toPublicPost(post), status: post.status, sortOrder: post.sort_order, featuredEventId: post.featured_event_id,
+    ...(revision && { ...JSON.parse(revision.payload), hasDraft:true, liveStatus:post.status }) } });
 });
 
 app.post('/api/admin/posts', authenticateToken, requireAdmin, (req, res) => {
@@ -1570,6 +1655,13 @@ const postUpdateTime = `CASE WHEN strftime('%Y-%m-%d %H:%M:%f', 'now') > updated
 
 const postConflict = { error: '这篇内容已在别处更新。请先保留当前修改，刷新后再核对。' };
 
+// Archiving from the content library and community moderation use the same
+// transaction as the state change. A signed article keeps its original author.
+db.exec(`CREATE TRIGGER IF NOT EXISTS archive_manuscript AFTER UPDATE OF status ON posts
+  WHEN NEW.status='archived' AND OLD.status!='archived' BEGIN
+    UPDATE manuscripts SET state='archived',version=version+1 WHERE post_id=NEW.id AND state!='archived';
+  END;`);
+
 app.patch('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) => {
   if (req.body?.status !== 'archived') return res.status(400).json({ error: 'Only archiving is supported.' });
   const version = req.body.expectedUpdatedAt ?? null;
@@ -1587,15 +1679,35 @@ app.patch('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) =>
 app.put('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) => {
   try {
     const post = readPostPayload(req.body);
-    const existing = db.prepare('SELECT id, published_at FROM posts WHERE id = ?').get(req.params.id) as any;
-    if (!existing) return res.status(404).json({ error: 'Post not found.' });
-    const publishedAt = post.status === 'published' ? (post.publishedAt || existing.published_at || new Date().toISOString()) : post.publishedAt;
-    const result = db.prepare(`
-      UPDATE posts SET slug = ?, content_type = ?, status = ?, title = ?, summary = ?, body = ?, cover_image_url = ?, source_name = ?, external_url = ?, featured_event_id = ?, city_zh = ?, tags_json = ?, sort_order = ?, published_at = ?, updated_at = ${postUpdateTime}
-      WHERE id = ? AND (? IS NULL OR updated_at = ?) RETURNING updated_at
-    `).get(post.slug, post.contentType, post.status, post.title, post.summary, post.body, post.coverImageURL, post.sourceName, post.externalURL, post.featuredEventId, post.city, post.tagsJSON, post.sortOrder, publishedAt, req.params.id, req.body.expectedUpdatedAt ?? null, req.body.expectedUpdatedAt ?? null) as { updated_at: string } | undefined;
-    if (!result) return res.status(409).json(postConflict);
-    res.json({ success: true, updatedAt: result.updated_at, publishedAt });
+    const saved = db.transaction(() => {
+      const existing = db.prepare('SELECT id, status, published_at, updated_at FROM posts WHERE id = ?').get(req.params.id) as any;
+      if (!existing) return null;
+      if (req.body.expectedUpdatedAt != null && req.body.expectedUpdatedAt !== existing.updated_at) return false;
+      const payload = JSON.stringify({ ...post, tags: JSON.parse(post.tagsJSON) });
+      // Preserve the public row, its permalink, discussion and saved links.
+      if (post.status === 'draft' && existing.status !== 'draft') {
+        db.prepare(`INSERT INTO post_revisions(post_id,payload) VALUES(?,?)
+          ON CONFLICT(post_id) DO UPDATE SET payload=excluded.payload`).run(existing.id,payload);
+        const result = db.prepare(`UPDATE posts SET updated_at=${postUpdateTime} WHERE id=? RETURNING updated_at`)
+          .get(existing.id) as { updated_at: string };
+        return {success:true,updatedAt:result.updated_at,liveStatus:existing.status};
+      }
+      const publishedAt = post.status === 'published' ? (post.publishedAt || existing.published_at || new Date().toISOString()) : post.publishedAt;
+      const result = db.prepare(`
+        UPDATE posts SET slug = ?, content_type = ?, status = ?, title = ?, summary = ?, body = ?, cover_image_url = ?, source_name = ?, external_url = ?, featured_event_id = ?, city_zh = ?, tags_json = ?, sort_order = ?, published_at = ?, updated_at = ${postUpdateTime}
+        WHERE id = ? RETURNING updated_at
+      `).get(post.slug, post.contentType, post.status, post.title, post.summary, post.body, post.coverImageURL, post.sourceName, post.externalURL, post.featuredEventId, post.city, post.tagsJSON, post.sortOrder, publishedAt, existing.id) as {updated_at:string};
+      if (post.status === 'published') {
+        db.prepare('DELETE FROM post_revisions WHERE post_id=?').run(existing.id);
+        db.prepare("UPDATE conversations SET state='public',reason='' WHERE article=? AND state!='public'").run(existing.id);
+        db.prepare(`UPDATE manuscripts SET state='published',reason='',version=version+1,
+          payload=json_set(?,'$.identity',json_extract(payload,'$.identity')) WHERE post_id=?`).run(payload,existing.id);
+      }
+      return {success:true,updatedAt:result.updated_at,publishedAt};
+    }).immediate();
+    if (saved === null) return res.status(404).json({error:'Post not found.'});
+    if (!saved) return res.status(409).json(postConflict);
+    res.json(saved);
   } catch (error: any) {
     res.status(400).json({ error: error.message || 'Unable to update post.' });
   }
@@ -1616,11 +1728,21 @@ app.delete('/api/admin/posts/:id', authenticateToken, requireAdmin, (req, res) =
     const current = db.prepare('SELECT updated_at FROM posts WHERE id = ?').get(req.params.id) as { updated_at: string } | undefined;
     if (!current || current.updated_at !== post.updated_at ||
         (req.body?.expectedUpdatedAt != null && post.updated_at !== req.body.expectedUpdatedAt)) return false;
+    // Do not break reply/quote foreign keys or sever the author's manuscript.
+    const linked = db.prepare(`SELECT 1 FROM conversations a WHERE a.article=? AND (
+      EXISTS(SELECT 1 FROM conversations c WHERE c.parent=a.id OR c.quote=a.id)
+      OR EXISTS(SELECT 1 FROM manuscripts WHERE post_id=a.article)
+      OR EXISTS(SELECT 1 FROM org_signatures WHERE item=a.id))`).get(req.params.id);
+    if (linked) {
+      db.prepare(`UPDATE posts SET status='archived',updated_at=${postUpdateTime} WHERE id=?`).run(req.params.id);
+      return 'archived';
+    }
     db.prepare('DELETE FROM user_saved_posts WHERE post_id = ?').run(req.params.id);
     db.prepare('DELETE FROM posts WHERE id = ?').run(req.params.id);
     return true;
   }).immediate();
   if (!deleted) return res.status(409).json(postConflict);
+  if (deleted === 'archived') return res.json({success:true,archived:true});
   const remainingReferences = collectImageReferences();
   imageUrls.forEach(imageUrl => {
     deleteLocalImage(imageUrl, remainingReferences);
@@ -1664,7 +1786,7 @@ app.get('/api/events/archive', (req, res) => {
 });
 
 const mapRegions: Region[] = JSON.parse(fs.readFileSync(new URL('./public/provincecity.json', import.meta.url), 'utf8'))['地区'];
-claims(app, db, mapRegions, requireAppUser, [authenticateToken, requireAdmin], requireRecent, rateLimit(30, 60 * 1000));
+claims(app, db, mapRegions, requireAppUser, [authenticateToken, requireAdmin], requireRecent, rateLimit(30, 60 * 1000, undefined, true), uploadsDir, submissionImageType);
 
 passwordReset(app,db,sessions,[authenticateToken,requireAdmin,requireRecent,rateLimit(20,600000)],rateLimit(10,600000));
 
@@ -1678,7 +1800,7 @@ const listAdminAppUsers = db.prepare(`
     (SELECT count(*) ${followedOrganizations} WHERE f.user_id=users.id) followedOrgs,
     (SELECT count(*) FROM community_actions f JOIN users u ON u.id=f.user_id AND u.status='active'
       WHERE f.target=users.id AND f.kind='follow') fans,
-    (SELECT max(seen) FROM login_sessions WHERE principal='user:'||users.id) lastSeen,
+    (SELECT seen FROM user_activity WHERE principal='user:'||users.id) lastSeen,
     (SELECT username FROM password_credentials WHERE user_id=users.id) username,
     EXISTS(SELECT 1 FROM auth_identities WHERE user_id=users.id AND provider='phone') hasPhone,
     EXISTS(SELECT 1 FROM writers WHERE user_id=users.id) writer,
@@ -1727,6 +1849,9 @@ app.get('/api/accounts', authenticateToken, requireAdmin, (_req, res) => {
   const accounts = db
     .prepare(`
       SELECT id, password_hash='!members-only' AS membersOnly,
+        (SELECT json_group_array(json_object('id',u.id,'name',u.display_name))
+          FROM identity_requests r JOIN users u ON u.id=r.user_id AND u.status='active'
+          WHERE r.kind='label' AND r.state='pending' AND r.target=accounts.id) AS pendingMembers,
         (SELECT json_group_array(json_object('id',u.id,'name',u.display_name))
           FROM identity_requests r JOIN users u ON u.id=r.user_id AND u.status='active'
           WHERE r.kind='label' AND r.state='approved' AND r.target=accounts.id) AS members, account_type, username, display_name, logo_url, contact_name, contact_info, linked_entity_id, status, notes, created_at, updated_at
@@ -1779,6 +1904,12 @@ app.post('/api/accounts', authenticateToken, requireAdmin, requireRecent, async 
   }
 });
 
+const labelHasMembers = (id: string) => db.prepare(`
+  SELECT 1 FROM listener_affiliations WHERE kind='label' AND target=?
+  UNION ALL SELECT 1 FROM identity_requests WHERE kind='label' AND target=? AND state IN ('pending','approved')
+  LIMIT 1`).get(id,id);
+const labelMemberWarning = {error:'该厂牌仍有成员或待审申请。请先启用厂牌，在「用户与角色」核实并解除绑定。'};
+
 app.put('/api/accounts/:id', authenticateToken, requireAdmin, requireRecent, async (req, res) => {
   const {
     account_type,
@@ -1802,6 +1933,8 @@ app.put('/api/accounts/:id', authenticateToken, requireAdmin, requireRecent, asy
     const passwordHash = access.unified() || account_type==='label' && req.body.membersOnly===true ? '!members-only'
       : hasText(password) ? await bcrypt.hash(password, 10) : null;
     const existing=db.prepare("SELECT account_type,password_hash='!members-only' AS membersOnly FROM accounts WHERE id=?").get(req.params.id) as any;
+    if (existing?.account_type==='label' && normalizeAccountType(account_type)!=='label' && labelHasMembers(req.params.id))
+      return res.status(409).json(labelMemberWarning);
     if (existing?.membersOnly && !passwordHash && (req.body.membersOnly===false || account_type!=='label'))
       return res.status(400).json({error:'启用独立登录时需要设置新密码'});
     const result = db.prepare(`
@@ -1824,6 +1957,7 @@ app.put('/api/accounts/:id', authenticateToken, requireAdmin, requireRecent, asy
 
 app.delete('/api/accounts/:id', authenticateToken, requireAdmin, requireRecent, (req, res) => {
   try {
+    if (labelHasMembers(req.params.id)) return res.status(409).json(labelMemberWarning);
     db.prepare('DELETE FROM accounts WHERE id = ?').run(req.params.id);
     sessions.revokeAll('account:'+Number(req.params.id));
     res.json({ success: true });
@@ -1972,6 +2106,29 @@ app.delete('/api/upload', authenticateToken, (req, res) => {
 
 // Bands API
 
+db.exec(`CREATE TABLE IF NOT EXISTS map_receipts(
+  submission INTEGER PRIMARY KEY REFERENCES map_submissions(id) ON DELETE CASCADE,
+  owner INTEGER REFERENCES users(id), digest TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS map_receipts_owner ON map_receipts(owner,submission);`);
+const receiptHash = (value:string) => createHash('sha256').update(value).digest('hex');
+const submissionStatus = `SELECT m.id,m.kind,m.created_at,m.status,m.reviewed_at,
+  CASE WHEN m.status='rejected' THEN m.review_note END note
+  FROM map_receipts r JOIN map_submissions m ON m.id=r.submission`;
+app.get('/api/map-submissions/mine', requireAppUser, (req,res)=>{
+  const before=Number(req.query.before)||Number.MAX_SAFE_INTEGER;
+  const rows = db.prepare(submissionStatus+' WHERE r.owner=? AND m.id<? ORDER BY m.id DESC LIMIT 31')
+    .all((req as any).appUser.userId,before) as any[];
+  res.set('Cache-Control','private, no-store').json({items:rows.slice(0,30),next:rows.length>30?rows[29].id:null});
+});
+app.post('/api/map-submissions/status', rateLimit(30,60000), (req,res)=>{
+  const digest=receiptHash(String(req.body?.receipt||'').trim());
+  const row=db.prepare(submissionStatus+' WHERE r.digest=?').get(digest);
+  res.set('Cache-Control','private, no-store');
+  if(!row)return res.status(404).json({error:'没有找到这份回执，请确认查询码'});
+  res.json(row);
+});
+
 const submissionLimit = rateLimit(15, 10 * 60 * 1000);
 const publicationTargets = {
   band: { table: 'bands', key: 'band_id' },
@@ -1997,7 +2154,7 @@ function getSubmissionTarget(kind: SubmissionKind, id: number, withLinks = false
   return entry;
 }
 
-app.post('/api/map-submissions', submissionLimit, (req, res, next) => {
+app.post('/api/map-submissions', submissionLimit, optionalAppUser, (req, res, next) => {
   submissionUpload(req, res, error => {
     if (error) return res.status(400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? '图片须压缩到 300KB 以内。' : '报名资料过大或格式不正确，请精简后重试。' });
     next();
@@ -2032,9 +2189,16 @@ app.post('/api/map-submissions', submissionLimit, (req, res, next) => {
   if (target && !changedMapKeys(kind, payload, mapEntrySnapshot(kind, target), Boolean(req.file)).length) {
     return res.status(400).json({ error: '请至少修改一项资料后再提交。' });
   }
-  const result = db.prepare('INSERT INTO map_submissions (kind, payload, target_id, original_payload, image, image_type) VALUES (?, ?, ?, ?, ?, ?)')
+  const owner=(req as any).appUser;
+  const receipt=owner&&!owner.onboarding ? null : randomUUID();
+  const id=db.transaction(()=>{
+    const result = db.prepare('INSERT INTO map_submissions (kind, payload, target_id, original_payload, image, image_type) VALUES (?, ?, ?, ?, ?, ?)')
     .run(kind, JSON.stringify(payload), targetId ?? null, target ? JSON.stringify(target) : null, req.file?.buffer ?? null, imageType ?? null);
-  res.status(201).json({ id: Number(result.lastInsertRowid) });
+    db.prepare('INSERT INTO map_receipts(submission,owner,digest) VALUES(?,?,?)')
+      .run(result.lastInsertRowid,receipt ? null : owner.userId,receipt ? receiptHash(receipt) : null);
+    return Number(result.lastInsertRowid);
+  })();
+  res.status(201).json({id,receipt});
 });
 
 app.get('/api/map-submissions/:id/image', (req, res) => {
@@ -2183,6 +2347,9 @@ app.get('/api/bands', optionalAppUser, (req, res) => {
     // than cloning every large directory entry twice.
     for (const band of rows) {
       band.public_slug = undefined;
+      const tags = bandTags(band.id, band.genre || '');
+      band.genreKeywords = searchableGenres(tags);
+      band.genreTags = tags;
       band.labelAccountId = band.label_account_id;
       band.label = labels.get(band.label_account_id) ?? null;
       band.cheerCount = Number(band.cheer_count || 0);
@@ -2212,12 +2379,40 @@ app.delete('/api/bands/:id/cheers', requireAppUser, (req, res) => {
   res.json({ cheered: false, cheerCount });
 });
 
+// Compare only edited fields so an unrelated save from a manager can coexist
+// with the admin's changes. Never allow editing a directory join key in place.
+const directoryConflict = (message: string): never => {
+  throw Object.assign(new Error(message), { status:409 });
+};
+const mergeDirectoryEdit = (previous: any, body: any, key: 'band_id'|'venue_id') => {
+  if (Object.hasOwn(body,key) && body[key] !== previous[key])
+    directoryConflict('内部编号用于关联历史演出，保存后不可修改。');
+  if (body.expectedFields) {
+    for (const field of Object.keys(previous)) {
+      if (!Object.hasOwn(body,field)) continue;
+      const current = String(previous[field] ?? '');
+      if (current !== String(body.expectedFields[field] ?? '') && current !== String(body[field] ?? ''))
+        directoryConflict('其他成员刚刚修改了相同的资料，请保留修改并重新打开条目核对。');
+    }
+    if (body.band_hub && !sameSubmissionLinks(body.expectedLinks || [], submissionLinks(previous, extraBandLinks(db, previous.id))))
+      directoryConflict('乐队主页链接已更新，请重新打开条目后核对。');
+  }
+  return { ...previous, ...body };
+};
+
+const usedInEvent = (kind:'band'|'venue', key:string) => {
+  const includes = (ids:unknown) => Array.isArray(ids) && ids.some(id => String(id)===key);
+  return db.prepare('SELECT lineup,stops FROM featured_events').all().some((event:any) =>
+    kind === 'venue' ? parseJsonArray(event.stops).some((s:any) => String(s?.venue_id)===key) :
+    parseJsonArray(event.lineup).some((d:any) => includes(d?.bandIds)) ||
+      parseJsonArray(event.stops).some((s:any) => includes(s?.bandIds) || includes(s?.guestBandIds)));
+};
+
 const writeBand = db.transaction((req: express.Request, id: number | null) => {
-  const body = req.body;
   if (id != null) ensureLabelResourceAccess(req, 'bands', String(id));
-  const previous = id == null ? undefined : db.prepare('SELECT genre, netease_url, xiaohongshu_url FROM bands WHERE id = ?').get(id) as
-    { genre: string; netease_url: string | null; xiaohongshu_url: string | null } | undefined;
+  const previous = id == null ? undefined : db.prepare('SELECT * FROM bands WHERE id = ?').get(id) as any;
   if (id != null && !previous) return null;
+  const body = previous ? mergeDirectoryEdit(previous, req.body, 'band_id') : req.body;
   const genre = selectedGenres(body.genre, previous?.genre);
   const labelAccountId = normalizeScopedLabelAccountId(req, body.label_account_id);
   const values = [
@@ -2243,7 +2438,8 @@ const writeBand = db.transaction((req: express.Request, id: number | null) => {
 app.post('/api/bands', authenticateToken, (req, res) => {
   if (req.body.band_hub !== undefined && !isAdminRequest(req)) return res.status(403).json({ error: '没有权限编辑乐队主页链接。' });
   try {
-    res.json({ id: writeBand.immediate(req, null) });
+    const id = writeBand.immediate(req, null);
+    res.json({id, record: db.prepare('SELECT * FROM bands WHERE id=?').get(id)});
   } catch (error: any) {
     res.status(400).json({ error: error.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(error.message).includes('public_slug') ? '这个乐队主页地址已被使用。' : error.message });
   }
@@ -2255,16 +2451,17 @@ app.put('/api/bands/:id', authenticateToken, (req, res) => {
   if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: '无效的乐队编号。' });
   try {
     if (writeBand.immediate(req, id) == null) return res.status(404).json({ error: 'Band not found' });
-    res.json({ success: true });
+    res.json({success:true, record: db.prepare('SELECT * FROM bands WHERE id=?').get(id)});
   } catch (error: any) {
-    res.status(400).json({ error: error.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(error.message).includes('public_slug') ? '这个乐队主页地址已被使用。' : error.message });
+    res.status(error.status || 400).json({ error: error.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(error.message).includes('public_slug') ? '这个乐队主页地址已被使用。' : error.message });
   }
 });
 
 app.delete('/api/bands/:id', authenticateToken, (req, res) => {
   try {
     ensureLabelResourceAccess(req, 'bands', req.params.id);
-    const band = db.prepare('SELECT image_url FROM bands WHERE id = ?').get(req.params.id) as any;
+    const band = db.prepare('SELECT image_url,band_id FROM bands WHERE id = ?').get(req.params.id) as any;
+    if (band && usedInEvent('band', band.band_id)) return res.status(409).json({error:'演出阵容仍有关联，请先调整演出资料。'});
     db.prepare('DELETE FROM bands WHERE id = ?').run(req.params.id);
     if (band && band.image_url) {
       deleteLocalImage(band.image_url);
@@ -2291,30 +2488,34 @@ app.post('/api/venues', authenticateToken, requireAdmin, (req, res) => {
       INSERT INTO venues (province_id, province_zh, city_id, city_zh, venue_id, name, name_zh, address, capacity, intro, image_url, contact_info, ticket_url)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(province_id, province_zh, city_id, city_zh, venue_id, name, name_zh, address, capacity, intro, image_url, contact_info, ticket_url);
-    res.json({ id: info.lastInsertRowid });
+    res.json({ id:info.lastInsertRowid,record:db.prepare('SELECT * FROM venues WHERE id=?').get(info.lastInsertRowid) });
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    res.status(error.status || 400).json({ error: error.message });
   }
 });
 
 app.put('/api/venues/:id', authenticateToken, requireAdmin, (req, res) => {
-  const { province_id, province_zh, city_id, city_zh, venue_id, name, name_zh, address, capacity, intro, image_url, contact_info, ticket_url } = req.body;
   try {
+    const previous = db.prepare('SELECT * FROM venues WHERE id=?').get(req.params.id);
+    if (!previous) return res.status(404).json({error:'Venue not found'});
+    const { province_id, province_zh, city_id, city_zh, venue_id, name, name_zh, address, capacity, intro, image_url, contact_info, ticket_url } =
+      mergeDirectoryEdit(previous,req.body,'venue_id');
     const result = db.prepare(`
       UPDATE venues SET 
         province_id = ?, province_zh = ?, city_id = ?, city_zh = ?, venue_id = ?, name = ?, name_zh = ?, address = ?, capacity = ?, intro = ?, image_url = ?, contact_info = ?, ticket_url = ?
       WHERE id = ?
     `).run(province_id, province_zh, city_id, city_zh, venue_id, name, name_zh, address, capacity, intro, image_url, contact_info, ticket_url, req.params.id);
     if (!result.changes) return res.status(404).json({ error: 'Venue not found' });
-    res.json({ success: true });
+    res.json({success:true,record:db.prepare('SELECT * FROM venues WHERE id=?').get(req.params.id)});
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    res.status(error.status || 400).json({ error: error.message });
   }
 });
 
 app.delete('/api/venues/:id', authenticateToken, requireAdmin, (req, res) => {
   try {
-    const venue = db.prepare('SELECT image_url FROM venues WHERE id = ?').get(req.params.id) as any;
+    const venue = db.prepare('SELECT image_url,venue_id FROM venues WHERE id = ?').get(req.params.id) as any;
+    if (venue && usedInEvent('venue',venue.venue_id)) return res.status(409).json({error:'演出仍使用这个场地，请先调整演出资料。'});
     db.prepare('DELETE FROM venues WHERE id = ?').run(req.params.id);
     if (venue && venue.image_url) {
       deleteLocalImage(venue.image_url);
@@ -2357,6 +2558,11 @@ const writeEvent = db.transaction((req: express.Request, id?: string) => {
     if (rows != null && !Array.isArray(rows)) throw new Error('Invalid event details');
   }
   validateEventReferences(lineup ?? [], stops ?? []);
+  for (const stop of stops ?? []) {
+    if (typeof stop.start_at !== 'string') continue;
+    const local = stop.start_at.trim().match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2}(?:\.\d+)?)?$/);
+    if (local) stop.start_at = local[1]+'T'+local[2]+(local[3] || ':00')+'+08:00';
+  }
   const active = isAdminRequest(req) && is_active != null
     ? Number([true, 1, '1', 'true'].includes(is_active)) : null;
   // The existing event CSV template supplies intro but no street address.

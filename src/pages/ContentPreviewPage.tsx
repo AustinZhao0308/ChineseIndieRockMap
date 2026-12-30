@@ -15,7 +15,7 @@ export default function ContentPreviewPage({studio=false}:{studio?:boolean}) {
   if (!post) return <main className="grid min-h-[100dvh] place-items-center bg-[#0a0502] text-sm text-white/42">正在生成预览...</main>;
 
   const editable=!studio||["draft","returned"].includes(post.state||"");
-  const status = studio ? {label:({pending:"审核中",returned:"退回修改",published:"已发布"} as Record<string,string>)[post.state||""]||"草稿",className:"text-orange-200 border-orange-200/25"} : statusMeta[postStatus(post)];
+  const status = studio ? {label:({archived:"已归档",pending:"审核中",returned:"退回修改",published:"已发布"} as Record<string,string>)[post.state||""]||"草稿",className:"text-orange-200 border-orange-200/25"} : statusMeta[postStatus(post)];
   const paragraphs = post.body.split(/\n\s*\n/).map(text => text.trim()).filter(Boolean);
   const hasRichBody = /<\/?[a-z][^>]*>/i.test(post.body);
 
@@ -26,7 +26,7 @@ export default function ContentPreviewPage({studio=false}:{studio?:boolean}) {
         <div className="mt-10 grid gap-12 lg:grid-cols-[minmax(0,1fr)_220px]">
           <article>
             <div className="flex items-center gap-3"><span className={`border px-2 py-1 text-[11px] ${status.className}`}>{status.label}</span><span className="text-xs text-white/36">{contentTypeMeta[post.contentType].label}</span></div>
-            <h1 className="mt-5 max-w-3xl text-[38px] font-serif leading-[1.2] md:text-6xl">{post.title}</h1>
+            <h1 className="mt-5 max-w-3xl text-[38px] font-serif leading-[1.2] md:text-6xl">{post.title || "未命名草稿"}</h1>
             <p className="mt-6 max-w-2xl text-[17px] leading-8 text-white/62">{post.summary}</p>
             {post.coverImageURL && <img onClick={() => viewArtwork(post.coverImageURL!)} src={post.coverImageURL} alt="封面" className="cursor-zoom-in mt-9 aspect-[16/9] w-full border border-white/10 object-cover" />}
             <div className="mt-10 max-w-2xl text-[16px] leading-8 text-white/78">{post.body.trim() ? hasRichBody ? <div className="rich-content [&_img]:cursor-zoom-in" onClick={viewInlineArtwork} dangerouslySetInnerHTML={{ __html: post.body }} /> : <div className="space-y-7">{paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div> : <p className="text-white/30">正文还没有内容。</p>}</div>

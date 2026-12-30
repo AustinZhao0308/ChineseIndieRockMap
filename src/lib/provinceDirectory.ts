@@ -21,8 +21,8 @@ export function buildDirectory(bands: Row[], venues: Row[], rehearsalRooms: Row[
   const cities = new Map<string, Map<string, City>>();
 
   function cityFor(row: RecordLocation) {
-    const province = normalizeName(row.province_zh);
-    const name = normalizeName(row.city_zh);
+    const province = normalizeName(row.province_zh) || "地区待补";
+    const name = normalizeName(row.city_zh) || "城市待补";
     let group = cities.get(province);
     if (!group) {
       group = new Map();

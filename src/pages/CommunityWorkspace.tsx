@@ -33,6 +33,16 @@ type Queue = {
   pending: {
     id: number;
     author?: string;
+    orgName?: string;
+    orgKind?: string;
+    bandName?: string;
+    venueName?: string;
+    eventTitle?: string;
+    recordTitle?: string;
+    mentionName?: string;
+    quotePreview?: string;
+    parentPreview?: string;
+    replyPreview?: string;
     parent?: number;
     created: string;
     topic: string;
@@ -101,7 +111,9 @@ function Photo({ token, name }: { token: string; name: string }) {
   return src === "error" ? (
     <p>图片加载失败，请刷新后核对</p>
   ) : src ? (
-    <button type="button" onClick={() => viewArtwork(src, 0, "待审核图片")}
+    <button
+      type="button"
+      onClick={() => viewArtwork(src, 0, "待审核图片")}
       className="relative block w-fit cursor-zoom-in"
       aria-label="查看大图"
     >
@@ -128,7 +140,7 @@ export function Review({ token }: { token: string }) {
   const field =
     "min-w-0 rounded-lg border border-white/10 bg-black/40 px-3 py-2.5 text-sm outline-none focus:border-orange-400/60";
 
-  const     [word, setWord] = useState(""),
+  const [word, setWord] = useState(""),
     [busy, setBusy] = useState(false),
     [msg, setMsg] = useState("");
   const {
@@ -212,8 +224,7 @@ export function Review({ token }: { token: string }) {
         }
       >
         {tabs.map(([id, label]) => {
-          const Icon =
-            id === "rules" ? ListFilter : null;
+          const Icon = id === "rules" ? ListFilter : null;
           const count = q?.[id].length;
           return (
             <button
@@ -246,7 +257,13 @@ export function Review({ token }: { token: string }) {
             </button>
           );
         })}
-        <Link to="/admin?tab=app-users" className="flex gap-1 items-center text-xs text-orange-200 @2xl:ml-auto"><UserRoundPen size={16}/>用户与角色</Link>
+        <Link
+          to="/admin?tab=app-users"
+          className="flex gap-1 items-center text-xs text-orange-200 @2xl:ml-auto"
+        >
+          <UserRoundPen size={16} />
+          用户与角色
+        </Link>
         <button
           aria-label="刷新"
           className="justify-self-end p-1 text-white/50 hover:text-white"
@@ -388,6 +405,45 @@ export function Review({ token }: { token: string }) {
             <div className="space-y-4 p-5 leading-relaxed">
               {"images" in current ? (
                 <>
+                  {current.orgName && (
+                    <p className="font-semibold">
+                      公开署名 · {current.orgName}{" "}
+                      <small className="text-white/60">
+                        由 {current.author} 代发
+                      </small>
+                    </p>
+                  )}
+                  {[
+                    ["原帖", current.parentPreview],
+                    ["回复", current.replyPreview],
+                    ["引用", current.quotePreview],
+                  ].map(
+                    ([k, v]) =>
+                      v && (
+                        <blockquote
+                          key={k}
+                          className="border-l-2 border-white/15 pl-3 text-sm text-white/65"
+                        >
+                          {k} · {v}
+                        </blockquote>
+                      ),
+                  )}
+                  <div className="flex flex-wrap gap-x-3 text-sm text-orange-200">
+                    {[
+                      ["乐队", current.bandName],
+                      ["场地", current.venueName],
+                      ["演出", current.eventTitle],
+                      ["唱片", current.recordTitle],
+                      ["提及", current.mentionName],
+                    ].map(
+                      ([k, v]) =>
+                        v && (
+                          <span key={k}>
+                            {k} · {v}
+                          </span>
+                        ),
+                    )}
+                  </div>
                   {current.topic && (
                     <span className="text-orange-200">#{current.topic}</span>
                   )}
@@ -446,7 +502,8 @@ export function Review({ token }: { token: string }) {
                     />
                   )}
                   <div
-                    className="rich-content whitespace-pre-wrap [&_img]:cursor-zoom-in" onClick={viewInlineArtwork}
+                    className="rich-content whitespace-pre-wrap [&_img]:cursor-zoom-in"
+                    onClick={viewInlineArtwork}
                     dangerouslySetInnerHTML={{ __html: current.body }}
                   />
                 </>
@@ -519,13 +576,14 @@ export default function Workspace({ children }: { children?: ReactNode }) {
                     {
                       {
                         draft: "草稿",
+                        archived: "已归档",
                         pending: "审核中",
                         returned: "退回修改",
                         published: "已发布",
                       }[p.state]
                     }
                   </small>
-                  <h2>{p.title}</h2>
+                  <h2>{p.title || "未命名草稿"}</h2>
                   <p>{p.reason || p.summary}</p>
                   <Link className={action} to={"/studio/" + p.id + "/preview"}>
                     预览

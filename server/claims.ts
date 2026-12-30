@@ -1,4 +1,6 @@
 import type { Express, RequestHandler } from "express";
+import fs from "node:fs";
+import path from "node:path";
 import type Database from "better-sqlite3";
 import { randomUUID, createHash } from "node:crypto";
 import {
@@ -20,6 +22,8 @@ export function claims(
   admin: RequestHandler[],
   requireRecent: RequestHandler,
   limit: RequestHandler,
+  uploadsDir: string,
+  imageType: (data:Buffer) => string | null,
 ) {
   db.exec(`
   CREATE TABLE IF NOT EXISTS identity_requests (
@@ -34,10 +38,11 @@ export function claims(
     SELECT id,'band' kind,coalesce(nullif(name_zh,''),name) name,city_zh city FROM bands
     UNION ALL SELECT id,'venue',coalesce(nullif(name_zh,''),name),city_zh FROM venues
     UNION ALL SELECT id,'label',display_name,'' FROM accounts WHERE status='active' AND account_type='label';
-  CREATE TRIGGER IF NOT EXISTS remove_label_grants AFTER UPDATE OF status,account_type ON accounts
-    WHEN NEW.status!='active' OR NEW.account_type!='label' BEGIN
-      DELETE FROM listener_affiliations WHERE kind='label' AND target=OLD.id;
-      DELETE FROM identity_requests WHERE kind='label' AND target=OLD.id;
+  DROP TRIGGER IF EXISTS remove_label_grants;
+  CREATE TRIGGER IF NOT EXISTS suspend_label_grants AFTER UPDATE OF status ON accounts
+    WHEN OLD.account_type='label' AND OLD.status='active' AND NEW.status!='active' BEGIN
+      UPDATE identity_requests SET state='pending',proof='厂牌停用前已授权，重新启用后请复核成员权限'
+        WHERE kind='label' AND target=OLD.id AND state='approved';
     END;`);
   for (const [table, kind] of [
     ["bands", "band"],
@@ -61,8 +66,11 @@ export function claims(
     (fn: (req: any) => unknown): RequestHandler =>
     (req, res, next) => {
       try {
-        res.json(db.transaction(() => fn(req)).immediate());
+        const result = db.transaction(() => fn(req)).immediate();
+        delete (req as any).pendingPoster;
+        res.json(result);
       } catch (e: any) {
+        if ((req as any).pendingPoster) fs.rmSync((req as any).pendingPoster,{force:true});
         if (e.status) res.status(e.status).json({ error: e.message });
         else next(e);
       }
@@ -120,6 +128,13 @@ export function claims(
           " WHERE r.user_id=? AND r.state!='approved' ORDER BY r.id DESC",
         u,
       ),
+      events: label ? all(`SELECT id,label_account_id labelId,title,date_str date FROM featured_events
+        WHERE label_account_id IN (SELECT target FROM community_managers WHERE user_id=? AND kind='label')
+        ORDER BY date_str DESC,id DESC`, u) : [],
+      members: label ? all(`SELECT u.id,u.display_name name,m.target labelId FROM community_managers m
+        JOIN users u ON u.id=m.user_id JOIN public_affiliations f USING(user_id,kind,target)
+        WHERE m.kind='label' AND m.target IN (SELECT target FROM community_managers WHERE user_id=? AND kind='label')
+        ORDER BY u.display_name`,u) : [],
       regions: label ? regions : [],
       genres: identities.length ? genres.map((g) => g.name) : [],
       bands: label
@@ -181,7 +196,7 @@ export function claims(
         fail("请填写核实说明，最多 500 个字");
       if (
         one(
-          "SELECT count(*) n FROM identity_requests WHERE user_id=? AND state='pending'",
+          "SELECT count(*) n FROM identity_requests r JOIN identity_directory d ON d.kind=r.kind AND d.id=r.target WHERE user_id=? AND state='pending'",
           u,
         ).n >= 5
       )
@@ -352,6 +367,48 @@ export function claims(
     }
     return kind === "label" ? null : target;
   }
+  function checkedLink(value: unknown): string {
+    if (typeof value !== "string" || value.length > 2048) fail("请使用 HTTPS 链接");
+    const text = String(value).trim();
+    if (text && (!URL.canParse(text) || new URL(text).protocol !== "https:" ||
+        new URL(text).username || new URL(text).password)) fail("请使用 HTTPS 链接");
+    return text;
+  }
+  // Store only the compressed image attached to a validated, authorized write.
+  // Roll it back with the transaction if the event or audit insert fails.
+  function poster(req:any, values:any, existing:string|null = null) {
+    if (!values.poster) return values.image == null || values.image === existing ? existing : checkedLink(values.image);
+    if (typeof values.poster !== "string") fail("海报格式无效");
+    const data = Buffer.from(values.poster,"base64");
+    if (data.length > 300 * 1024) fail("海报不能超过 300 KB");
+    const format = imageType(data);
+    if (!format) fail("请上传 JPG、PNG 或 WebP 海报");
+    const file = "poster-" + randomUUID() + "." + (format === "image/jpeg" ? "jpg" : format === "image/png" ? "png" : "webp");
+    const destination = path.join(uploadsDir,file);
+    fs.writeFileSync(destination,data,{flag:"wx"});
+    req.pendingPoster=destination;
+    return "/uploads/" + file;
+  }
+  function ownEvent(u:number, labelId:number, eventId:number) {
+    authorize(u,"label",labelId);
+    const event=one("SELECT * FROM featured_events WHERE id=? AND label_account_id=?",eventId,labelId);
+    if (!event) fail("只能维护本厂牌主办的演出",403);
+    const stops=JSON.parse(event.stops || "[]");
+    if (!Array.isArray(stops)) fail("该演出的场次资料需平台核对");
+    return {event,stops};
+  }
+  app.get("/api/account/management/label/:labelId/events/:eventId",login,mutate(req=>{
+    const {event,stops}=ownEvent(req.appUser.userId,+req.params.labelId,+req.params.eventId);
+    return {version:version(event),values:{
+      eventId:event.id,title:event.title,description:event.description,image:event.image_url,
+      ticket:event.ticket_url || "",
+      stops:stops.map((s:any,index:number)=>({
+        label:s.label || "第 "+(index+1)+" 站", start:s.start_at || "", price:s.price_text || "",
+        tickets:(s.tickets?.length ? s.tickets : stops.length===1 && event.ticket_url ? [{label:"购票",url:event.ticket_url}] : [])
+          .map((ticket:any)=>({label:ticket.label||"购票",url:ticket.url||""}))
+      }))
+    }};
+  }));
   app.get(
     "/api/account/management/:kind/:target/:band",
     login,
@@ -385,6 +442,36 @@ export function claims(
       };
       if (!values || typeof values !== "object" || Array.isArray(values))
         fail("请填写资料");
+      if (action === "editEvent" && kind === "label" && !band) {
+        const {event,stops}=ownEvent(u,target,values.eventId);
+        if (version(event)!==stamp) fail("演出资料已更新，请重新打开核对",409);
+        const {title,description}=values;
+        if (typeof title!=="string" || !title.trim() || title.length>120 || typeof description!=="string" || description.length>5000)
+          fail("请核对演出名称和介绍");
+        if (!Array.isArray(values.stops) || values.stops.length!==stops.length) fail("场次信息不一致");
+        // Keep ids, lineup, venue, time, posters, recaps, featured slot and
+        // unedited ticket metadata exactly as the administrator set them.
+        stops.forEach((stop:any,index:number)=>{
+          const changes=values.stops[index];
+          if (!changes || typeof changes.price!=="string" || changes.price.length>256 || !Array.isArray(changes.tickets) || changes.tickets.length>20)
+            fail("请核对票价和购票信息");
+          stop.price_text=changes.price.trim();
+          stop.tickets=changes.tickets.map((t:any)=>{
+            if (typeof t?.label!=="string" || !t.label.trim() || t.label.length>60 || typeof t.url!=="string" || !t.url.trim())
+              fail("请补全购票渠道和链接");
+            const original=stop.tickets?.find((old:any)=>old.label===t.label && old.url===t.url);
+            return original || {label:t.label.trim(),url:checkedLink(t.url)};
+          });
+        });
+        // Single-stop clients may fall back to the legacy URL. Clearing the
+        // last ticket must not bring back a stale purchase link.
+        const ticket=stops.length===1 ? stops[0].tickets[0]?.url || "" :
+          stops.length || values.ticket===(event.ticket_url||"") ? event.ticket_url : checkedLink(values.ticket);
+        const image=poster(req,values,event.image_url);
+        run(`UPDATE featured_events SET title=?,description=?,image_url=?,ticket_url=?,stops=?
+             WHERE id=? AND label_account_id=?`,title.trim(),description,image,ticket,JSON.stringify(stops),event.id,target);
+        return log(event.id);
+      }
       if (action === "event" && kind === "label") {
         const {
           title,
@@ -393,7 +480,6 @@ export function claims(
           acts,
           description,
           ticket = "",
-          image = "",
         } = values || {};
         const place = one("SELECT * FROM venues WHERE id=?", Number(venue));
         if (
@@ -413,17 +499,7 @@ export function claims(
           new Date(start + "Z").toISOString().slice(0, 16) !== start
         )
           fail("请填写有效的北京时间");
-        for (const url of [ticket, image])
-          if (
-            typeof url !== "string" ||
-            url.length > 2048 ||
-            (url &&
-              (!URL.canParse(url) ||
-                new URL(url).protocol !== "https:" ||
-                new URL(url).username ||
-                new URL(url).password))
-          )
-            fail("请使用 HTTPS 链接");
+        checkedLink(ticket);
         if (!Array.isArray(acts) || !acts.length || acts.length > 60)
           fail("请选择参演乐队");
         const bandIds = [
@@ -436,11 +512,12 @@ export function claims(
         ];
         if (bandIds.includes(undefined)) fail("乐队不存在");
         const organizer = authorize(u, kind, target).name;
+        const image = poster(req,values);
         const stops = [
           {
             id: randomUUID(),
             label: "演出现场",
-            start_at: start,
+            start_at: start + ":00+08:00",
             venue_id: place.venue_id,
             guestBandIds: [],
             tickets: ticket ? [{ label: "购票", url: ticket }] : [],

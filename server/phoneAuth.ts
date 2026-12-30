@@ -182,7 +182,7 @@ export function phoneAuth(
         if (bind && bound.get(owner)) return conflict();
         const ip = digest("ip:" + req.ip);
         if (step === "puzzle") {
-          const task = await puzzle.create(subject, owner, ip);
+          const task = await puzzle.create(subject, owner, ip, req.body?.mode === "audio");
           if (!task) {
             count("puzzleLimited");
             return res

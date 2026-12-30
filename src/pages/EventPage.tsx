@@ -103,9 +103,13 @@ const stopKey = (stop: EventStop, index: number) => `${index}-${stop.id || stop.
 
 const validLink = (url?: string) => typeof url === "string" && /^https?:\/\//i.test(url);
 function validTickets(tickets?: EventTicket[]) {
-  return Array.isArray(tickets) ? tickets.filter(ticket =>
-    validLink(ticket?.url) || (typeof ticket?.url === "string" && ticket.url.startsWith("weixin://"))
-  ) : [];
+  const seen = new Set<string>();
+  return Array.isArray(tickets) ? tickets.filter(ticket => {
+    const url = ticket?.url;
+    if (typeof url !== "string" || (!validLink(url) && !url.startsWith("weixin://")) || seen.has(url)) return false;
+    seen.add(url);
+    return true;
+  }) : [];
 }
 
 function eventStops(event: EventDetail): EventStop[] {

@@ -57,7 +57,7 @@ export default function ContentAdminPage() {
     const normalizedQuery = query.trim().toLowerCase();
     if (!normalizedQuery && statusFilter === "all" && typeFilter === "all") return posts;
     return posts.filter(post => {
-      if (statusFilter !== "all" && postStatus(post) !== statusFilter) return false;
+      if (statusFilter !== "all" && postStatus(post) !== statusFilter && !(statusFilter === "draft" && post.hasDraft)) return false;
       if (typeFilter !== "all" && post.contentType !== typeFilter) return false;
       if (!normalizedQuery) return true;
       const haystack = [post.title, post.summary, post.sourceName, post.city, ...post.tags].filter(Boolean).join(" ").toLowerCase();
@@ -83,7 +83,7 @@ export default function ContentAdminPage() {
 
   const remove = async (post: Post) => {
     setOpenActionID(null);
-    if (!window.confirm(`删除“${post.title}”？此操作不可撤销。`)) return;
+    if (!window.confirm(`删除“${post.title || "未命名草稿"}”？有关联讨论、引用或作者稿件时将改为归档。其他内容及未发布修改将永久删除。`)) return;
     try {
       const response = await fetch(`/api/admin/posts/${post.id}`, {
         method: "DELETE",
@@ -92,6 +92,7 @@ export default function ContentAdminPage() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "删除失败");
+      if (data.archived) window.alert("已归档。原文和关联记录已保留。");
       if (!pending.current?.signal.aborted) await load();
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "删除失败");
@@ -163,7 +164,7 @@ export default function ContentAdminPage() {
                   </div>
                   <div className="relative z-[1] min-w-0 self-center pr-8 @[40rem]:pr-0">
                     <div className="flex items-center gap-2 @[40rem]:hidden"><span className={`border px-1.5 py-0.5 text-[10px] ${status.className}`}>{status.label}</span><span className="text-[11px] text-white/35">{contentTypeMeta[post.contentType].label}</span></div>
-                    <h2 className="mt-1 wrap-anywhere text-[15px] font-medium text-white group-hover:text-[#ffb18a] @[40rem]:mt-0">{post.title}</h2>
+                    <h2 className="mt-1 wrap-anywhere text-[15px] font-medium text-white group-hover:text-[#ffb18a] @[40rem]:mt-0">{post.title || "未命名草稿"}{post.hasDraft && <span className="ml-2 inline-block text-xs text-orange-200">有未发布修改</span>}</h2>
                     <p className="mt-1 wrap-anywhere text-sm text-white/38">{post.summary || "尚未填写摘要"}</p>
                     <div className="mt-2 flex flex-wrap gap-x-2 gap-y-1 text-[11px] text-white/30 @[40rem]:hidden"><span>{formatPostDate(post.publishedAt, true)}</span>{post.city && <span>{post.city}</span>}{post.tags.slice(0, 2).map(tag => <span key={tag}>#{tag}</span>)}</div>
                   </div>
