@@ -1,3 +1,4 @@
+import { viewArtwork } from "../components/ArtworkViewer";
 import { getEventDateLabel, getEventPath, getEventPlaceLabel, getEventStatus, getEventYear, relatedEvent, statusLabel, type ArchiveEvent } from "../lib/eventArchive";
 import "./ArtistPage.css";
 import { GenreLinks } from "../genres/GenreLinks";
@@ -6,13 +7,12 @@ import { mark as playerMark } from "../lib/navImages";
 import { copyText } from "../lib/copyText";
 import { useResource, type Resource } from "../hooks/useResource";
 import { useLayoutEffect, useEffect, useId, useRef, useState } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Play, MapPin } from "lucide-react";
 import { detectCatalogPlatform, linkPlatforms, orderBandLinks, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
 import "./ReleaseShare.css";
 
-const page = "min-h-dvh wrap-anywhere bg-[#0d0c0c] px-5 pb-16 pt-[calc(4rem+env(safe-area-inset-top))] text-white sm:px-8 md:pt-20";
-const content = "mx-auto max-w-5xl";
+import { OrganizationSections } from "./Community";
 
 function useEmbedQuery() {
   const { search } = useLocation();
@@ -93,15 +93,6 @@ export function ReleaseTile({ release, query = "" }: { release: Release; query?:
       <p className="mt-1 text-xs text-white/55">{[releaseKinds[release.kind], release.release_date?.slice(0, 4)].filter(Boolean).join(" · ")}</p>
     </div>
   </Link>;
-}
-
-function StatusPage({ error, retry }: { error?: string; retry: () => void }) {
-  const query = useEmbedQuery();
-  return <main className={page}><div className={content}>
-    <Link to={`/${query}`} className="inline-flex items-center gap-2 text-sm text-orange-200"><ArrowLeft size={16} />返回地图</Link>
-    <p className="mt-8 text-lg text-white/75" role={error ? "alert" : "status"}>{error || "正在加载…"}</p>
-    {error && <button type="button" onClick={retry} className="mt-3 py-2 text-orange-200 underline">重试</button>}
-  </div></main>;
 }
 
 // Simple Icons brand marks and official site icons are served locally.
@@ -250,12 +241,21 @@ export function ReleaseLandingPage({ preview = false }: { preview?: boolean }) {
 export function BandLandingPage() {
   const { slug } = useParams();
   const query = useEmbedQuery();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const back = location.state?.fromCommunity ? (
+    <button type="button" className="inline-flex min-h-11 items-center gap-2 hover:underline" onClick={() => navigate(-1)}>
+      <ArrowLeft size={16}/>返回社区
+    </button>
+  ) : (
+    <Link to={`/${query}`} className="inline-flex min-h-11 items-center gap-2 hover:underline"><ArrowLeft size={16}/>返回地图</Link>
+  );
   const state = useResource<BandPageData>(slug ? `/api/band-hubs/${encodeURIComponent(slug)}` : null);
   const archive = useResource<{ events: ArchiveEvent[] }>("/api/events/archive");
   usePageTitle(state.value?.band.name_zh || state.value?.band.name);
   if (!state.value) return <main className="artist-page" data-embed={query || undefined}>
     <article>
-      <div className="artist-tools"><Link to={`/${query}`} className="inline-flex min-h-11 items-center gap-2"><ArrowLeft size={16}/>返回地图</Link></div>
+      <div className="artist-tools">{back}</div>
       <p role="status" className="mt-10">{state.error || "正在加载乐队资料…"}</p>
       {state.error && <button onClick={state.retry} className="py-3 underline">重试</button>}
     </article>
@@ -270,7 +270,7 @@ export function BandLandingPage() {
   return <main className="artist-page" data-embed={query || undefined}>
     <article>
       <div className="artist-tools">
-        <Link to={`/${query}`} className="inline-flex min-h-11 items-center gap-2 hover:underline"><ArrowLeft size={16}/>返回地图</Link>
+        {back}
         <ShareButton key={band.slug} canonicalPath={mapShareUrl("bands", band.id, name)} />
       </div>
       <header>
@@ -279,13 +279,14 @@ export function BandLandingPage() {
           <h1 className={long ? "long" : ""}>{name}</h1>
           {alias && alias !== name && <p>{alias}</p>}
         </div>
-        <figure><Cover key={band.image_url} src={band.image_url} name={name} className="w-full h-full"/></figure>
+        <figure><button type="button" className="size-full cursor-zoom-in" disabled={!band.image_url} aria-label="查看乐队照片" onClick={()=>viewArtwork(band.image_url!,0,name)}><Cover key={band.image_url} src={band.image_url} name={name} className="w-full h-full"/></button></figure>
         <div className="artist-actions">
-          <Link className="inline-block py-3 underline" to={"/community/band/"+band.id}>乐队讨论 ↗</Link>
+
           {band.genre && <p><GenreLinks id={band.id} raw={band.genre} embedded={!!query}/></p>}
           {!!links.length && <PlatformLinks links={links}/>}
         </div>
       </header>
+      <OrganizationSections key={band.id} kind="band" id={query?undefined:band.id}>
       <div className="artist-info">
         {band.intro?.trim() && <section><h2>乐队介绍</h2><p>{band.intro}</p></section>}
         {(releases.length > 0 || shows.length > 0 || archive.error) && <aside aria-label="作品与演出">
@@ -304,7 +305,7 @@ export function BandLandingPage() {
           </section>}
           <ArtistShows events={shows} retry={archive.error ? archive.retry : undefined}/>
         </aside>}
-      </div>
+      </div></OrganizationSections>
     </article>
   </main>;
 }

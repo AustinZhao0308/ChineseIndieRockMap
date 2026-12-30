@@ -1,3 +1,4 @@
+import { viewArtwork, viewInlineArtwork } from "../components/ArtworkViewer";
 import {
   Inbox,
   Maximize2,
@@ -26,15 +27,8 @@ type Post = {
   city?: string;
   featuredEventId?: number;
 };
-type Identity = { id: number; name: string; kind: "band" | "label" | "venue" };
 type Queue = {
   posts: Post[];
-  users: {
-    id: number;
-    name: string;
-    writer: number;
-    identities?: Identity[];
-  }[];
   rules: { word: string; action: string }[];
   pending: {
     id: number;
@@ -107,10 +101,7 @@ function Photo({ token, name }: { token: string; name: string }) {
   return src === "error" ? (
     <p>图片加载失败，请刷新后核对</p>
   ) : src ? (
-    <a
-      href={src}
-      target="_blank"
-      rel="noreferrer"
+    <button type="button" onClick={() => viewArtwork(src, 0, "待审核图片")}
       className="relative block w-fit cursor-zoom-in"
       aria-label="查看大图"
     >
@@ -123,7 +114,7 @@ function Photo({ token, name }: { token: string; name: string }) {
         size={30}
         className="absolute bottom-2 right-2 rounded-md bg-black/60 p-2 text-white"
       />
-    </a>
+    </button>
   ) : (
     <span ref={holder} className="block min-h-44">
       加载图片…
@@ -133,30 +124,13 @@ function Photo({ token, name }: { token: string; name: string }) {
 export function Review({ token }: { token: string }) {
   const [tab, setTab] = useState<keyof Queue>("pending");
   const [selected, select] = useState<number>();
-  const open = tab === "users";
-  const identities = useResource<{ items: Identity[] }>(
-    open ? "/api/moderation/identities" : null,
-    token,
-  );
-  const [assign, setAssign] = useState<number>();
-
   const panel = "min-w-0 rounded-xl border border-white/10 bg-[#181513]";
   const field =
     "min-w-0 rounded-lg border border-white/10 bg-black/40 px-3 py-2.5 text-sm outline-none focus:border-orange-400/60";
 
-  const [search, searchFor] = useState("");
-  const [query, setQuery] = useState(""),
-    [word, setWord] = useState(""),
+  const     [word, setWord] = useState(""),
     [busy, setBusy] = useState(false),
     [msg, setMsg] = useState("");
-  useEffect(() => {
-    const timer = setTimeout(() => searchFor(query.trim()), 250);
-    return () => clearTimeout(timer);
-  }, [query]);
-  const users = useResource<Pick<Queue, "users">>(
-    open ? "/api/moderation?scope=users&q=" + encodeURIComponent(search) : null,
-    token,
-  );
   const {
     value: q,
     error,
@@ -186,11 +160,7 @@ export function Review({ token }: { token: string }) {
       });
       if (!r.ok) throw Error((await r.json()).error);
       setMsg("处理成功");
-      if (["grant", "revoke", "verify", "unverify"].includes(kind)) {
-        users.retry();
-        setAssign(undefined);
-      }
-      if (kind !== "grant") retry();
+      retry();
       if (term) setWord("");
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "操作失败");
@@ -223,10 +193,9 @@ export function Review({ token }: { token: string }) {
     ["pending", "动态与评论"],
     ["posts", "文章"],
     ["reports", "举报"],
-    ["users", "身份与授权"],
     ["rules", "关键词管理"],
   ] as const;
-  const list = tab === "users" || tab === "rules" ? [] : (q?.[tab] ?? []);
+  const list = tab === "rules" ? [] : (q?.[tab] ?? []);
   const current = list.find((item) => item.id === selected) ?? list[0];
   const empty = (text: string) => (
     <div className="flex flex-col items-center gap-3 py-20 text-white/45">
@@ -244,7 +213,7 @@ export function Review({ token }: { token: string }) {
       >
         {tabs.map(([id, label]) => {
           const Icon =
-            id === "users" ? UserRoundPen : id === "rules" ? ListFilter : null;
+            id === "rules" ? ListFilter : null;
           const count = q?.[id].length;
           return (
             <button
@@ -257,7 +226,6 @@ export function Review({ token }: { token: string }) {
               }}
               className={
                 "flex items-center gap-1.5 whitespace-nowrap border-b-2 py-3 text-xs @sm:text-sm @2xl:py-3.5 font-medium transition " +
-                (id === "users" ? "@2xl:ml-auto " : "") +
                 (tab === id
                   ? "border-orange-400 text-orange-200"
                   : "border-transparent text-white/60 hover:text-white")
@@ -278,13 +246,14 @@ export function Review({ token }: { token: string }) {
             </button>
           );
         })}
+        <Link to="/admin?tab=app-users" className="flex gap-1 items-center text-xs text-orange-200 @2xl:ml-auto"><UserRoundPen size={16}/>用户与角色</Link>
         <button
           aria-label="刷新"
           className="justify-self-end p-1 text-white/50 hover:text-white"
           disabled={busy}
           onClick={() => {
             setMsg("");
-            open ? users.retry() : retry();
+            retry();
           }}
         >
           <RefreshCw size={16} />
@@ -295,93 +264,7 @@ export function Review({ token }: { token: string }) {
           {msg}
         </p>
       )}
-      {open ? (
-        <div className={panel + " divide-y divide-white/10"}>
-          <div className="p-4">
-            <input
-              className={field + " w-full max-w-md"}
-              placeholder="搜索昵称或用户编号"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          {users.error ? (
-            <button className="p-4" onClick={users.retry}>
-              {users.error} · 重试
-            </button>
-          ) : search !== query.trim() || !users.value ? (
-            <p className="p-4">加载中…</p>
-          ) : users.value.users.length ? (
-            users.value.users.map((u) => (
-              <div key={u.id} className="flex flex-wrap items-center gap-3 p-4">
-                <span className="break-all mr-auto">
-                  {u.name} <small className="text-white/50">#{u.id}</small>
-                </span>
-                {u.writer
-                  ? btn("撤销作者", "revoke", u.id)
-                  : btn("开通作者", "grant", u.id)}
-                <button
-                  className={action}
-                  onClick={() => setAssign(assign === u.id ? undefined : u.id)}
-                >
-                  认证身份
-                </button>
-                {assign === u.id && (
-                  <div className="w-full space-y-3">
-                    {u.identities?.map((i) => (
-                      <button
-                        key={i.kind + i.id}
-                        className={action}
-                        disabled={busy}
-                        onClick={() => {
-                          if (confirm("移除 " + i.name + " 认证及管理权限？"))
-                            submit(
-                              "unverify",
-                              u.id,
-                              undefined,
-                              i.kind + ":" + i.id,
-                            );
-                        }}
-                      >
-                        {i.name} ×
-                      </button>
-                    ))}
-                    <select
-                      className="block max-w-full rounded-lg bg-stone-900 p-3"
-                      disabled={busy}
-                      value=""
-                      onChange={(e) => {
-                        if (
-                          e.target.value &&
-                          confirm(
-                            "确认将 " +
-                              u.name +
-                              " 公开认证为 " +
-                              e.target.selectedOptions[0].text +
-                              "？",
-                          )
-                        )
-                          submit("verify", u.id, undefined, e.target.value);
-                      }}
-                    >
-                      <option value="">
-                        {identities.error || "仅展示认证，管理权限请在 App 用户中绑定"}
-                      </option>
-                      {identities.value?.items.map((i) => (
-                        <option key={i.kind + i.id} value={i.kind + ":" + i.id}>
-                          {i.kind === "band" ? "乐队成员" : i.kind==="venue"?"场地":"厂牌"} · {i.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
-            ))
-          ) : (
-            empty("没有匹配的用户")
-          )}
-        </div>
-      ) : error ? (
+      {error ? (
         <button onClick={retry}>{error} · 重试</button>
       ) : !q ? (
         <p>加载中…</p>
@@ -556,13 +439,14 @@ export function Review({ token }: { token: string }) {
                   {current.coverImageURL && (
                     <img
                       loading="lazy"
-                      className="max-h-64"
+                      className="max-h-64 cursor-zoom-in"
+                      onClick={() => viewArtwork(current.coverImageURL!)}
                       src={current.coverImageURL}
                       alt="封面"
                     />
                   )}
                   <div
-                    className="rich-content whitespace-pre-wrap"
+                    className="rich-content whitespace-pre-wrap [&_img]:cursor-zoom-in" onClick={viewInlineArtwork}
                     dangerouslySetInnerHTML={{ __html: current.body }}
                   />
                 </>

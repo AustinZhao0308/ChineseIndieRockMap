@@ -1,3 +1,4 @@
+import { viewArtwork, viewInlineArtwork } from "../components/ArtworkViewer";
 import {
   HubBar,
   Inbox,
@@ -71,7 +72,8 @@ function Body({ id }: { id: number }) {
     <div className="mt-6 leading-8">
       {/<[a-z]/i.test(body) ? (
         <div
-          className="rich-content"
+          className="rich-content [&_img]:cursor-zoom-in"
+          onClick={viewInlineArtwork}
           dangerouslySetInnerHTML={{ __html: body }}
         />
       ) : (
@@ -201,7 +203,8 @@ function Entry({
             src={i.cover}
             loading={detail ? "eager" : "lazy"}
             decoding="async"
-            alt="文章封面"
+            role="button" tabIndex={0} onKeyDown={e=>{if(e.key==="Enter")e.currentTarget.click()}}
+            onClick={()=>viewArtwork(i.cover!)} alt="文章封面"
           />
         )}
         {detail && i.article && <Body id={i.article} />}
@@ -212,8 +215,8 @@ function Entry({
               (i.images.length > 1 ? "grid-cols-2" : "justify-items-start")
             }
           >
-            {i.images.map((url) => (
-              <a href={url} key={url} target="_blank" rel="noreferrer">
+            {i.images.map((url,index) => (
+              <button type="button" key={url} aria-label={"查看配图 "+(index+1)} className="min-w-0 cursor-zoom-in" onClick={()=>viewArtwork(i.images,index,"动态配图")}>
                 <img
                   loading="lazy"
                   className={
@@ -227,7 +230,7 @@ function Entry({
                   src={detail ? url : url.replace(".jpg", "-thumb.jpg")}
                   alt="动态配图"
                 />
-              </a>
+              </button>
             ))}
           </div>
         )}
@@ -245,7 +248,8 @@ function Entry({
         {i.band && (
           <Link
             className="mt-3 inline-flex items-center gap-2 rounded-full bg-orange-400/[.08] px-3 py-1.5 text-sm text-orange-200 hover:bg-orange-400/15"
-            to={"/community/band/" + i.band}
+            to={"/bands/" + i.band}
+            state={{ fromCommunity: true }}
           >
             <Disc3 size={15} /> {i.bandName} <ChevronRight size={13} />
           </Link>
@@ -316,19 +320,13 @@ export default function Community() {
           (detail ? 0 : cursor),
     appToken,
   );
-  const comments = useResource<Feed>(
-    detail && Number(value) > 0
-      ? "/api/community/list/comments/" + Number(value) + "/" + cursor
-      : null,
-    appToken,
-  );
   const tabs = [
     ["latest", "动态"],
     ...(appToken ? [["following", "关注"]] : []),
     ["articles", "文章"],
     ["topics", "话题"],
   ];
-  const next = (detail ? comments : feed).value?.next;
+  const next = detail ? null : feed.value?.next;
   const topics = (
     <div className="flex flex-wrap gap-2 py-5">
       {feed.value?.topics.map((t) => (
@@ -434,7 +432,7 @@ export default function Community() {
                     : mode === "articles"
                       ? "暂时还没有文章"
                       : mode === "following"
-                        ? "关注的乐迷还没有新动态"
+                        ? "关注的人和机构还没有新动态"
                         : "暂无内容"}
                 </p>
               ))
@@ -442,13 +440,7 @@ export default function Community() {
             {detail && !!feed.value?.items.length && (
               <>
                 <h3 className="mt-5 font-bold">评论</h3>
-                {comments.error ||
-                  comments.value?.items.map((i) => (
-                    <Entry key={i.id} item={i} comment />
-                  ))}
-                {comments.value?.items.length === 0 && (
-                  <p className="py-4 text-stone-400">暂无评论</p>
-                )}
+                <Pages key={value + ":" + cursor + ":" + (appToken ?? "")} mode="comments" id={Number(value)} initial={cursor}/>
               </>
             )}
             {next && (
@@ -486,6 +478,7 @@ type Org = {
   name: string;
   city: string | null;
   following: number;
+  username?: string;
   fans: number;
 };
 function typeName(kind: string) {
@@ -515,7 +508,7 @@ function OrgMatches({ query }: { query: string }) {
     </div>
   );
 }
-function OrgHeader({ kind, id }: { kind: string; id: string }) {
+function OrgHeader({ kind, id, embedded }: { kind: string; id: string; embedded?: boolean }) {
   const { appToken } = useSession();
   const url = "/api/community/organizations/" + kind + "/" + Number(id);
   const { value: o, error, retry } = useResource<Org>(url, appToken);
@@ -568,7 +561,41 @@ function OrgHeader({ kind, id }: { kind: string; id: string }) {
         )}
       </div>
       {problem && <p role="alert">{problem}</p>}
-      <h2 className="mt-6 text-sm text-stone-400">最近更新</h2>
+      {!embedded && <nav className="flex gap-5 mt-5 text-sm">
+        <Link to={kind === "band" ? "/bands/"+id : kind === "venue" ? "/?map=venues."+id : "/labels/"+encodeURIComponent(o.username ?? "")}>资料与演出</Link>
+        <span className="text-orange-200">官方动态</span>
+        {kind === "band" && <Link to={"/community/band/"+id}>乐迷讨论</Link>}
+      </nav>}
     </header>
   );
+}
+
+function Pages({mode,id,initial=0}:{mode:string;id:number;initial?:number}) {
+  const {appToken}=useSession();
+  const [cursor,move]=useState(initial);
+  const [before,keep]=useState<Item[]>([]);
+  const {value,loading,error,retry}=useResource<Feed>(`/api/community/list/${mode}/${id}/${cursor}`,appToken);
+  const items=[...new Map([...before,...(value?.items??[])].map(i=>[i.id,i])).values()];
+  return <>
+    {items.map(i=><Entry key={i.id} item={i} comment={mode==="comments"}/>)}
+    {loading ? <p role="status">加载中…</p> : error ? <button onClick={retry}>{error} · 重试</button> :
+      !items.length ? <p className="py-4 opacity-60">{mode==="comments"?"暂无评论":"暂无内容"}</p> :
+      value?.next ? <button className="block w-full py-5 text-center" onClick={()=>{keep(items);move(value.next!)}}>查看更多</button> : null}
+  </>;
+}
+
+export function OrganizationSections({kind,id,children}:{kind:string;id?:number;children:React.ReactNode}) {
+  const [section,select]=useState("");
+  const {appToken}=useSession();
+  if (!id) return <>{children}</>;
+  return <>
+    <nav className="my-4 flex gap-5 border-b border-current/15 text-sm" aria-label="主页内容">
+      {[["","资料与演出"],["org"+kind,"官方动态"],...(kind==="band"?[["band","乐迷讨论"]]:[])].map(([mode,label])=>
+        <button key={mode} aria-pressed={section===mode} className={"py-3 border-b-2 "+(section===mode?"border-orange-500 font-bold":"opacity-65 border-transparent")} onClick={()=>select(mode)}>{label}</button>)}
+    </nav>
+    {!section ? children : <div className="max-w-2xl rounded-2xl bg-[#171412] px-5 text-white">
+      {section==="org"+kind && <OrgHeader kind={kind} id={String(id)} embedded/>}
+      <Pages key={section+id+(appToken??"")} mode={section} id={id}/>
+    </div>}
+  </>;
 }

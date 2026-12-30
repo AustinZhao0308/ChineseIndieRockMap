@@ -1,3 +1,4 @@
+import { viewArtwork } from "../components/ArtworkViewer";
 import { Attendance } from "./ListenerHub";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -374,6 +375,9 @@ function EventContent({ event }: { event: EventDetail }) {
               <div className="absolute -inset-5 rounded-[2rem] bg-[linear-gradient(135deg,rgba(var(--glow-a),0.42),rgba(var(--glow-b),0.18))] blur-2xl opacity-80" />
               <EventPoster
                 ref={posterRef}
+                role="button" tabIndex={0} aria-label="放大演出海报" style={{cursor:"zoom-in"}}
+                onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();e.currentTarget.click()}}}
+                onClick={()=>viewArtwork(event.image_url!,0,event.title)}
                 fetchPriority="high"
                 src={event.image_url}
                 alt={event.title}
@@ -461,7 +465,7 @@ function EventContent({ event }: { event: EventDetail }) {
                         <p className="mt-1">{stop.venue?.address || '地址待公布'}</p>
                       </div>
                     </div>
-                    {stop.poster_url?.startsWith("/uploads/") && stop.poster_url!==event.image_url && <a href={stop.poster_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-3 text-sm"><img loading="lazy" src={stop.poster_url} className="w-12 rounded" alt={stop.label}/>查看本场海报 ↗</a>}
+                    {stop.poster_url?.startsWith("/uploads/") && stop.poster_url!==event.image_url && <button type="button" onClick={()=>viewArtwork(stop.poster_url!,0,stop.label)} className="inline-flex items-center gap-3 text-sm"><img loading="lazy" src={stop.poster_url} className="w-12 rounded" alt={stop.label}/>查看本场海报</button>}
                     {stop.price_text && <div className="flex gap-3">
                       <Ticket size={18} className="mt-0.5 text-white/55 shrink-0" />
                       <p>{stop.price_text}</p>
@@ -721,7 +725,8 @@ function RecapGallery({ photos, stopLabel, stopKey }: {
             <button type="button" className="ml-3 min-h-11 underline" onClick={() => setFailedImage(undefined)}>重试</button>
           </div>
         ) : (
-          <img key={photo.image_url} src={photo.image_url} alt={photo.title || stopLabel + "回顾照片"}
+          <img key={photo.image_url} role="button" tabIndex={0} style={{cursor:"zoom-in"}} onClick={()=>viewArtwork(photos.map(p=>p.image_url),index,stopLabel)}
+            onKeyDown={e=>{if(e.key==="Enter")e.currentTarget.click()}} src={photo.image_url} alt={photo.title || stopLabel + "回顾照片"}
             loading="lazy" decoding="async" className="absolute inset-0 h-full w-full object-contain"
             referrerPolicy="no-referrer" onError={() => setFailedImage(photo.image_url)} />
         )}

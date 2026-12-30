@@ -1,3 +1,5 @@
+import { viewArtwork } from "../components/ArtworkViewer";
+import { useResource } from "../hooks/useResource";
 import {saveLineup,splitLineup} from "../lib/showLineup";
 import {adminFetch} from '../lib/adminFetch';
 import GenrePicker from "../genres/GenrePicker";
@@ -766,6 +768,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const [BulkImportModal, setBulkImportModal] = useState<typeof import('../components/BulkImportModal').default | null>(null);
   const [loadingImport, setLoadingImport] = useState(false);
   const [eventJsonInput, setEventJsonInput] = useState('');
+  const studioMedia = useResource<{reclaimable:number;protectedDrafts:number;bytes:number}>(activeTab==="assets" ? "/api/admin/studio-media" : null,token);
   const [imageAssets, setImageAssets] = useState<ImageAsset[]>([]);
   const [imageAssetSummary, setImageAssetSummary] = useState<ImageAssetSummary>(emptyAssetSummary);
   const [assetFilter, setAssetFilter] = useState<'all' | 'unused'>('all');
@@ -1863,6 +1866,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           </div>
         ) : activeTab === 'assets' ? (
           <div className="space-y-6">
+            {studioMedia.value && <p className="text-sm text-stone-400">文章私有图片 · 保留待核对 {studioMedia.value.protectedDrafts} 张 · 注销满 30 天可回收 {studioMedia.value.reclaimable} 张（{(studioMedia.value.bytes/1048576).toFixed(1)} MB）</p>}
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div className="bg-[#1a1a1a] p-5 rounded-2xl border border-white/10">
                 <div className="flex items-center gap-2 text-gray-400 text-xs uppercase tracking-wide mb-2">
@@ -1947,9 +1951,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                 <div className="space-y-3">
                   {rows.map(asset => (
                     <div key={asset.url} className={`grid grid-cols-1 lg:grid-cols-[96px_minmax(0,1fr)_220px] gap-4 rounded-lg border p-4 bg-black/30 ${asset.used ? 'border-white/5' : 'border-yellow-500/30'}`}>
-                      <a href={asset.url} target="_blank" rel="noreferrer" className="block h-24 w-24 overflow-hidden rounded-lg border border-white/10 bg-black/50">
+                      <button type="button" onClick={() => viewArtwork(asset.url, 0, asset.filename)} className="block h-24 w-24 overflow-hidden rounded-lg border border-white/10 bg-black/50">
                         <img loading="lazy" decoding="async" src={asset.url} alt={asset.filename} className="h-full w-full object-cover" />
-                      </a>
+                      </button>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2 mb-2">
                           <span className="font-medium text-white wrap-anywhere">{asset.filename}</span>
@@ -2671,6 +2675,16 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                       </div>
 
                       <div className="space-y-3 border-t border-white/10 pt-3">
+                        <div className="flex flex-wrap items-center gap-3 text-xs">
+                          <label className="grid gap-2">{adminLanguage === 'zh' ? '本场海报 · 留空沿用总海报' : 'Stop poster · optional'}
+                            <input type="file" accept="image/*" disabled={uploadingImage}
+                              onChange={e => attachImage(e.currentTarget, poster_url => updateStop(stopIndex,{poster_url}), 'poster', stop.id || undefined)} />
+                          </label>
+                          {stop.poster_url && <>
+                            <img alt={stop.label} src={stop.poster_url} className="h-20 rounded"/>
+                            <button type="button" disabled={uploadingImage} onClick={() => updateStop(stopIndex,{poster_url:undefined})}>{adminLanguage === 'zh' ? '移除本场海报' : 'Remove poster'}</button>
+                          </>}
+                        </div>
                         <div className="flex justify-between items-center">
                           <span className="text-xs text-gray-400">{t('recapPhotos')}</span>
                           <button type="button" onClick={() => {

@@ -1,3 +1,4 @@
+import ArtworkViewer from "./components/ArtworkViewer";
 import {PlatformAccess} from "./components/PlatformAccess";
 import { useEffect, Component, type ReactNode } from "react";
 import { BrowserRouter, Link, Navigate, Routes, Route, Outlet, matchPath, useLocation, useParams } from "react-router-dom";
@@ -69,6 +70,7 @@ function Shell() {
   return (
     <SessionProvider verify={!isEmbedded || location.pathname.startsWith("/admin") || location.pathname === "/label-workspace"}>
       {!isEmbedded && !isReleaseShare && <SiteNav />}
+      <ArtworkViewer/>
       <RouteBoundary key={matchPath("/genres/:genre?", location.pathname) ? "/genres" : location.pathname}>
         <AppRoutes />
       </RouteBoundary>

@@ -82,7 +82,7 @@ export function claims(
     FROM identity_requests r JOIN identity_directory d ON d.kind=r.kind AND d.id=r.target JOIN users u ON u.id=r.user_id`;
   const bound = (user: number) =>
     all(
-      `SELECT d.*,EXISTS(SELECT 1 FROM identity_requests r WHERE r.user_id=f.user_id AND r.kind=f.kind AND r.target=f.target AND r.state='approved') managed
+      `SELECT d.*,EXISTS(SELECT 1 FROM hidden_affiliations h WHERE (h.user_id,h.kind,h.target)=(f.user_id,f.kind,f.target)) hidden,EXISTS(SELECT 1 FROM identity_requests r WHERE r.user_id=f.user_id AND r.kind=f.kind AND r.target=f.target AND r.state='approved') managed
     FROM listener_affiliations f JOIN identity_directory d ON d.kind=f.kind AND d.id=f.target WHERE f.user_id=?`,
       user,
     );
@@ -252,7 +252,14 @@ export function claims(
         const key = kind + ":" + target;
         if (seen.has(key)) fail("请勿重复选择");
         seen.add(key);
-        if (action === "reject") {
+        if (action === "hide" || action === "show") {
+          if (!one("SELECT 1 FROM listener_affiliations WHERE user_id=? AND kind=? AND target=?",u,kind,target))
+            fail("身份已解除",409);
+          run(action === "hide" ? "INSERT OR IGNORE INTO hidden_affiliations VALUES(?,?,?)" :
+            "DELETE FROM hidden_affiliations WHERE user_id=? AND kind=? AND target=?",u,kind,target);
+        } else if (action === "display") {
+          run("INSERT OR IGNORE INTO listener_affiliations VALUES(?,?,?)",u,kind,target);
+        } else if (action === "reject") {
           if (
             typeof reason !== "string" ||
             !reason.trim() ||

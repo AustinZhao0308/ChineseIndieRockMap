@@ -1,3 +1,5 @@
+import { viewArtwork } from "../components/ArtworkViewer";
+import { OrganizationSections } from "../pages/Community";
 import "./Discovery.css";
 import { GenreLinks } from "../genres/GenreLinks";
 import { MapActions, RelatedShows, ShareDetail } from "./MapActions";
@@ -165,7 +167,8 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, o
                 onError={() => setFailedImage(item.imageUrl)}
               />
             )}
-            {!embedded && <div className="absolute inset-0 bg-gradient-to-t from-[#151619] via-[#151619]/50 to-transparent" />}
+            {showImage && !embedded && <button aria-label="放大照片" className="absolute inset-0 cursor-zoom-in" onClick={()=>viewArtwork(item.imageUrl!)}/>}
+            {!embedded && <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#151619] via-[#151619]/50 to-transparent" />}
             <div className={embedded ? (showImage ? "bottom-6 px-6 pt-6" : "bottom-6 pl-6 pr-16 pt-6") : "relative px-5 md:px-8 pt-20 pb-2"}>
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div className="min-w-0 flex-[1_1_12rem]">
@@ -192,6 +195,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, o
           <div className="p-5 md:px-8 md:pb-8 grid grid-cols-1 md:grid-cols-3 gap-8">
             <div className={`${children ? "md:col-span-2" : "md:col-span-3"} space-y-6 min-w-0`}>
               {main && <MapActions item={main} links={links}/>}
+              <OrganizationSections kind="venue" id={main && !embedded && !("genre" in main) ? main.dbId : undefined}>
               {works}
               {main && !embedded && <RelatedShows kind={"genre" in main ? "band" : "venue"} id={main.id}/>}
               {item.intro && <div>
@@ -201,6 +205,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, o
                 </h3>
                 <p className="text-gray-300 leading-7 text-[15px] whitespace-pre-wrap">{item.intro}</p>
               </div>}
+              </OrganizationSections>
               {!main && "address" in item && item.address && (
                 <div className="pt-6 border-t border-white/10">
                   <h3 className="text-sm text-white/60 uppercase tracking-widest mb-4 flex items-center gap-2">

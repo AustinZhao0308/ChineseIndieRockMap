@@ -746,13 +746,21 @@ test('community paging, compact responses and viewer-specific visibility',async(
     assert.equal((await act(kind,last,false)).count,0);
   }
   const first=await list('following');
-  assert.equal(first.next,ids.at(-30));
+  assert.equal(first.items.at(-1).id,ids.at(-30));
+  assert.ok(Number.isSafeInteger(first.next));
   assert.equal(first.items[0].saved,true);
   assert.equal(first.items[0].following,true);
   assert.deepEqual(first.topics.slice(0,3),['本地话题2','本地话题1','本地话题0']);
   assert.equal((await list('following',0,first.next)).items[0].id,ids.at(-31));
   assert.equal((await list('topics')).items.length,0);
   assert.equal((await list('saved')).items[0].id,last);
+  const mark = db.prepare("INSERT INTO community_actions VALUES(?,?,?)");
+  mark.run(b,'save',ids[0]);
+  assert.equal((await list('saved')).items[0].id,ids[0]);
+  mark.run(b,'repost',last);
+  mark.run(b,'repost',ids[0]);
+  assert.equal((await list('shares',b)).items[0].id,ids[0]);
+  db.prepare("DELETE FROM community_actions WHERE user_id=? AND kind='repost'").run(b);
   const other=row.run(b,'其他话题').lastInsertRowid;
   db.prepare("UPDATE conversations SET quote=? WHERE id=?").run(last,other);
   db.prepare("INSERT INTO conversations(user_id,parent,text) VALUES (?,?,'回复')").run(a,other);
@@ -969,6 +977,11 @@ test('only approved members can sign posts, separate organization feeds and foll
   await publish(403);
   const bind=action=>post('/admin/claims',{userId:id,action,kind:'band',target:org.id},200,admin);
   await bind('bind');
+  db.prepare('INSERT INTO hidden_affiliations VALUES(?,?,?)').run(id,'band',org.id);
+  assert.equal((await request('/community/person/'+id,{token})).identities.length,0);
+  assert.equal((await request('/account/signatures',{token}))[0].id,org.id);
+  db.prepare('DELETE FROM hidden_affiliations WHERE user_id=?').run(id);
+  assert.equal((await request('/community/person/'+id,{token})).identities.length,1);
   assert.equal((await request('/account/signatures',{token}))[0].name,org.name);
   const {id:item}=await publish(200);
   const list=async(mode,value,actor)=>(await request('/community/list/'+mode+'/'+value+'/0',{token:actor})).items;

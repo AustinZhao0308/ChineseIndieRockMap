@@ -1,3 +1,4 @@
+import { viewArtwork } from "../components/ArtworkViewer";
 import { ProfileCredits } from "../components/ProfileCredits";
 import {lazy,Suspense} from "react";
 import { useState } from "react";
@@ -106,6 +107,15 @@ function Editor({ p, done }: { p: Profile; done: () => void }) {
         wait(true);
         err("");
         try {
+          if (typeof Intl.Segmenter === "function") {
+            const segments = new Intl.Segmenter("zh", { granularity: "grapheme" });
+            for (const [label, value, limit] of [
+              ["昵称", draft.name, 30], ["城市", draft.city, 30], ["个人简介", draft.bio, 160],
+            ] as const) {
+              if (Array.from(segments.segment((value ?? "").trim())).length > limit)
+                throw Error(label + "不能超过 " + limit + " 个字符");
+            }
+          }
           const res = await fetch("/api/account/profile", {
             method: "POST",
             headers: {
@@ -134,7 +144,7 @@ function Editor({ p, done }: { p: Profile; done: () => void }) {
         昵称
         <input
           required
-          maxLength={30}
+          maxLength={480}
           className={field}
           value={draft.name}
           onChange={(e) => set({ ...draft, name: e.target.value })}
@@ -143,7 +153,7 @@ function Editor({ p, done }: { p: Profile; done: () => void }) {
       <label className="block">
         城市
         <input
-          maxLength={30}
+          maxLength={480}
           className={field}
           value={draft.city}
           onChange={(e) => set({ ...draft, city: e.target.value })}
@@ -152,7 +162,7 @@ function Editor({ p, done }: { p: Profile; done: () => void }) {
       <label className="block">
         个人简介
         <textarea
-          maxLength={160}
+          maxLength={2560}
           className={field}
           value={draft.bio}
           onChange={(e) => set({ ...draft, bio: e.target.value })}
@@ -248,7 +258,10 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
     <header className="space-y-4 pt-4">
       <ProfileCredits
         name={self ? user.displayName || p.name : p.name}
-        avatar={<Avatar name={p.name} url={self ? user.avatarUrl : p.avatarUrl} />}
+        avatar={(self ? user.avatarUrl : p.avatarUrl) ?
+          <button className="size-full cursor-zoom-in" aria-label="查看头像" onClick={()=>viewArtwork((self ? user.avatarUrl : p.avatarUrl)!)}>
+            <Avatar name={p.name} url={self ? user.avatarUrl : p.avatarUrl} />
+          </button> : <Avatar name={p.name}/> }
         city={p.city}
         writer={!!p.writer}
         identities={p.identities}

@@ -1,3 +1,4 @@
+import {studioMedia} from "./studioMedia";
 import { genres } from "../src/genres/catalog";
 import { aliyunScanner, contentSafety, type Scanner } from "./contentSafety";
 import type { Express, RequestHandler, Request } from "express";
@@ -83,6 +84,10 @@ INSERT INTO conversations(article) SELECT id FROM posts WHERE content_type='arti
 CREATE TABLE IF NOT EXISTS listener_affiliations(user_id INTEGER REFERENCES users,kind TEXT,target INTEGER,PRIMARY KEY(user_id,kind,target));
 CREATE TABLE IF NOT EXISTS listener_shows(user_id INTEGER REFERENCES users,event INTEGER,PRIMARY KEY(user_id,event));
 
+CREATE TABLE IF NOT EXISTS hidden_affiliations(user_id INTEGER,kind TEXT,target INTEGER,
+ PRIMARY KEY(user_id,kind,target), FOREIGN KEY(user_id,kind,target) REFERENCES listener_affiliations(user_id,kind,target) ON DELETE CASCADE);
+CREATE TEMP VIEW public_affiliations AS SELECT f.* FROM listener_affiliations f
+ WHERE NOT EXISTS(SELECT 1 FROM hidden_affiliations h WHERE (h.user_id,h.kind,h.target)=(f.user_id,f.kind,f.target));
 CREATE TABLE IF NOT EXISTS listener_profiles(user_id INTEGER PRIMARY KEY REFERENCES users, bio TEXT,city TEXT,genres TEXT,showBands INTEGER);
 CREATE TABLE IF NOT EXISTS thread_links(item INTEGER PRIMARY KEY REFERENCES conversations ON DELETE CASCADE,event INTEGER,record INTEGER,replyTo INTEGER,mention INTEGER);
 CREATE INDEX IF NOT EXISTS linked_event ON thread_links(event,item);
@@ -129,6 +134,35 @@ FROM conversations c LEFT JOIN users u ON c.user_id=u.id LEFT JOIN posts p ON c.
 WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
 (c.article IS NULL OR (p.content_type='article' AND p.status='published' AND (p.published_at IS NULL OR datetime(p.published_at)<=CURRENT_TIMESTAMP)));
 `);
+  // Stable integer cursors shared by new posts, reposts and both save mechanisms.
+  // Historical actions have no timestamp. Preserve their insertion order once.
+  db.transaction(() => {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='feed_sequence'").get()) return;
+    db.exec(`
+      CREATE TABLE feed_sequence(seq INTEGER PRIMARY KEY AUTOINCREMENT, actor INTEGER, kind TEXT, item INTEGER, UNIQUE(actor,kind,item));
+      INSERT INTO feed_sequence SELECT id,0,'post',id FROM conversations ORDER BY id;
+      INSERT OR IGNORE INTO feed_sequence(actor,kind,item) SELECT user_id,kind,target FROM community_actions WHERE kind IN ('save','repost') ORDER BY rowid;
+      INSERT OR IGNORE INTO feed_sequence(actor,kind,item) SELECT user_id,'article',post_id FROM user_saved_posts ORDER BY rowid;
+      CREATE TRIGGER feed_post AFTER INSERT ON conversations BEGIN
+        INSERT INTO feed_sequence(actor,kind,item) VALUES(0,'post',NEW.id);
+      END;
+      CREATE TRIGGER feed_remove AFTER DELETE ON conversations BEGIN
+        DELETE FROM feed_sequence WHERE actor=0 AND kind='post' AND item=OLD.id;
+      END;
+      CREATE TRIGGER feed_action AFTER INSERT ON community_actions WHEN NEW.kind IN ('save','repost') BEGIN
+        INSERT INTO feed_sequence(actor,kind,item) VALUES(NEW.user_id,NEW.kind,NEW.target);
+      END;
+      CREATE TRIGGER feed_undo AFTER DELETE ON community_actions WHEN OLD.kind IN ('save','repost') BEGIN
+        DELETE FROM feed_sequence WHERE actor=OLD.user_id AND kind=OLD.kind AND item=OLD.target;
+      END;
+      CREATE TRIGGER feed_bookmark AFTER INSERT ON user_saved_posts BEGIN
+        INSERT INTO feed_sequence(actor,kind,item) VALUES(NEW.user_id,'article',NEW.post_id);
+      END;
+      CREATE TRIGGER feed_unbookmark AFTER DELETE ON user_saved_posts BEGIN
+        DELETE FROM feed_sequence WHERE actor=OLD.user_id AND kind='article' AND item=OLD.post_id;
+      END;
+    `);
+  })();
   // Queries are fixed templates. Reuse prepared statements when decorating the feed.
   const stmts = new Map<string, Database.Statement>();
   function stmt(sql: string) {
@@ -142,6 +176,9 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
   const one = (sql: string, ...args: any[]): any => stmt(sql).get(...args);
   const all = (sql: string, ...args: any[]): any[] => stmt(sql).all(...args);
   const run = (sql: string, ...args: any[]) => db.prepare(sql).run(...args);
+  const segmenter = new Intl.Segmenter("zh", { granularity: "grapheme" });
+  const tooLong = (value: string, limit: number) =>
+    value.length > limit * 16 || (value.length > limit && Array.from(segmenter.segment(value)).length > limit);
   const phone = (id: number) =>
     !!one(
       "SELECT 1 FROM auth_identities WHERE user_id=? AND provider='phone' AND length(trim(provider_subject))>0",
@@ -166,6 +203,13 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
     process.env.COMMUNITY_MEDIA_DIR ||
       path.resolve(uploads, "../" + path.basename(uploads) + "-community"),
   );
+  const collectStudio = studioMedia(db,root,uploads);
+  app.get("/api/admin/studio-media", ...g.admin, (_req,res) => {
+    res.set("Cache-Control","no-store").json(collectStudio());
+  });
+  setInterval(() => {
+    try { collectStudio(true); } catch { console.warn("Studio image cleanup pending"); }
+  }, 6 * 3600_000).unref();
   // Only process committed removals. Failed unlinks survive a restart.
   function cleanupMedia() {
     for (const {item} of all("SELECT item FROM community_media_cleanup LIMIT 25")) {
@@ -223,12 +267,19 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       cursor: number;
     },
   ) {
+    const rank = ({
+      shares: "(SELECT seq FROM feed_sequence WHERE actor=@v AND kind='repost' AND item=c.id)",
+      saved: "coalesce((SELECT seq FROM feed_sequence WHERE actor=@u AND kind='article' AND item=c.article),(SELECT seq FROM feed_sequence WHERE actor=@u AND kind='save' AND item=c.id))",
+      following: `max((SELECT seq FROM feed_sequence WHERE actor=0 AND kind='post' AND item=c.id),
+        coalesce((SELECT max(s.seq) FROM community_actions f JOIN feed_sequence s ON s.actor=f.target
+          WHERE f.user_id=@u AND f.kind='follow' AND s.kind='repost' AND s.item=c.id),0))`,
+    } as Record<string,string>)[params.mode] ?? "c.id";
     const rows = all(
       `
       WITH page AS MATERIALIZED (
-        SELECT c.* FROM ${mine ? "conversations" : "public_threads"} c
-        WHERE ${filter} AND id<@cursor AND ${visibleToViewer("c")}
-        ORDER BY id DESC LIMIT 31
+        SELECT c.*, ${rank} AS feedRank FROM ${mine ? "conversations" : "public_threads"} c
+        WHERE ${filter} AND feedRank<@cursor AND ${visibleToViewer("c")}
+        ORDER BY feedRank DESC LIMIT 31
       )
       SELECT c.*,
         EXISTS(SELECT 1 FROM writers WHERE user_id=c.user_id) writer,
@@ -254,13 +305,14 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
           ELSE EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='save' AND target=c.id) END saved,
         (SELECT q.author||' · '||substr(coalesce(q.title,q.text),1,120) FROM public_threads q
           WHERE q.id=c.quote AND q.parent IS NULL AND ${visibleToViewer("q")}) excerpt
-      FROM page c LEFT JOIN org_signatures o ON o.item=c.id LEFT JOIN thread_links l ON l.item=c.id ORDER BY c.id DESC`,
+      FROM page c LEFT JOIN org_signatures o ON o.item=c.id LEFT JOIN thread_links l ON l.item=c.id ORDER BY c.feedRank DESC`,
       params,
     );
     const items = rows
       .slice(0, 30)
       .map(
         ({
+          feedRank,
           nonce,
           state,
           reason,
@@ -296,7 +348,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
             : {}),
         }),
       );
-    return { items, next: rows.length > 30 ? items[29].id : null };
+    return { items, next: rows.length > 30 ? rows[29].feedRank : null };
   }
   function recentTopics(u: number) {
     // First try a bounded scan in recency order. With only a few recurring
@@ -347,9 +399,9 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
   };
   const signedBy = (item: any) =>
     one("SELECT kind,target id FROM org_signatures WHERE item=?", item);
-  const orgFields = `SELECT d.*,
+  const orgFields = `SELECT d.*,CASE WHEN d.kind='label' THEN (SELECT username FROM accounts WHERE id=d.id) END username,
     EXISTS(SELECT 1 FROM org_follows WHERE kind=d.kind AND target=d.id AND user_id=@user) following,
-    (SELECT count(*) FROM org_follows WHERE kind=d.kind AND target=d.id) fans
+    (SELECT count(*) FROM org_follows f JOIN users u ON u.id=f.user_id AND u.status='active' WHERE f.kind=d.kind AND f.target=d.id) fans
     FROM identity_directory d`;
   app.get("/api/community/organizations", g.optional, (req, res) => {
     const q = clean(req.query.q).slice(0, 60);
@@ -370,6 +422,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       id: Number(req.params.id),
     });
     if (!org) return res.status(404).json({ error: "主页不存在" });
+    if (org.kind === "label") Object.assign(org,{ display_name: org.name, status: "active" });
     res.json(org);
   });
   app.post(
@@ -399,14 +452,14 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
   );
   const affiliations = (id: number) =>
     all(
-      `SELECT b.id,coalesce(nullif(b.name_zh,''),b.name) name,'band' kind FROM listener_affiliations f JOIN bands b ON f.target=b.id WHERE f.kind='band' AND f.user_id=?
-    UNION ALL SELECT v.id,coalesce(nullif(v.name_zh,''),v.name) name,'venue' kind FROM listener_affiliations f JOIN venues v ON f.target=v.id WHERE f.kind='venue' AND f.user_id=?
-    UNION ALL SELECT a.id,a.display_name name,'label' kind FROM listener_affiliations f JOIN accounts a ON f.target=a.id WHERE f.kind='label' AND a.status='active' AND a.account_type='label' AND f.user_id=?`,
+      `SELECT b.id,coalesce(nullif(b.name_zh,''),b.name) name,'band' kind FROM public_affiliations f JOIN bands b ON f.target=b.id WHERE f.kind='band' AND f.user_id=?
+    UNION ALL SELECT v.id,coalesce(nullif(v.name_zh,''),v.name) name,'venue' kind FROM public_affiliations f JOIN venues v ON f.target=v.id WHERE f.kind='venue' AND f.user_id=?
+    UNION ALL SELECT a.id,a.display_name name,'label' kind FROM public_affiliations f JOIN accounts a ON f.target=a.id WHERE f.kind='label' AND a.status='active' AND a.account_type='label' AND f.user_id=?`,
       id,
       id,
       id,
     );
-  app.get("/api/moderation/identities", ...g.admin, (req, res) => {
+  app.get("/api/moderation/identities", ...g.admin, (_req, res) => {
     res.json({
       items: all(
         `SELECT id,name,'band' kind FROM bands UNION ALL SELECT id,name,'venue' FROM venues UNION ALL SELECT id,display_name name,'label' kind FROM accounts WHERE account_type='label' AND status='active' ORDER BY name`,
@@ -509,11 +562,11 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         city = clean(req.body?.city),
         tags = req.body?.genres;
       if (!id || !active(id)) fail("请先登录", 403);
+      if (tooLong(name,30)) fail("昵称不能超过 30 个字符");
+      if (tooLong(city,30)) fail("城市不能超过 30 个字符");
+      if (tooLong(bio,160)) fail("个人简介不能超过 160 个字符");
       if (
         !name ||
-        name.length > 30 ||
-        bio.length > 160 ||
-        city.length > 30 ||
         !Array.isArray(tags) ||
         tags.length > 8 ||
         tags.some((t) => !allowedGenres.includes(t))
@@ -675,12 +728,12 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
           UNION ALL SELECT target FROM community_actions WHERE user_id=@v AND kind='repost' AND target<@cursor)`,
         following: `c.id IN (
           SELECT p.id FROM community_actions f JOIN conversations p ON p.user_id=f.target
-            WHERE f.user_id=@u AND f.kind='follow' AND p.parent IS NULL AND p.id<@cursor AND p.id NOT IN (SELECT item FROM org_signatures)
-          UNION ALL SELECT s.item FROM org_follows f JOIN org_signatures s USING(kind,target) WHERE f.user_id=@u AND s.item<@cursor
+            WHERE f.user_id=@u AND f.kind='follow' AND p.parent IS NULL AND p.id NOT IN (SELECT item FROM org_signatures)
+          UNION ALL SELECT s.item FROM org_follows f JOIN org_signatures s USING(kind,target) WHERE f.user_id=@u
           UNION ALL SELECT r.target FROM community_actions f JOIN community_actions r ON r.user_id=f.target
-            WHERE f.user_id=@u AND f.kind='follow' AND r.kind='repost' AND r.target<@cursor)`,
-        saved: `c.id IN (SELECT target FROM community_actions WHERE user_id=@u AND kind='save' AND target<@cursor
-          UNION ALL SELECT p.id FROM user_saved_posts s JOIN conversations p ON p.article=s.post_id WHERE s.user_id=@u AND p.id<@cursor)`,
+            WHERE f.user_id=@u AND f.kind='follow' AND r.kind='repost')`,
+        saved: `c.id IN (SELECT target FROM community_actions WHERE user_id=@u AND kind='save'
+          UNION ALL SELECT p.id FROM user_saved_posts s JOIN conversations p ON p.article=s.post_id WHERE s.user_id=@u)`,
         comments: "parent=@v",
         mine: "user_id=@u AND state IN ('pending','returned')",
       };
@@ -837,11 +890,10 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       const { parent, quote, band, images = [], nonce } = req.body || {};
       const text = clean(req.body?.text),
         topic = clean(req.body?.topic).replace(/^#+/, "");
+      if (tooLong(topic,40)) fail("话题不能超过 40 个字符");
+      if (tooLong(text,parent ? 300 : 500)) fail(parent ? "评论不能超过 300 个字符" : "动态不能超过 500 个字符");
       if (
         !text ||
-        text.length > 2000 ||
-        [...text].length > (parent ? 300 : 500) ||
-        topic.length > 40 ||
         !Array.isArray(images) ||
         images.length > 4 ||
         !/^[a-zA-Z0-9-]{8,64}$/.test(clean(nonce))
@@ -1269,6 +1321,13 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         p.tagsJSON,
         p.externalURL,
       ].join(" ");
+      const recover = () => {
+        try {
+          run("UPDATE manuscripts SET reason='自动审核异常' WHERE id=? AND version=? AND state='pending' AND reason='自动审核中'",id,version);
+        } catch { console.error("Article moderation recovery failed",id); }
+      };
+      const watchdog = setTimeout(recover, 180_000);
+      watchdog.unref();
       void safety
         .review("文章 #" + id, content, async function* () {
           for (const name of sources)
@@ -1282,7 +1341,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
             version,
           );
         })
-        .catch(() => console.error("Article moderation update failed", id));
+        .catch(recover).finally(() => clearTimeout(watchdog));
     };
     if (req.method === "POST") {
       const id = run(
@@ -1395,6 +1454,8 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
                 !["band", "label", "venue"].includes(type)
               )
                 fail("请检查关联身份");
+              if (kind === "unverify" && one("SELECT 1 FROM identity_requests WHERE user_id=? AND kind=? AND target=? AND state='approved'",id,type,target))
+                fail("请在用户与角色中单独设置展示或解绑",409);
               if (
                 kind === "verify" &&
                 !one(

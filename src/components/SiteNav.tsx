@@ -8,7 +8,7 @@ import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { changeSession, useSession } from "../hooks/useSession";
 
 const baseNavItems = [
-  { to: "/", label: "地图", match: (path: string) => path === "/" },
+  { to: "/", label: "地图", match: (path: string) => path === "/" || path.startsWith("/bands/") },
   { to: "/genres", label: "风格探索", match: (path: string) => path === "/genres" || path.startsWith("/genres/") },
   { to: "/events", label: "演出档案", match: (path: string) => path.startsWith("/events") || path.startsWith("/labels") },
   { to: "/community", label: "社区", match: (path: string) => path.startsWith("/community") },

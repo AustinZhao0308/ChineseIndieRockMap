@@ -1,3 +1,4 @@
+import { OrganizationSections } from "./Community";
 import { useNearbyImages } from "../hooks/useNearbyImages";
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -117,6 +118,7 @@ export default function LabelArchivePage({ resource }: { resource: Resource<Labe
       </header>
 
       <main className="relative z-10 px-5 pb-16 pt-6 sm:px-6 md:px-10 md:pt-7 lg:px-12 xl:px-14">
+        <OrganizationSections key={label.id} kind="label" id={label.id}>
         <div className="mx-auto max-w-[1500px]">
           {events.length === 0 ? (
             <section className="min-h-[45vh] rounded-[0.5rem] border border-white/10 bg-black/20 p-8 shadow-[inset_0_0_80px_rgba(0,0,0,0.45)] md:p-12">
@@ -211,6 +213,7 @@ export default function LabelArchivePage({ resource }: { resource: Resource<Labe
             </div>
           )}
         </div>
+        </OrganizationSections>
       </main>
     </div>
   );

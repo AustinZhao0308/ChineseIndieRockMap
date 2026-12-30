@@ -83,8 +83,15 @@ export function AvatarEditor({
         setError(result.error || "保存失败");
         return;
       }
-      close();
+      const check = await fetch("/api/account/me", {cache:"no-store",headers:{Authorization:"Bearer "+appToken}});
+      const confirmed = check.ok ? (await check.json()).user : null;
       retry();
+      if (!confirmed || confirmed.id !== user?.id || (confirmed.avatarUrl ?? null) !== result.avatarUrl ||
+          (preview && result.avatarUrl === user?.avatarUrl)) {
+        setError("未能确认头像已更新，请刷新后核对");
+        return;
+      }
+      close();
     } catch {
       setError("保存失败，请稍后重试");
     } finally {

@@ -1,23 +1,18 @@
-import { useEffect, useRef, useState } from "react";
-import { Maximize2, X } from "lucide-react";
+import { viewArtwork } from "../components/ArtworkViewer";
+import { useEffect, useState } from "react";
+import { Maximize2 } from "lucide-react";
 import { normalizeCover } from "../lib/releases";
 
 function Preview({ src, title, onError }: { src: string; title: string; onError: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  return <>
-    <button type="button" aria-label={`放大查看${title}`} onClick={() => dialog.current?.showModal()}
+  return (
+    <button type="button" aria-label={`放大查看${title}`} onClick={() => viewArtwork(src, 0, title)}
       className="relative block w-full overflow-hidden rounded-lg border border-white/10 bg-black/40">
       <img src={src} alt={title} onError={onError} referrerPolicy="no-referrer" className="h-48 w-full object-contain sm:h-60" />
       <span className="absolute bottom-2 right-2 flex items-center gap-1.5 rounded-md bg-black/75 px-2 py-1 text-xs">
         <Maximize2 size={13} />放大
       </span>
     </button>
-    <dialog ref={dialog} aria-label={title} onClick={() => dialog.current?.close()}
-      className="m-auto max-h-[94dvh] max-w-[94vw] cursor-zoom-out bg-transparent text-white backdrop:bg-black/90">
-      <img src={src} referrerPolicy="no-referrer" alt={title + "大图"} className="max-h-[94dvh] max-w-[94vw] object-contain" />
-      <button type="button" aria-label="关闭大图" className="absolute right-2 top-2 grid size-11 place-items-center rounded-full bg-black/75"><X /></button>
-    </dialog>
-  </>;
+  );
 }
 
 // Pending uploads are private. Fetch only the selected submission and keep

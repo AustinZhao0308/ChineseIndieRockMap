@@ -39,11 +39,11 @@ async function fixture(t) {
     db = new Database(":memory:"),
     dir = mkdtempSync(join(tmpdir(), "irm-safety-"));
   db.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,display_name,status);
- INSERT INTO users VALUES(1,'test','active');CREATE TABLE posts(id INTEGER PRIMARY KEY,content_type,status,published_at,source_name,title,summary,cover_image_url);
+ INSERT INTO users VALUES(1,'test','active');CREATE TABLE posts(id INTEGER PRIMARY KEY,content_type,status,published_at,source_name,title,summary,cover_image_url,body);
  CREATE TABLE bands(id INTEGER PRIMARY KEY,name,name_zh); CREATE TABLE venues(id INTEGER PRIMARY KEY,name,name_zh);
  CREATE TABLE featured_events(id INTEGER PRIMARY KEY,title);
  CREATE TABLE releases(id INTEGER PRIMARY KEY,title,slug,status,band_id);
- CREATE TABLE accounts(id,display_name,status,account_type);
+ CREATE TABLE accounts(id,display_name,status,account_type,username);
  CREATE TABLE band_cheers(user_id,band_id,created_at);
  CREATE TABLE user_saved_posts(user_id,post_id);
  CREATE TABLE auth_identities(user_id,provider,provider_subject);

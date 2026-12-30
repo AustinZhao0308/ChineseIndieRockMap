@@ -14,6 +14,7 @@ type Identity = {
   city: string;
   kind: Kind;
   managed?: number;
+  hidden?: number;
 };
 type Claim = Identity & {
   nickname: string;
@@ -271,8 +272,13 @@ export function Claims({
             >
               <strong>
                 {title(i)}
-                {!i.managed && " · 仅展示"}
+                {i.hidden ? " · 主页隐藏" : " · 主页展示"}
+                {i.managed ? " · 可署名、管理" : " · 无管理权限"}
               </strong>
+              {admin && <button disabled={busy} className={button} onClick={() =>
+                send({action:i.hidden ? "show" : "hide",userId:user?.id,kind:i.kind,target:i.id})}>
+                {i.hidden ? "显示在主页" : "从主页隐藏"}
+              </button>}
               {!admin &&
                 !!i.managed &&
                 (i.kind === "label" ? (
@@ -584,6 +590,11 @@ function BatchBindings({
             {title(i)} ×
           </button>
         ))}
+        {chosen.length === 1 && <button className={button} onClick={async () => {
+          const item = chosen[0];
+          if (confirm("仅添加主页身份，不授予署名和管理权限？") &&
+              await send({action:"display",userId:user.id,kind:item.kind,target:item.id})) choose([]);
+        }}>仅添加展示身份</button>}
         <button
           disabled={!chosen.length}
           className={primary + " ml-auto"}

@@ -1438,6 +1438,7 @@ app.delete('/api/account', requireAppUser, (req, res) => {
     db.prepare('DELETE FROM manuscripts WHERE user_id=?').run(appUser.userId);
     db.prepare("UPDATE conversations SET state='removed' WHERE user_id=? AND article IS NULL").run(appUser.userId);
     db.prepare("DELETE FROM community_actions WHERE user_id=? OR (target=? AND kind IN ('block','follow'))").run(appUser.userId,appUser.userId);
+    db.prepare('DELETE FROM org_follows WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM user_saved_posts WHERE user_id = ?').run(appUser.userId);
     db.prepare('DELETE FROM band_cheers WHERE user_id = ?').run(appUser.userId);
     db.prepare('DELETE FROM password_credentials WHERE user_id = ?').run(appUser.userId);
