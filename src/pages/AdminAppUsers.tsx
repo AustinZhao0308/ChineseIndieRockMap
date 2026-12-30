@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Claims } from './Claims';
 import { Search } from 'lucide-react';
 
 type AppUser = {
@@ -106,6 +107,7 @@ export default function AdminAppUsers({ token, language }: { token: string; lang
     };
   }, [token, query, page, attempt]);
 
+  const [selected,select]=useState<AppUser>();
   const data = result === 'error' ? null : result;
   return (
     <section className="overflow-hidden rounded-xl border border-white/10 bg-[#181513]" aria-labelledby="app-user-list-title">
@@ -128,6 +130,7 @@ export default function AdminAppUsers({ token, language }: { token: string; lang
           />
         </label>
       </div>
+      <div className="px-4" id="admin-claims"><Claims key={selected?.id||0} token={token} admin user={selected} close={()=>select(undefined)}/></div>
       {result === null && <p role="status" className="p-8 text-center text-sm text-white/60">{t.loading}</p>}
       {result === 'error' && (
         <div className="flex flex-wrap items-center justify-center gap-3 p-8 text-sm">
@@ -153,7 +156,7 @@ export default function AdminAppUsers({ token, language }: { token: string; lang
             <tbody className="divide-y divide-white/[0.07]">
               {data.users.map(user => (
                 <tr key={user.id} className="hover:bg-white/[0.04]">
-                  <th scope="row" className="wrap-anywhere px-2.5 py-3 font-medium text-white sm:px-4">{user.nickname}</th>
+                  <th scope="row" className="wrap-anywhere px-2.5 py-3 font-medium text-white sm:px-4">{user.nickname}<button type="button" className="mt-1 block text-xs text-orange-200" onClick={()=>{select(user);document.getElementById('admin-claims')?.scrollIntoView({block:'center'})}}>管理身份 · #{user.id}</button></th>
                   <td className="px-2.5 py-3 tabular-nums text-white/70 sm:whitespace-nowrap sm:px-4">
                     {user.registeredAt && Number.isFinite(Date.parse(user.registeredAt))
                       ? <time dateTime={user.registeredAt}>{dateFormats[language].format(new Date(user.registeredAt))}</time>

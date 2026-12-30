@@ -26,9 +26,15 @@ type Post = {
   city?: string;
   featuredEventId?: number;
 };
+type Identity = { id: number; name: string; kind: "band" | "label" | "venue" };
 type Queue = {
   posts: Post[];
-  users: { id: number; name: string; writer: number }[];
+  users: {
+    id: number;
+    name: string;
+    writer: number;
+    identities?: Identity[];
+  }[];
   rules: { word: string; action: string }[];
   pending: {
     id: number;
@@ -128,6 +134,12 @@ export function Review({ token }: { token: string }) {
   const [tab, setTab] = useState<keyof Queue>("pending");
   const [selected, select] = useState<number>();
   const open = tab === "users";
+  const identities = useResource<{ items: Identity[] }>(
+    open ? "/api/moderation/identities" : null,
+    token,
+  );
+  const [assign, setAssign] = useState<number>();
+
   const panel = "min-w-0 rounded-xl border border-white/10 bg-[#181513]";
   const field =
     "min-w-0 rounded-lg border border-white/10 bg-black/40 px-3 py-2.5 text-sm outline-none focus:border-orange-400/60";
@@ -174,7 +186,10 @@ export function Review({ token }: { token: string }) {
       });
       if (!r.ok) throw Error((await r.json()).error);
       setMsg("处理成功");
-      if (kind === "grant" || kind === "revoke") users.retry();
+      if (["grant", "revoke", "verify", "unverify"].includes(kind)) {
+        users.retry();
+        setAssign(undefined);
+      }
       if (kind !== "grant") retry();
       if (term) setWord("");
     } catch (e) {
@@ -208,7 +223,7 @@ export function Review({ token }: { token: string }) {
     ["pending", "动态与评论"],
     ["posts", "文章"],
     ["reports", "举报"],
-    ["users", "作者授权"],
+    ["users", "身份与授权"],
     ["rules", "关键词管理"],
   ] as const;
   const list = tab === "users" || tab === "rules" ? [] : (q?.[tab] ?? []);
@@ -298,16 +313,68 @@ export function Review({ token }: { token: string }) {
             <p className="p-4">加载中…</p>
           ) : users.value.users.length ? (
             users.value.users.map((u) => (
-              <div
-                key={u.id}
-                className="flex items-center justify-between gap-3 p-4"
-              >
-                <span className="break-all">
+              <div key={u.id} className="flex flex-wrap items-center gap-3 p-4">
+                <span className="break-all mr-auto">
                   {u.name} <small className="text-white/50">#{u.id}</small>
                 </span>
                 {u.writer
                   ? btn("撤销作者", "revoke", u.id)
                   : btn("开通作者", "grant", u.id)}
+                <button
+                  className={action}
+                  onClick={() => setAssign(assign === u.id ? undefined : u.id)}
+                >
+                  认证身份
+                </button>
+                {assign === u.id && (
+                  <div className="w-full space-y-3">
+                    {u.identities?.map((i) => (
+                      <button
+                        key={i.kind + i.id}
+                        className={action}
+                        disabled={busy}
+                        onClick={() => {
+                          if (confirm("移除 " + i.name + " 认证及管理权限？"))
+                            submit(
+                              "unverify",
+                              u.id,
+                              undefined,
+                              i.kind + ":" + i.id,
+                            );
+                        }}
+                      >
+                        {i.name} ×
+                      </button>
+                    ))}
+                    <select
+                      className="block max-w-full rounded-lg bg-stone-900 p-3"
+                      disabled={busy}
+                      value=""
+                      onChange={(e) => {
+                        if (
+                          e.target.value &&
+                          confirm(
+                            "确认将 " +
+                              u.name +
+                              " 公开认证为 " +
+                              e.target.selectedOptions[0].text +
+                              "？",
+                          )
+                        )
+                          submit("verify", u.id, undefined, e.target.value);
+                      }}
+                    >
+                      <option value="">
+                        {identities.error || "仅展示认证，管理权限请在 App 用户中绑定"}
+                      </option>
+                      {identities.value?.items.map((i) => (
+                        <option key={i.kind + i.id} value={i.kind + ":" + i.id}>
+                          {i.kind === "band" ? "乐队成员" : i.kind==="venue"?"场地":"厂牌"} · {i.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             ))
           ) : (

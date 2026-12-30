@@ -17,6 +17,7 @@ import { createPublicKey, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { phoneAuth, aliyunSMS } from "./server/phoneAuth";
+import { claims } from './server/claims';
 import { community } from './server/community';
 import sanitizeHtml from 'sanitize-html';
 import {
@@ -114,6 +115,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use('/api/community/publish', express.json({limit:'2mb'}));
+app.use('/api/account/avatar', express.json({limit:'280kb'}));
 app.use(express.json());
 app.use('/api', (req, res, next) => {
   // Anonymous responses must never be reused as a different listener's saved/liked state.
@@ -622,6 +624,7 @@ const getPublicAppUser = (userId: number) => {
     SELECT
       users.id,
       users.display_name,
+      (SELECT '/api/avatars/'||version FROM user_avatars WHERE user_id=users.id) AS avatar_url,
       users.status,
       password_credentials.username,
       EXISTS(
@@ -638,6 +641,7 @@ const getPublicAppUser = (userId: number) => {
   return {
     id: user.id,
     displayName: user.display_name,
+    avatarUrl: user.avatar_url || null,
     username: user.username || null,
     hasAppleIdentity: Boolean(user.has_apple_identity),
     hasPhoneIdentity: !!db.prepare("SELECT 1 FROM auth_identities WHERE provider='phone' AND user_id=?").get(userId),
@@ -1020,7 +1024,7 @@ app.post('/api/admin/sessions/revoke',authenticateToken,requireAdmin,requireRece
   res.json({success:true});
 });
 app.post('/api/moderation', (req,res,next)=>{
-  if (['grant','revoke','block','review','forget'].includes(req.body?.kind))
+  if (['grant','revoke','block','review','forget','verify','unverify'].includes(req.body?.kind))
     return authenticateToken(req,res,()=>requireAdmin(req,res,()=>requireRecent(req,res,next)));
   next();
 });
@@ -1403,6 +1407,12 @@ app.post('/api/auth/apple/bind', authenticatedMutationRateLimit, requireAppUser,
 app.delete('/api/account', requireAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
   db.transaction(() => {
+    db.prepare('DELETE FROM identity_requests WHERE user_id=?').run(appUser.userId);
+    db.prepare('DELETE FROM listener_affiliations WHERE user_id=?').run(appUser.userId);
+    db.prepare('DELETE FROM listener_shows WHERE user_id=?').run(appUser.userId);
+    db.prepare('DELETE FROM listener_profiles WHERE user_id=?').run(appUser.userId);
+    db.prepare('DELETE FROM inbox WHERE recipient=? OR actor=?').run(appUser.userId,appUser.userId);
+    db.prepare('DELETE FROM user_avatars WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM writers WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM manuscripts WHERE user_id=?').run(appUser.userId);
     db.prepare("UPDATE conversations SET state='removed' WHERE user_id=? AND article IS NULL").run(appUser.userId);
@@ -1912,6 +1922,8 @@ app.delete('/api/upload', authenticateToken, (req, res) => {
 
 // Bands API
 const mapRegions: Region[] = JSON.parse(fs.readFileSync(new URL('./public/provincecity.json', import.meta.url), 'utf8'))['地区'];
+claims(app, db, mapRegions, requireAppUser, [authenticateToken, requireAdmin], requireRecent, rateLimit(30, 60 * 1000));
+
 const submissionLimit = rateLimit(15, 10 * 60 * 1000);
 const publicationTargets = {
   band: { table: 'bands', key: 'band_id' },

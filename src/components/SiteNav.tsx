@@ -1,3 +1,4 @@
+import { Avatar, AvatarEditor } from "./AccountAvatar";
 import * as navImages from "../lib/navImages";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -63,6 +64,11 @@ export default function SiteNav() {
 
   const bindPhone = appToken && user?.phoneEnabled && !user.hasPhoneIdentity ? <Link className="text-sm text-orange-300 whitespace-nowrap" onClick={()=>setIsMenuOpen(false)} to={"/login?mode=bind&next="+encodeURIComponent(pathname)}>绑定手机</Link> : null;
   const displayName = user?.displayName || user?.username || "";
+  const [editingAvatar, setEditingAvatar] = useState(false);
+  const editable = !!user && !!appToken && !adminToken;
+  const editButton = (size: string) => <button type="button" title="编辑头像" aria-label="编辑头像" onClick={()=>{setIsMenuOpen(false); setEditingAvatar(true)}} className={size+" grid shrink-0 place-items-center rounded-full bg-orange-300/10 text-sm text-orange-200 ring-1 ring-white/15 hover:ring-orange-400"}>
+    <Avatar name={displayName} url={user?.avatarUrl} />
+  </button>;
   const avatarText = Array.from(displayName.trim())[0]?.toUpperCase() || "C";
   const avatar = (sizeClass: string) => user?.logoUrl ? (
     <img
@@ -81,6 +87,7 @@ export default function SiteNav() {
     <nav aria-label="主导航" onBlur={event => {
       if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) setIsMenuOpen(false);
     }} className="fixed left-0 right-0 top-0 z-50 pointer-events-none">
+      {editable && editingAvatar && <AvatarEditor key={user.id} name={displayName} close={()=>setEditingAvatar(false)} />}
       {isMenuOpen && <div aria-hidden="true" onClick={() => setIsMenuOpen(false)}
         className="pointer-events-auto fixed inset-0 touch-none bg-black/30 lg:hidden" />}
       {pathname.startsWith("/bands/") || pathname.startsWith("/genres") ? <div className="absolute inset-x-0 top-0 h-[calc(3.2rem+env(safe-area-inset-top))] md:h-[3.65rem] bg-[#100d0b]" /> : <div className="absolute inset-x-0 top-0 h-[calc(5.3rem+env(safe-area-inset-top))] bg-[linear-gradient(180deg,rgba(10,5,2,0.94)_0%,rgba(10,5,2,0.6)_50%,rgba(10,5,2,0)_100%)]" />}
@@ -133,8 +140,9 @@ export default function SiteNav() {
           {user && (
             <div className="ml-1 flex shrink-0 items-center gap-2 border-l border-white/[0.08] pl-3">
               {bindPhone}
-              <Link to={isAdmin ? "/admin" : isLabel ? "/label-workspace" : "/"} className="flex items-center gap-2 text-white/76 transition-colors hover:text-white">
-                {avatar("h-7 w-7")}
+              {editable && editButton("size-8")}
+              <Link to={isAdmin ? "/admin" : isLabel ? "/label-workspace" : "/community/profile/"+user.id} className="flex items-center gap-2 text-white/76 transition-colors hover:text-white">
+                {!editable && avatar("h-7 w-7")}
                 <span title={displayName} className="max-w-28 truncate text-sm font-medium">{displayName}</span>
               </Link>
               <button type="button" onClick={handleLogout} className="whitespace-nowrap text-xs text-white/38 transition-colors hover:text-white/72">
@@ -168,8 +176,8 @@ export default function SiteNav() {
           {retryAccount}
           {user && (
             <div className="mb-2 flex items-center gap-3 border-b border-white/[0.055] pb-4 text-white">
-              {avatar("h-8 w-8")}
-              <span className="min-w-0 wrap-anywhere text-sm">{displayName}</span>{bindPhone}
+              {editable ? editButton("size-10") : avatar("h-8 w-8")}
+              {editable?<Link to={"/community/profile/"+user.id}>{displayName} ›</Link>:<span>{displayName}</span>}{bindPhone}
             </div>
           )}
           {links.map(item => {

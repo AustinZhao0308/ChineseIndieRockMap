@@ -1,3 +1,4 @@
+import { genres } from "../src/genres/catalog";
 import { aliyunScanner, contentSafety, type Scanner } from "./contentSafety";
 import type { Express, RequestHandler, Request } from "express";
 import type Database from "better-sqlite3";
@@ -72,6 +73,46 @@ BEGIN INSERT INTO conversations(article) VALUES(NEW.id); END;
 CREATE TRIGGER IF NOT EXISTS article_change AFTER UPDATE OF content_type ON posts WHEN NEW.content_type='article' AND NOT EXISTS(SELECT 1 FROM conversations WHERE article=NEW.id)
 BEGIN INSERT INTO conversations(article) VALUES(NEW.id); END;
 INSERT INTO conversations(article) SELECT id FROM posts WHERE content_type='article' AND NOT EXISTS(SELECT 1 FROM conversations WHERE article=posts.id) ORDER BY id;
+CREATE TABLE IF NOT EXISTS listener_affiliations(user_id INTEGER REFERENCES users,kind TEXT,target INTEGER,PRIMARY KEY(user_id,kind,target));
+CREATE TABLE IF NOT EXISTS listener_shows(user_id INTEGER REFERENCES users,event INTEGER,PRIMARY KEY(user_id,event));
+
+CREATE TABLE IF NOT EXISTS listener_profiles(user_id INTEGER PRIMARY KEY REFERENCES users, bio TEXT,city TEXT,genres TEXT,showBands INTEGER);
+CREATE TABLE IF NOT EXISTS thread_links(item INTEGER PRIMARY KEY REFERENCES conversations ON DELETE CASCADE,event INTEGER,record INTEGER,replyTo INTEGER,mention INTEGER);
+CREATE INDEX IF NOT EXISTS linked_event ON thread_links(event,item);
+CREATE INDEX IF NOT EXISTS linked_record ON thread_links(record,item);
+CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY,recipient INTEGER NOT NULL,actor INTEGER,kind TEXT,item INTEGER,seen INTEGER DEFAULT 0,created TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS inbox_action ON inbox(actor,kind,item);
+CREATE INDEX IF NOT EXISTS inbox_owner ON inbox(recipient,id);
+CREATE TRIGGER IF NOT EXISTS notify_action AFTER INSERT ON community_actions WHEN NEW.kind IN ('like','repost','follow')
+BEGIN
+ INSERT INTO inbox(recipient,actor,kind,item)
+ SELECT CASE WHEN NEW.kind='follow' THEN NEW.target ELSE c.user_id END,NEW.user_id,NEW.kind,CASE WHEN NEW.kind!='follow' THEN c.id END
+ FROM (SELECT 1) LEFT JOIN conversations c ON c.id=NEW.target
+ WHERE (CASE WHEN NEW.kind='follow' THEN NEW.target ELSE c.user_id END)!=NEW.user_id;
+END;
+CREATE TRIGGER IF NOT EXISTS clear_action AFTER DELETE ON community_actions BEGIN
+ DELETE FROM inbox WHERE actor=OLD.user_id AND kind=OLD.kind AND (item=OLD.target OR (OLD.kind='follow' AND recipient=OLD.target));
+END;
+CREATE TRIGGER IF NOT EXISTS notify_article AFTER UPDATE OF state ON manuscripts WHEN OLD.state='pending' AND NEW.state IN ('published','returned')
+BEGIN INSERT INTO inbox(recipient,kind) VALUES(NEW.user_id,'article-'||NEW.state); END;
+CREATE TRIGGER IF NOT EXISTS notify_result AFTER UPDATE OF state ON conversations WHEN OLD.state='pending' AND NEW.state IN ('public','returned')
+BEGIN INSERT INTO inbox(recipient,kind,item) VALUES(NEW.user_id,NEW.state,NEW.id); END;
+
+CREATE TRIGGER IF NOT EXISTS notify_link AFTER INSERT ON thread_links WHEN (SELECT state FROM conversations WHERE id=NEW.item)='public'
+BEGIN
+ INSERT INTO inbox(recipient,actor,kind,item) SELECT dest,c.user_id,kind,c.id FROM conversations c JOIN (
+   SELECT NEW.mention dest,'mention' kind UNION ALL SELECT user_id,'reply' FROM conversations WHERE id=coalesce(NEW.replyTo,(SELECT parent FROM conversations WHERE id=NEW.item))
+   UNION ALL SELECT user_id,'quote' FROM conversations WHERE id=(SELECT quote FROM conversations WHERE id=NEW.item)
+ ) WHERE c.id=NEW.item AND dest!=c.user_id;
+END;
+CREATE TRIGGER IF NOT EXISTS notify_publish AFTER UPDATE OF state ON conversations WHEN NEW.state='public' AND OLD.state='pending'
+BEGIN
+ INSERT INTO inbox(recipient,actor,kind,item) SELECT dest,NEW.user_id,kind,NEW.id FROM (
+ SELECT mention dest,'mention' kind FROM thread_links WHERE item=NEW.id
+ UNION ALL SELECT user_id,'reply' FROM conversations WHERE id=coalesce((SELECT replyTo FROM thread_links WHERE item=NEW.id),NEW.parent)
+ UNION ALL SELECT user_id,'quote' FROM conversations WHERE id=NEW.quote
+ ) WHERE dest!=NEW.user_id;
+END;
 CREATE TEMP VIEW public_threads AS SELECT c.*,coalesce(u.display_name,p.source_name,'猫啤') AS author,p.title,p.summary,p.cover_image_url AS cover,b.name AS bandName
 FROM conversations c LEFT JOIN users u ON c.user_id=u.id LEFT JOIN posts p ON c.article=p.id LEFT JOIN bands b ON c.band=b.id
 WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
@@ -146,7 +187,13 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
   function pageItems(
     filter: string,
     mine: boolean,
-    params: { u: number; v: number; value: string; cursor: number },
+    params: {
+      mode: string;
+      u: number;
+      v: number;
+      value: string;
+      cursor: number;
+    },
   ) {
     const rows = all(
       `
@@ -156,6 +203,18 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         ORDER BY id DESC LIMIT 31
       )
       SELECT c.*,
+        EXISTS(SELECT 1 FROM writers WHERE user_id=c.user_id) writer,
+        (SELECT display_name FROM users WHERE id=@v AND @mode IN ('profile','shares') AND (id!=c.user_id OR c.user_id IS NULL) AND EXISTS(SELECT 1 FROM community_actions WHERE user_id=@v AND kind='repost' AND target=c.id)) repostBy,
+        (SELECT f.display_name FROM community_actions r JOIN users f ON f.id=r.user_id JOIN community_actions z ON z.target=f.id AND z.user_id=@u AND z.kind='follow' WHERE @mode='following' AND r.kind='repost' AND r.target=c.id LIMIT 1) sharedBy,
+        l.event,l.record,l.replyTo,
+        CASE WHEN @mode='replies' THEN (SELECT root.author||' · '||substr(coalesce(root.title,root.text),1,90)
+          FROM public_threads root WHERE root.id=c.parent) END parentPreview,
+        (SELECT title FROM featured_events WHERE id=l.event) eventTitle,
+        (SELECT title FROM releases WHERE id=l.record AND status='published') recordTitle,
+        (SELECT slug FROM releases WHERE id=l.record AND status='published') recordSlug,
+        (SELECT json_object('id',m.id,'name',m.display_name) FROM users m WHERE id=l.mention AND status='active' AND NOT EXISTS(SELECT 1 FROM community_actions WHERE kind='block' AND ((user_id=@u AND target=m.id) OR (target=@u AND user_id=m.id)))) mentionData,
+        (SELECT author FROM public_threads r WHERE r.id=l.replyTo AND ${visibleToViewer("r")}) replyName,
+        (SELECT '/api/avatars/'||version FROM user_avatars WHERE user_id=c.user_id) avatarUrl,
         (SELECT json_group_array(name ORDER BY rowid) FROM community_media WHERE item=c.id AND thumb=0) media,
         (SELECT count(*) FROM community_actions WHERE kind='like' AND target=c.id) likes,
         (SELECT count(*) FROM community_actions WHERE kind='repost' AND target=c.id) reposts,
@@ -167,7 +226,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
           ELSE EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='save' AND target=c.id) END saved,
         (SELECT q.author||' · '||substr(coalesce(q.title,q.text),1,120) FROM public_threads q
           WHERE q.id=c.quote AND q.parent IS NULL AND ${visibleToViewer("q")}) excerpt
-      FROM page c ORDER BY c.id DESC`,
+      FROM page c LEFT JOIN thread_links l ON l.item=c.id ORDER BY c.id DESC`,
       params,
     );
     const items = rows
@@ -183,9 +242,11 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
           saved,
           following,
           reposted,
+          mentionData,
           ...safe
         }) => ({
           ...safe,
+          mention: mentionData ? JSON.parse(mentionData) : null,
           userId: user_id,
           liked: !!liked,
           saved: !!saved,
@@ -229,6 +290,234 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       next();
     },
   );
+  const write = [g.login, g.limit];
+  const affiliations = (id: number) =>
+    all(
+      `SELECT b.id,coalesce(nullif(b.name_zh,''),b.name) name,'band' kind FROM listener_affiliations f JOIN bands b ON f.target=b.id WHERE f.kind='band' AND f.user_id=?
+    UNION ALL SELECT v.id,coalesce(nullif(v.name_zh,''),v.name) name,'venue' kind FROM listener_affiliations f JOIN venues v ON f.target=v.id WHERE f.kind='venue' AND f.user_id=?
+    UNION ALL SELECT a.id,a.display_name name,'label' kind FROM listener_affiliations f JOIN accounts a ON f.target=a.id WHERE f.kind='label' AND a.status='active' AND a.account_type='label' AND f.user_id=?`,
+      id,id,id,
+    );
+  app.get("/api/moderation/identities", ...g.admin, (req, res) => {
+    res.json({
+      items: all(
+        `SELECT id,name,'band' kind FROM bands UNION ALL SELECT id,name,'venue' FROM venues UNION ALL SELECT id,display_name name,'label' kind FROM accounts WHERE account_type='label' AND status='active' ORDER BY name`,
+      ),
+    });
+  });
+  app.get("/api/community/attended", g.login, (req, res) => {
+    res.json({
+      items: all(
+        "SELECT e.id,e.title name FROM listener_shows s JOIN featured_events e ON s.event=e.id WHERE user_id=? ORDER BY e.id DESC",
+        uid(req),
+      ),
+    });
+  });
+  app.post(
+    "/api/community/attended",
+    ...write,
+    handle((req, res) => {
+      const { id, enabled } = req.body || {};
+      if (
+        !uid(req) ||
+        typeof enabled !== "boolean" ||
+        !Number.isSafeInteger(id) ||
+        !one("SELECT 1 FROM featured_events WHERE id=?", id)
+      )
+        fail("请检查演出");
+      run(
+        enabled
+          ? "INSERT OR IGNORE INTO listener_shows VALUES(?,?)"
+          : "DELETE FROM listener_shows WHERE user_id=? AND event=?",
+        uid(req),
+        id,
+      );
+      res.json({ ok: true });
+    }),
+  );
+  const personFields = `u.id,u.display_name name,('/api/avatars/'||a.version) avatarUrl,
+    EXISTS(SELECT 1 FROM writers WHERE user_id=u.id) writer,
+    EXISTS(SELECT 1 FROM community_actions WHERE user_id=@me AND kind='follow' AND target=u.id) following`;
+  const peopleFrom =
+    " FROM users u LEFT JOIN user_avatars a ON a.user_id=u.id ";
+  const visiblePerson = `u.status='active' AND NOT EXISTS(SELECT 1 FROM community_actions WHERE kind='block'
+    AND ((user_id=u.id AND target=@me) OR (target=u.id AND user_id=@me)))`;
+  const allowedGenres = genres.map((g) => g.name);
+  app.get("/api/community/options", (_req, res) =>
+    res.json({ genres: allowedGenres }),
+  );
+  app.get("/api/community/links", g.optional, (req, res) => {
+    const q = clean(req.query.q).slice(0, 60);
+    const records = req.query.kind === "record";
+    res.json({
+      items: all(
+        records
+          ? "SELECT r.id,r.title||' · '||b.name name FROM releases r JOIN bands b ON b.id=r.band_id WHERE r.status='published' AND instr(lower(r.title||' '||b.name),lower(?)) ORDER BY r.id DESC LIMIT 40"
+          : "SELECT id,title name FROM featured_events WHERE instr(lower(title),lower(?)) ORDER BY id DESC LIMIT 40",
+        q,
+      ),
+    });
+  });
+  app.get(
+    "/api/community/person/:id",
+    g.optional,
+    handle((req, res) => {
+      const id = Number(req.params.id),
+        me = uid(req);
+      if (!Number.isSafeInteger(id) || hidden(me, id)) fail("用户不可见", 404);
+      const p = one(
+        `SELECT ${personFields},coalesce(l.bio,'') bio,coalesce(l.city,'') city,l.genres,l.showBands
+       ${peopleFrom} LEFT JOIN listener_profiles l ON l.user_id=u.id WHERE u.id=@id AND ${visiblePerson}`,
+        { me, id },
+      );
+      if (!p) fail("用户不可见", 404);
+      const count = (fans: boolean) =>
+        one(
+          `SELECT count(*) n FROM community_actions f JOIN users u ON u.id=${fans ? "f.user_id" : "f.target"} WHERE f.kind='follow' AND ${fans ? "f.target" : "f.user_id"}=@id AND ${visiblePerson}`,
+          { me, id },
+        ).n;
+      res.json({
+        ...p,
+        identities: affiliations(id),
+        genres: JSON.parse(p.genres || "[]"),
+        fans: count(true),
+        follows: count(false),
+        bands: p.showBands
+          ? all(
+              "SELECT b.id,b.name FROM band_cheers c JOIN bands b ON c.band_id=b.id WHERE c.user_id=? ORDER BY c.created_at DESC LIMIT 30",
+              id,
+            )
+          : [],
+      });
+    }),
+  );
+  app.post(
+    "/api/account/profile",
+    ...write,
+    handle(async (req, res) => {
+      const id = uid(req),
+        name = clean(req.body?.name),
+        bio = clean(req.body?.bio),
+        city = clean(req.body?.city),
+        tags = req.body?.genres;
+      if (!id || !active(id)) fail("请先登录", 403);
+      if (
+        !name ||
+        name.length > 30 ||
+        bio.length > 160 ||
+        city.length > 30 ||
+        !Array.isArray(tags) ||
+        tags.length > 8 ||
+        tags.some((t) => !allowedGenres.includes(t))
+      )
+        fail("请检查昵称、简介、城市和风格");
+      const text = [name, bio, city].join("\n");
+      const old = one(
+        "SELECT display_name,coalesce(bio,'') bio,coalesce(city,'') city FROM users LEFT JOIN listener_profiles ON user_id=id WHERE id=?",
+        id,
+      );
+      if (name !== old.display_name || bio !== old.bio || city !== old.city) {
+        if (check(text)) fail("请修改个人资料中的链接或受限内容", 422);
+        if (!safety.enabled) fail("审核暂不可用", 503);
+        if (
+          one(
+            "SELECT count(*) n FROM safety_usage WHERE subject=? AND day=date('now','+8 hours')",
+            "profile:" + id,
+          ).n >= 10
+        )
+          fail("今天资料修改次数已达上限", 429);
+        const reason = await safety.review(
+          "profile:" + id,
+          text,
+          async function* () {},
+        );
+        if (reason)
+          fail(
+            reason.endsWith("文字")
+              ? "资料未通过审核，请修改后重试"
+              : "审核暂不可用，请稍后再试",
+            422,
+          );
+      }
+      if (!active(id)) fail("账号已失效", 403);
+      db.transaction(() => {
+        run("UPDATE users SET display_name=? WHERE id=?", name, id);
+        run(
+          "INSERT OR REPLACE INTO listener_profiles VALUES(?,?,?,?,?)",
+          id,
+          bio,
+          city,
+          JSON.stringify([...new Set(tags)]),
+          req.body.showBands === true ? 1 : 0,
+        );
+      })();
+      res.json({ ok: true });
+    }),
+  );
+  app.get(
+    "/api/community/people/:kind/:id",
+    g.optional,
+    handle((req, res) => {
+      const { kind } = req.params,
+        id = Number(req.params.id),
+        me = uid(req);
+      const offset = Math.max(0, Number(req.query.offset) | 0);
+      const q = clean(req.query.q).slice(0, 60);
+      if (kind === "likes") {
+        const p = one("SELECT * FROM public_threads WHERE id=?", id);
+        const parent = p?.parent ? publicItem(p.parent) : null;
+        if (
+          !p ||
+          hidden(me, p.user_id) ||
+          (p.parent && (!parent || hidden(me, parent.user_id)))
+        )
+          fail("内容不可见", 404);
+      } else if (kind !== "search" && (!active(id) || hidden(me, id)))
+        fail("用户不可见", 404);
+      if (!["search", "likes", "follows", "fans"].includes(kind))
+        fail("未知列表");
+      const where =
+        kind === "search"
+          ? "instr(lower(u.display_name),lower(@q))>0"
+          : kind === "likes"
+            ? "u.id IN (SELECT user_id FROM community_actions WHERE kind='like' AND target=@id)"
+            : kind === "fans"
+              ? "u.id IN (SELECT user_id FROM community_actions WHERE kind='follow' AND target=@id)"
+              : "u.id IN (SELECT target FROM community_actions WHERE kind='follow' AND user_id=@id)";
+      res.json({
+        items: all(
+          `SELECT ${personFields} ${peopleFrom} WHERE ${visiblePerson} AND ${where} ORDER BY u.id DESC LIMIT 40 OFFSET @offset`,
+          { me, id, q, offset },
+        ),
+      });
+    }),
+  );
+  app.get(
+    "/api/community/inbox",
+    g.login,
+    handle((req, res) => {
+      const me = uid(req);
+      if (!me) fail("请先登录", 401);
+      const items = all(
+        `SELECT n.id,n.kind,n.created,n.seen,n.actor,u.display_name name,coalesce(c.parent,c.id) item,substr(c.text,1,60) excerpt
+      FROM inbox n LEFT JOIN users u ON n.actor=u.id LEFT JOIN conversations c ON n.item=c.id
+      WHERE recipient=@me AND (n.actor IS NULL OR (${visiblePerson}))
+      AND (n.item IS NULL OR (c.state='returned' AND c.user_id=@me AND n.kind='returned') OR
+      (c.state='public' AND EXISTS(SELECT 1 FROM public_threads t WHERE t.id=coalesce(c.parent,c.id) AND ${visibleToViewer("t").replaceAll("@u", "@me")})))
+      ORDER BY n.id DESC LIMIT 100`,
+        { me },
+      );
+      res.json({ items });
+    }),
+  );
+  app.post("/api/community/read", ...write, (req, res) => {
+    run(
+      "UPDATE inbox SET seen=1 WHERE recipient=? AND id<=?",
+      uid(req),
+      Number(req.body?.through) || 0,
+    );
+    res.json({ ok: true });
+  });
   app.get("/api/community/blocked", g.login, (req, res) =>
     res.json(
       all(
@@ -246,6 +535,18 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         v = Number(value) || 0;
       const filters: Record<string, string> = {
         latest: "article IS NULL",
+        home: "1",
+        search:
+          "length(@value) BETWEEN 1 AND 60 AND instr(lower(text||' '||topic||' '||coalesce(title,'' )||' '||coalesce(summary,'')),lower(@value))>0",
+        event: "id IN (SELECT item FROM thread_links WHERE event=@v)",
+        record: "id IN (SELECT item FROM thread_links WHERE record=@v)",
+        replies: `c.user_id=@v AND c.parent IS NOT NULL AND EXISTS(
+          SELECT 1 FROM public_threads root WHERE root.id=c.parent AND root.parent IS NULL AND ${visibleToViewer("root")})`,
+        originals: "c.user_id=@v AND article IS NULL",
+        authored: "c.user_id=@v AND article IS NOT NULL",
+        shares:
+          "c.id IN (SELECT target FROM community_actions WHERE kind='repost' AND user_id=@v)",
+
         articles: "article IS NOT NULL",
         topic: "topic=@value",
         band: "band=@v",
@@ -268,21 +569,30 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       if (["mine", "following", "saved"].includes(mode) && !u)
         fail("请先登录", 401);
       if (!Object.hasOwn(filters, mode)) fail("未知栏目");
+      if (
+        ["shares", "originals", "authored", "replies"].includes(mode) &&
+        (!active(v) || hidden(u, v))
+      )
+        fail("用户不可见", 404);
       if (mode === "comments") {
         const p = publicItem(v);
         if (!p || hidden(u, p.user_id)) fail("内容不可见", 404);
       }
       const mine = mode === "mine";
       const filter =
-        (mine || mode === "comments" ? "" : "parent IS NULL AND ") +
+        (mine || mode === "comments" || mode === "replies" ? "" : "parent IS NULL AND ") +
         filters[mode];
       res.json({
         ...(mode === "topics"
           ? { items: [], next: null }
           : pageItems(filter, mine, {
+              mode,
               u,
               v,
-              value,
+              value:
+                mode === "search" && req.query.q
+                  ? clean(req.query.q).slice(0, 60)
+                  : value,
               cursor: Number(cursor) || Number.MAX_SAFE_INTEGER,
             })),
         canPost: !!u && phone(u),
@@ -322,13 +632,86 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       fail("无法校验图片，请重新选择图片", 422);
     }
   }
-  const write = [g.login, g.limit];
+  db.exec(`CREATE TABLE IF NOT EXISTS user_avatars(
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    version TEXT UNIQUE, image BLOB, revision TEXT NOT NULL,
+    day TEXT, attempts INTEGER NOT NULL DEFAULT 0)`);
+  app.get("/api/avatars/:version", (req, res) => {
+    const row = one(
+      "SELECT image FROM user_avatars JOIN users ON users.id=user_id WHERE version=? AND users.status='active'",
+      req.params.version,
+    );
+    if (!row) return res.sendStatus(404);
+    res
+      .set("Cache-Control", "public, max-age=300")
+      .type("jpeg")
+      .send(row.image);
+  });
+  app.post(
+    "/api/account/avatar",
+    ...write,
+    handle(async (req, res) => {
+      const id = uid(req);
+      if (!id || !active(id)) fail("请先完成登录", 403);
+      const revision = randomUUID();
+      if (req.body?.remove === true) {
+        run(
+          "UPDATE user_avatars SET version=NULL,image=NULL,revision=? WHERE user_id=?",
+          revision,
+          id,
+        );
+        return res.json({ avatarUrl: null });
+      }
+      const data = clean(req.body?.image);
+      if (!data || data.length > 140000) fail("请选择 100 KB 以内的头像");
+      if (!safety.enabled) fail("图片审核暂不可用，请稍后再试", 503);
+      const input = Buffer.from(data, "base64");
+      await verify(input, 100, 800);
+      const day = new Date(Date.now() + 28800000).toISOString().slice(0, 10);
+      // A newer upload or removal invalidates any review still in flight.
+      const reserved = db
+        .prepare(
+          `INSERT INTO user_avatars(user_id,revision,day,attempts)
+        VALUES(?,?,?,1) ON CONFLICT(user_id) DO UPDATE SET revision=excluded.revision,
+        attempts=CASE WHEN day=excluded.day THEN attempts+1 ELSE 1 END,
+        day=excluded.day WHERE day!=excluded.day OR attempts<10`,
+        )
+        .run(id, revision, day);
+      if (!reserved.changes) fail("今天更换头像次数已达上限", 429);
+      const sharp = (await import("sharp")).default;
+      const image = await sharp(input, { limitInputPixels: 800 * 800 })
+        .resize(320, 320)
+        .flatten({ background: "#ffffff" })
+        .jpeg({ quality: 82 })
+        .toBuffer();
+      const reason = await safety.review(
+        "avatar:" + id,
+        "",
+        async function* () {
+          yield image;
+        },
+      );
+      if (reason.endsWith(" · 图片")) fail("头像未通过审核，请换一张图片", 422);
+      if (reason) fail("图片审核暂不可用，请稍后再试", 503);
+      const version = randomUUID();
+      const result = db
+        .prepare(
+          `UPDATE user_avatars SET image=?,version=? WHERE user_id=? AND revision=?
+        AND EXISTS(SELECT 1 FROM users WHERE id=user_id AND status='active')`,
+        )
+        .run(image, version, id, revision);
+      if (!result.changes) fail("头像已变更，请刷新重试", 409);
+      res.json({ avatarUrl: "/api/avatars/" + version });
+    }),
+  );
+
   app.post(
     "/api/community/publish",
     ...write,
     handle(async (req, res) => {
       const u = uid(req);
       if (!phone(u)) fail("绑定并验证手机号后才能发布", 403);
+      const { event, record, mention, replyTo } = req.body || {};
       const { parent, quote, band, images = [], nonce } = req.body || {};
       const text = clean(req.body?.text),
         topic = clean(req.body?.topic).replace(/^#+/, "");
@@ -343,10 +726,12 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       )
         fail("请检查正文、话题和图片数量");
       if (
-        [parent, quote, band].some(
+        [parent, quote, band, event, record, mention, replyTo].some(
           (x) => x != null && (!Number.isSafeInteger(x) || x <= 0),
         ) ||
-        (parent && (quote || band || images.length || topic))
+        (parent &&
+          (quote || band || event || record || images.length || topic)) ||
+        (replyTo && !parent)
       )
         fail("无效关联");
       const duplicate = () =>
@@ -382,6 +767,26 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       }
       if (band && !one("SELECT id FROM bands WHERE id=?", band))
         fail("乐队不存在");
+      if (mention && (!active(mention) || hidden(u, mention)))
+        fail("无法提及该用户");
+      if (replyTo) {
+        const r = one(
+          "SELECT user_id FROM public_threads WHERE id=? AND parent=?",
+          replyTo,
+          parent,
+        );
+        if (!r || hidden(u, r.user_id)) fail("该评论已不可见");
+      }
+      if (event && !one("SELECT id FROM featured_events WHERE id=?", event))
+        fail("未找到演出");
+      if (
+        record &&
+        !one(
+          "SELECT id FROM releases WHERE id=? AND status='published'",
+          record,
+        )
+      )
+        fail("未找到唱片");
       const reason =
         check(topic + " " + text) ||
         (safety.enabled ? "自动审核中" : images.length ? "图片待核对" : "");
@@ -412,6 +817,14 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
             reason,
             nonce,
           ).lastInsertRowid;
+          run(
+            "INSERT INTO thread_links VALUES(?,?,?,?,?)",
+            id,
+            event ?? null,
+            record ?? null,
+            replyTo ?? null,
+            mention ?? null,
+          );
           if (files.length) fs.mkdirSync(root, { recursive: true });
           for (const f of files) {
             fs.writeFileSync(path.join(root, f.name), f.data, { flag: "wx" });
@@ -486,6 +899,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
     "/api/community/action",
     ...write,
     handle((req, res) => {
+      if (!uid(req)) fail("请先完成登录", 403);
       const { kind, target, enabled, reason } = req.body || {},
         u = uid(req);
       if (
@@ -786,7 +1200,10 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
             query,
             query,
           );
-    if (req.query.scope === "users") return res.json({ users });
+    if (req.query.scope === "users")
+      return res.json({
+        users: users.map((u) => ({ ...u, identities: affiliations(u.id) })),
+      });
     res.json({
       users,
       posts: all(
@@ -831,7 +1248,34 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
             if (!Number.isSafeInteger(id) || id <= 0) fail("无效编号");
             if (["return", "reject", "remove"].includes(kind) && !reason)
               fail("请填写处理理由");
-            if (kind === "grant" || kind === "revoke") {
+            if (kind === "verify" || kind === "unverify") {
+              const [type, value] = reason.split(":");
+              const target = Number(value);
+              if (
+                !active(id) ||
+                !Number.isSafeInteger(target) ||
+                !["band", "label", "venue"].includes(type)
+              )
+                fail("请检查关联身份");
+              if (
+                kind === "verify" &&
+                !one(
+                  type === "band"
+                    ? "SELECT 1 FROM bands WHERE id=?"
+                    : type === "venue" ? "SELECT 1 FROM venues WHERE id=?" : "SELECT 1 FROM accounts WHERE id=? AND status='active' AND account_type='label'",
+                  target,
+                )
+              )
+                fail("关联对象不存在");
+              run(
+                kind === "verify"
+                  ? "INSERT OR IGNORE INTO listener_affiliations VALUES(?,?,?)"
+                  : "DELETE FROM listener_affiliations WHERE user_id=? AND kind=? AND target=?",
+                id,
+                type,
+                target,
+              );
+            } else if (kind === "grant" || kind === "revoke") {
               if (!active(id)) fail("用户不存在");
               if (kind === "grant")
                 run("INSERT OR IGNORE INTO writers VALUES(?)", id);

@@ -42,7 +42,7 @@ async function jsonRequest<T>(url: string, options?: RequestInit): Promise<T> {
   }
 }
 
-function useRegions() {
+export function useRegions() {
   const { value, loading, retry } = useResource<{ 地区: Region[] }>("/provincecity.json");
   const regions = Array.isArray(value?.地区) ? value.地区 : [];
   const regionError = !loading && !regions.length ? "无法加载省市列表。" : "";
@@ -163,7 +163,7 @@ function linkComparison(original: SubmissionFields, values: SubmissionFields) {
   return { label: "平台链接", previous: describeLinks(removed), next: describeLinks(remaining) };
 }
 
-function Fields({ bandId, kind, values, regions, onChange, original, upload, reviewCover, problem }: {
+export function Fields({ bandId, kind, values, regions, onChange, original, upload, reviewCover, problem }: {
   bandId?: number | null; kind: SubmissionKind; values: SubmissionFields; regions: Region[];
   onChange: (values: SubmissionFields) => void; original?: SubmissionFields | null;
   reviewCover?: { preview: React.ReactNode; useUpload: boolean };

@@ -40,7 +40,12 @@ async function fixture(t) {
     dir = mkdtempSync(join(tmpdir(), "irm-safety-"));
   db.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,display_name,status);
  INSERT INTO users VALUES(1,'test','active');CREATE TABLE posts(id INTEGER PRIMARY KEY,content_type,status,published_at,source_name,title,summary,cover_image_url);
- CREATE TABLE bands(id INTEGER PRIMARY KEY,name);
+ CREATE TABLE bands(id INTEGER PRIMARY KEY,name,name_zh); CREATE TABLE venues(id INTEGER PRIMARY KEY,name,name_zh);
+ CREATE TABLE featured_events(id INTEGER PRIMARY KEY,title);
+ CREATE TABLE releases(id INTEGER PRIMARY KEY,title,slug,status,band_id);
+ CREATE TABLE accounts(id,display_name,status,account_type);
+ CREATE TABLE band_cheers(user_id,band_id,created_at);
+ CREATE TABLE user_saved_posts(user_id,post_id);
  CREATE TABLE auth_identities(user_id,provider,provider_subject);
  INSERT INTO auth_identities VALUES(1,'phone','test');`);
   const next = (req, res, n) => {
@@ -168,4 +173,171 @@ test("Daily service quota and keyword review never publish unchecked posts", asy
  INSERT INTO safety_usage(day,kind,units,subject) SELECT date('now','+8 hours'),'text',20,'test' FROM n`);
   assert.equal((await f.pub()).state, "pending");
   assert.equal(f.calls.length, 0);
+});
+
+test("Avatars only replace the current public image after successful review", async (t) => {
+  const f = await fixture(t);
+  const update = async (body, status = 200) => {
+    const r = await fetch(f.base + "/api/account/avatar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.equal(r.status, status);
+    return (await r.json()).avatarUrl;
+  };
+  const pic = async (background) => ({
+    image: (
+      await sharp({
+        create: { width: 380, height: 200, channels: 3, background },
+      })
+        .png()
+        .toBuffer()
+    ).toString("base64"),
+  });
+  await update({ image: "invalid" }, 422);
+  const url = await update(await pic("red"));
+  assert.deepEqual(f.calls, ["image"]);
+  const r = await fetch(f.base + url);
+  const meta = await sharp(Buffer.from(await r.arrayBuffer())).metadata();
+  assert.deepEqual([meta.width, meta.height, meta.format], [320, 320, "jpeg"]);
+  await f.pub();
+  const current = async () =>
+    (await (await fetch(f.base + "/api/community/list/latest/0/0")).json())
+      .items[0].avatarUrl;
+  assert.equal(await current(), url);
+  f.imgRisk = "high";
+  await update(await pic("blue"), 422);
+  f.risk = "error";
+  await update(await pic("yellow"), 503);
+  assert.equal(await current(), url);
+  f.imgRisk = f.risk = "none";
+  const next = await update(await pic("green"));
+  assert.equal((await fetch(f.base + url)).status, 404);
+  assert.equal(await current(), next);
+  assert.equal(await update({ remove: true }), null);
+  assert.equal(await current(), null);
+  assert.equal((await fetch(f.base + next)).status, 404);
+});
+
+test("Listener profiles, moderated edits, private music taste, scoped replies and notifications", async (t) => {
+  const f = await fixture(t);
+  f.db
+    .exec(`INSERT INTO users VALUES(2,'乐迷乙','active'),(3,'乐迷丙','active');
+ INSERT INTO bands(id,name) VALUES(15,'海边'); INSERT INTO band_cheers VALUES(1,15,CURRENT_TIMESTAMP);
+ INSERT INTO featured_events VALUES(77,'海边音乐节');INSERT INTO releases VALUES(11,'黑胶','vinyl','published',15);
+ INSERT INTO conversations(user_id,text) VALUES(2,'原帖'),(3,'其他动态');
+ INSERT INTO conversations(user_id,parent,text) VALUES(2,1,'先来');
+ INSERT INTO community_actions VALUES(2,'follow',1);`);
+  const call = async (path, body, status = 200) => {
+    const r = await fetch(
+      f.base + "/api/" + path,
+      body
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+        : {},
+    );
+    const text = await r.text();
+    assert.equal(r.status, status, text.slice(0, 200));
+    return JSON.parse(text);
+  };
+  const read = () => call("community/person/1");
+  await call("community/attended", { id: 77, enabled: true });
+  assert.equal((await call("community/attended")).items[0].id, 77);
+  assert.equal((await read()).attended, undefined);
+  await call("community/attended", { id: 77, enabled: false });
+  assert.equal((await call("community/attended")).items.length, 0);
+  f.db.exec("INSERT INTO listener_affiliations VALUES(1,'band',15)");
+  assert.equal((await read()).identities[0].name, "海边");
+  assert.deepEqual((await read()).bands, []);
+  const profile = {
+    name: "猫啤听众",
+    bio: "看现场",
+    city: "上海",
+    genres: ["Indie Rock"],
+    showBands: true,
+  };
+  await call("account/profile", profile);
+  assert.equal((await read()).bands[0].id, 15);
+  assert.equal((await read()).fans, 1);
+  assert.equal((await call("community/people/fans/1")).items[0].id, 2);
+  assert.equal(
+    (await call("community/people/search/0?q=听众")).items.length,
+    1,
+  );
+  f.risk = "high";
+  await call("account/profile", { ...profile, name: "拒绝" }, 422);
+  assert.equal((await read()).name, profile.name);
+  await call("account/profile", { ...profile, genres: ["invalid genre"] }, 400);
+  const pending = await f.pub({ mention: 2 });
+  assert.equal(pending.state, "returned");
+  assert.equal(
+    f.db.prepare("select count(*) n from inbox where recipient=2").get().n,
+    0,
+  );
+  f.risk = "none";
+  await f.pub({ parent: 2, replyTo: 3 }, 400);
+  await f.pub({ parent: 1, replyTo: 3, mention: 3 });
+  assert.equal(
+    (await call("community/list/comments/1/0")).items[0].replyName,
+    "乐迷乙",
+  );
+  const replies = (await call("community/list/replies/1/0")).items;
+  assert.equal(replies[0].parent, 1);
+  assert.ok(replies[0].parentPreview);
+  assert.ok((await call("community/list/originals/1/0")).items.every(i => !i.parent));
+  assert.equal((await call("community/list/replies/1/" + replies[0].id)).items.length, 0);
+  const pub = await f.pub({
+    event: 77,
+    record: 11,
+    mention: 2,
+    text: "分享黑胶",
+  });
+  assert.equal(
+    (await call("community/list/search/0/0?q=黑胶")).items[0].id,
+    pub.id,
+  );
+  assert.equal(
+    (await call("community/list/record/11/0")).items[0].eventTitle,
+    "海边音乐节",
+  );
+  assert.equal(
+    (await call("community/list/event/77/0")).items[0].mention.name,
+    "乐迷乙",
+  );
+  assert.equal(
+    (await call("community/links?kind=record&q=黑胶")).items.length,
+    1,
+  );
+  await call("community/action", { kind: "like", target: 1, enabled: true });
+  assert.equal((await call("community/people/likes/1")).items[0].id, 1);
+  const inbox = (await call("community/inbox")).items;
+  assert.ok(inbox.some((n) => n.kind === "follow"));
+  assert.ok(inbox.some((n) => n.kind === "returned"));
+  assert.ok(!inbox.some((n) => n.kind === "mention"));
+  await call("community/read", { through: inbox[0].id });
+  assert.ok((await call("community/inbox")).items.every((n) => n.seen));
+  assert.deepEqual(
+    f.db
+      .prepare("select kind from inbox where recipient=2 order by id")
+      .all()
+      .map((r) => r.kind),
+    ["reply", "mention", "like"],
+  );
+  await call("community/action", { kind: "block", target: 2, enabled: true });
+  await call("community/person/2", null, 404);
+  assert.deepEqual((await call("community/list/replies/1/0")).items, []);
+  await call("community/list/replies/2/0", null, 404);
+  assert.equal(
+    (await call("community/people/search/0?q=乐迷乙")).items.length,
+    0,
+  );
+  assert.equal(
+    (await call("community/list/event/77/0")).items[0].mention,
+    null,
+  );
+  await f.pub({ mention: 2 }, 400);
 });

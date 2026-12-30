@@ -1,3 +1,4 @@
+import { Attendance } from "./ListenerHub";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Copy, ExternalLink, MapPin, PenLine, QrCode, Ticket, Users } from "lucide-react";
@@ -679,6 +680,8 @@ function EventContent({ event }: { event: EventDetail }) {
             </div>
           </section>
         )}
+        <div className="mx-auto"><Attendance id={event.id}/></div>
+        <Link className="mx-auto py-6 text-orange-200" to={"/community/event/"+event.id}>演出讨论 ↗</Link>
       </main>
 
       {ticketMessage && <p role="status" className="fixed inset-x-4 bottom-8 z-40 mx-auto w-fit max-w-[90vw] rounded-xl border border-white/20 bg-black px-5 py-3 text-sm text-white">{ticketMessage}</p>}

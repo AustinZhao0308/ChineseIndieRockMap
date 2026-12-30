@@ -233,6 +233,7 @@ export function ReleaseLandingPage({ preview = false }: { preview?: boolean }) {
               ? <ul className="release-link-list">{links.map((link, index) => <ReleaseLinkRow key={`${link.platform}:${index}`} link={link} />)}</ul>
               : <p className="release-empty">平台链接待更新。</p>}
           </section>
+          {!preview&&<Link className="inline-block py-3 underline" to={"/community/record/"+release.id}>唱片讨论 ↗</Link>}
           {release.description?.trim() && <ReleaseDescription key={release.id} description={release.description.trim()} />}
         </div>
       </article>
@@ -280,6 +281,7 @@ export function BandLandingPage() {
         </div>
         <figure><Cover key={band.image_url} src={band.image_url} name={name} className="w-full h-full"/></figure>
         <div className="artist-actions">
+          <Link className="inline-block py-3 underline" to={"/community/band/"+band.id}>乐队讨论 ↗</Link>
           {band.genre && <p><GenreLinks id={band.id} raw={band.genre} embedded={!!query}/></p>}
           {!!links.length && <PlatformLinks links={links}/>}
         </div>

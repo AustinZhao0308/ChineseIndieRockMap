@@ -8,6 +8,7 @@ type SessionUser = {
   role?: "admin" | "label" | "artist";
   username?: string;
   displayName?: string;
+  avatarUrl?: string | null;
   logoUrl?: string;
   accountId?: number;
 };
