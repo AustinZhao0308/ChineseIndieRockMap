@@ -1,3 +1,4 @@
+import { aliyunScanner, contentSafety, type Scanner } from "./contentSafety";
 import type { Express, RequestHandler, Request } from "express";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
@@ -39,6 +40,7 @@ export function community(
   g: Guards,
   uploads: string,
   parse: (v: any) => any,
+  scanner: Scanner | undefined = aliyunScanner(process.env),
 ) {
   db.exec(`
 CREATE TABLE IF NOT EXISTS manuscript_images(name TEXT PRIMARY KEY,user_id INTEGER REFERENCES users);
@@ -111,6 +113,17 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
   const root = path.resolve(
     process.env.COMMUNITY_MEDIA_DIR ||
       path.resolve(uploads, "../" + path.basename(uploads) + "-community"),
+  );
+  const safety = contentSafety(app, db, g.admin, scanner);
+  // Never release unfinished work after a process restart.
+  run(
+    "UPDATE conversations SET reason='自动审核中断' WHERE state='pending' AND reason='自动审核中'",
+  );
+  run(
+    "UPDATE manuscripts SET reason='自动审核中断' WHERE state='pending' AND reason='自动审核中'",
+  );
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS community_owner_day ON conversations(user_id,created)",
   );
   const publicItem = (id: number) =>
     one("SELECT * FROM public_threads WHERE id=? AND parent IS NULL", id);
@@ -348,19 +361,18 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       const files: { name: string; data: Buffer; thumb: number }[] = [];
       for (const pair of images) {
         const key = randomUUID();
-        for (const thumb of [0, 1]) {
-          const data = Buffer.from(
-            clean(thumb ? pair?.thumb : pair?.image),
-            "base64",
-          );
-          const ext = await verify(data, thumb ? 60 : 300, thumb ? 720 : 1600);
-          if (ext !== "jpg") fail("动态图片请使用 JPEG");
-          files.push({
-            name: key + (thumb ? "-thumb" : "") + "." + ext,
-            data,
-            thumb,
-          });
-        }
+        const data = Buffer.from(clean(pair?.image), "base64");
+        if ((await verify(data, 300, 1600)) !== "jpg")
+          fail("动态图片请使用 JPEG");
+        const sharp = (await import("sharp")).default;
+        const thumb = await sharp(data)
+          .resize(480, 480, { fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 72 })
+          .toBuffer();
+        files.push(
+          { name: key + ".jpg", data, thumb: 0 },
+          { name: key + "-thumb.jpg", data: thumb, thumb: 1 },
+        );
       }
       if (duplicate()) return res.json(duplicate());
       if (!active(u) || !phone(u)) fail("请重新验证账号", 403);
@@ -371,10 +383,23 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       if (band && !one("SELECT id FROM bands WHERE id=?", band))
         fail("乐队不存在");
       const reason =
-        check(topic + " " + text) || (images.length ? "图片待核对" : "");
+        check(topic + " " + text) ||
+        (safety.enabled ? "自动审核中" : images.length ? "图片待核对" : "");
       const state = reason ? "pending" : "public";
       try {
         const id = db.transaction(() => {
+          if (safety.enabled) {
+            const usage = one(
+              `SELECT count(*) FILTER(WHERE parent IS NULL) posts,count(parent) replies,
+              coalesce(sum((SELECT count(*) FROM community_media m WHERE m.item=c.id AND thumb=0)),0) images
+              FROM conversations c WHERE c.user_id=? AND c.created>=datetime('now','+8 hours','start of day','-8 hours')`,
+              u,
+            );
+            if (parent ? usage.replies >= 100 : usage.posts >= 20)
+              fail("今日发布次数已达上限", 429);
+            if (usage.images + images.length > 50)
+              fail("今日上传图片已达上限", 429);
+          }
           const id = run(
             "INSERT INTO conversations(user_id,parent,quote,band,text,topic,state,reason,nonce) VALUES(?,?,?,?,?,?,?,?,?)",
             u,
@@ -399,8 +424,58 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
           }
           return id;
         })();
-        res.json({ id, state });
+        if (reason !== "自动审核中") return res.json({ id, state });
+        // Keep the client contract. Return pending for slow calls, finish privately.
+        const finish = async () => {
+          const result = await safety.review(
+            (parent ? "评论 #" : "动态 #") + id,
+            topic + " " + text,
+            async function* () {
+              for (const file of files) if (!file.thumb) yield file.data;
+            },
+          );
+          let next = result;
+          if (!next) {
+            const original =
+              parent || quote ? publicItem(parent || quote) : null;
+            if (
+              !active(u) ||
+              !phone(u) ||
+              ((parent || quote) && (!original || hidden(u, original.user_id)))
+            )
+              next = "账号或原帖状态变化";
+            else
+              try {
+                next = check(topic + " " + text);
+              } catch {
+                next = "关键词复核";
+              }
+          }
+          const status = next.startsWith("高风险")
+            ? "returned"
+            : next
+              ? "pending"
+              : "public";
+          run(
+            "UPDATE conversations SET state=?,reason=? WHERE id=? AND state='pending' AND reason='自动审核中'",
+            status,
+            next,
+            id,
+          );
+        };
+        const done = finish().catch(() => {
+          run(
+            "UPDATE conversations SET reason='自动审核异常' WHERE id=? AND reason='自动审核中'",
+            id,
+          );
+        });
+        await Promise.race([
+          done,
+          new Promise((resolve) => setTimeout(resolve, 2500).unref()),
+        ]);
+        return res.json(duplicate() || { id, state });
       } catch (e) {
+        if (duplicate()) throw e;
         for (const f of files)
           fs.rmSync(path.join(root, f.name), { force: true });
         throw e;
@@ -604,7 +679,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
     } catch {
       fail("请核对文章标题和关联演出");
     }
-    imagesIn(p, u);
+    const sources = imagesIn(p, u);
     if (!p.summary || (submit && !p.body.replace(/<[^>]*>/g, "").trim()))
       fail("请补全摘要和正文");
     if (
@@ -627,6 +702,36 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
     const data = JSON.stringify({ ...p, tags: JSON.parse(p.tagsJSON) });
     if (submit && !phone(u)) fail("请先绑定手机号再提交文章", 403);
     const state = submit ? "pending" : "draft";
+    const scanArticle = (id: number | bigint, version: number) => {
+      if (!submit || !safety.enabled) return;
+      run(
+        "UPDATE manuscripts SET reason='自动审核中' WHERE id=? AND version=?",
+        id,
+        version,
+      );
+      const content = [
+        p.title,
+        p.summary,
+        p.body.replace(/<[^>]*>/g, " "),
+        p.city,
+        p.tagsJSON,
+        p.externalURL,
+      ].join(" ");
+      void safety
+        .review("文章 #" + id, content, async function* () {
+          for (const name of sources)
+            yield await fs.promises.readFile(path.join(root, name));
+        })
+        .then((reason) => {
+          run(
+            "UPDATE manuscripts SET reason=? WHERE id=? AND version=? AND state='pending' AND reason='自动审核中'",
+            reason || "机审通过，待编辑复核",
+            id,
+            version,
+          );
+        })
+        .catch(() => console.error("Article moderation update failed", id));
+    };
     if (req.method === "POST") {
       const id = run(
         "INSERT INTO manuscripts(user_id,payload,state) VALUES(?,?,?)",
@@ -634,6 +739,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         data,
         state,
       ).lastInsertRowid;
+      scanArticle(id, 1);
       return res.json({ id, updatedAt: "1" });
     }
     const saved = one(
@@ -645,6 +751,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       clean(v.expectedUpdatedAt),
     );
     if (!saved) fail("稿件已更新或当前不可编辑，请刷新核对", 409);
+    scanArticle(saved.id, saved.version);
     res.json({ id: saved.id, updatedAt: String(saved.version) });
   });
   app.post("/api/studio/posts", ...studio, g.limit, save);
@@ -683,15 +790,16 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
     res.json({
       users,
       posts: all(
-        "SELECT m.* FROM manuscripts m JOIN writers w ON w.user_id=m.user_id WHERE state='pending' ORDER BY id LIMIT 50",
+        "SELECT m.* FROM manuscripts m JOIN writers w ON w.user_id=m.user_id WHERE state='pending' AND reason!='自动审核中' ORDER BY id LIMIT 50",
       ).map(manuscript),
       rules: all("SELECT * FROM community_rules"),
-      pending: all(`SELECT c.id,c.text,c.topic,c.reason,
+      pending:
+        all(`SELECT c.id,c.text,c.topic,c.reason,c.parent,c.created,u.display_name author,
         (SELECT json_group_array(json_object('name',name) ORDER BY rowid)
          FROM community_media WHERE item=c.id AND thumb=0) images
-        FROM conversations c WHERE c.state='pending' ORDER BY c.id LIMIT 50`).map(
-        (c) => ({ ...c, images: JSON.parse(c.images) }),
-      ),
+        FROM conversations c LEFT JOIN users u ON u.id=c.user_id WHERE c.state='pending' AND c.reason!='自动审核中' ORDER BY c.id LIMIT 50`).map(
+          (c) => ({ ...c, images: JSON.parse(c.images) }),
+        ),
       reports: all(
         "SELECT r.id,r.reason,r.item,c.parent,c.text,p.title FROM community_reports r JOIN conversations c ON c.id=r.item LEFT JOIN posts p ON p.id=c.article WHERE done=0 LIMIT 50",
       ),
@@ -736,7 +844,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
               }
             } else if (kind === "approve" || kind === "return") {
               const m = one(
-                "SELECT * FROM manuscripts WHERE id=? AND version=? AND state='pending'",
+                "SELECT * FROM manuscripts WHERE id=? AND version=? AND state='pending' AND reason!='自动审核中'",
                 id,
                 clean(version),
               );
@@ -802,7 +910,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
               );
             } else if (kind === "allow" || kind === "reject") {
               const c = one(
-                "SELECT * FROM conversations WHERE id=? AND state='pending'",
+                "SELECT * FROM conversations WHERE id=? AND state='pending' AND reason!='自动审核中'",
                 id,
               );
               if (!c) fail("内容已处理", 409);

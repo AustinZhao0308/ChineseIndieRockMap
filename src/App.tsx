@@ -135,7 +135,7 @@ function AppRoutes() {
       <Route path="/admin/map-submissions" element={<Navigate to="/admin?tab=review" replace />} />
       <Route path="/admin/posts" element={<Navigate to="/admin?tab=posts" replace />} />
       <Route element={<RequireAdmin />}>
-        <Route path="/admin/community" element={<Workspace moderation />} />
+        <Route path="/admin/community" element={<Navigate to="/admin?tab=community" replace />} />
         <Route path="/admin/music/preview/:slug" element={<ReleaseLandingPage preview />} />
         <Route path="/admin/posts/new" element={<ContentEditorPage key={search} />} />
         <Route path="/admin/posts/:id/edit" element={<ContentEditorPage />} />

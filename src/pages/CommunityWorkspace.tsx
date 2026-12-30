@@ -1,4 +1,12 @@
-import {adminFetch} from '../lib/adminFetch';
+import {
+  Inbox,
+  Maximize2,
+  UserRoundPen,
+  ListFilter,
+  RefreshCw,
+  Image as ImageIcon,
+} from "lucide-react";
+import { adminFetch } from "../lib/adminFetch";
 import { useRef, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../hooks/useResource";
@@ -24,6 +32,9 @@ type Queue = {
   rules: { word: string; action: string }[];
   pending: {
     id: number;
+    author?: string;
+    parent?: number;
+    created: string;
     topic: string;
     text: string;
     reason: string;
@@ -90,15 +101,37 @@ function Photo({ token, name }: { token: string; name: string }) {
   return src === "error" ? (
     <p>图片加载失败，请刷新后核对</p>
   ) : src ? (
-    <img className="max-h-96 rounded-lg" alt="待审核图片" src={src} />
+    <a
+      href={src}
+      target="_blank"
+      rel="noreferrer"
+      className="relative block w-fit cursor-zoom-in"
+      aria-label="查看大图"
+    >
+      <img
+        className="max-h-[min(40dvh,360px)] rounded-lg object-contain"
+        alt="待审核图片"
+        src={src}
+      />
+      <Maximize2
+        size={30}
+        className="absolute bottom-2 right-2 rounded-md bg-black/60 p-2 text-white"
+      />
+    </a>
   ) : (
     <span ref={holder} className="block min-h-44">
       加载图片…
     </span>
   );
 }
-function Review({ token }: { token: string }) {
-  const [open, toggle] = useState(false);
+export function Review({ token }: { token: string }) {
+  const [tab, setTab] = useState<keyof Queue>("pending");
+  const [selected, select] = useState<number>();
+  const open = tab === "users";
+  const panel = "min-w-0 rounded-xl border border-white/10 bg-[#181513]";
+  const field =
+    "min-w-0 rounded-lg border border-white/10 bg-black/40 px-3 py-2.5 text-sm outline-none focus:border-orange-400/60";
+
   const [search, searchFor] = useState("");
   const [query, setQuery] = useState(""),
     [word, setWord] = useState(""),
@@ -158,145 +191,354 @@ function Review({ token }: { token: string }) {
     term?: string,
   ) => (
     <button
-      className={action}
-      disabled={busy}
+      className={
+        "shrink-0 rounded-lg px-4 py-2.5 text-sm font-semibold transition disabled:opacity-40 " +
+        (["approve", "allow"].includes(kind)
+          ? "bg-[#cf682c] text-white hover:bg-[#e47736]"
+          : "border border-white/10 text-white/75 hover:bg-white/10")
+      }
+      disabled={busy || (term !== undefined && !term.trim())}
       onClick={() => void submit(kind, id, version, term)}
     >
       {title}
     </button>
   );
+
+  const tabs = [
+    ["pending", "动态与评论"],
+    ["posts", "文章"],
+    ["reports", "举报"],
+    ["users", "作者授权"],
+    ["rules", "关键词管理"],
+  ] as const;
+  const list = tab === "users" || tab === "rules" ? [] : (q?.[tab] ?? []);
+  const current = list.find((item) => item.id === selected) ?? list[0];
+  const empty = (text: string) => (
+    <div className="flex flex-col items-center gap-3 py-20 text-white/45">
+      <Inbox size={30} strokeWidth={1.4} />
+      {text}
+    </div>
+  );
   return (
-    <>
-      <Link to="/admin" className="text-stone-400">
-        ← 管理后台
-      </Link>
-      <h1 className="my-6 text-3xl font-bold">社区审核</h1>
-      <p role="status" className="text-orange-200">
-        {msg}
-      </p>
-      <details className={card} onToggle={(e) => toggle(e.currentTarget.open)}>
-        <summary>作者授权</summary>
-        <input
-          className={action}
-          placeholder="昵称或用户编号"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        {users.error && (
-          <button onClick={users.retry}>{users.error} · 重试</button>
-        )}
-        {search === query.trim() &&
-          users.value?.users.map((u) => (
-            <div className="flex justify-between" key={u.id}>
-              {u.name} · #{u.id}
-              {u.writer
-                ? btn("撤销作者", "revoke", u.id)
-                : btn("开通作者", "grant", u.id)}
-            </div>
-          ))}
-      </details>
-      <details className={card}>
-        <summary>关键词管理</summary>
-        <input
-          className={action}
-          placeholder="添加关键词"
-          value={word}
-          onChange={(e) => setWord(e.target.value)}
-        />
-        {btn("屏蔽", "block", undefined, undefined, word)}
-        {btn("转人工", "review", undefined, undefined, word)}
-        {q?.rules.map((r) => (
-          <p key={r.word}>
-            {r.word} · {r.action === "block" ? "屏蔽" : "人工复核"}{" "}
-            {btn("删除", "forget", undefined, undefined, r.word)}
-          </p>
-        ))}
-      </details>
-      {error ? (
+    <div className="space-y-4 text-sm text-white">
+      <div
+        className={
+          panel +
+          " grid grid-cols-[auto_auto_auto] items-center justify-between gap-x-1 px-3 @2xl:flex @2xl:justify-start @2xl:gap-x-5 @2xl:px-4"
+        }
+      >
+        {tabs.map(([id, label]) => {
+          const Icon =
+            id === "users" ? UserRoundPen : id === "rules" ? ListFilter : null;
+          const count = q?.[id].length;
+          return (
+            <button
+              key={id}
+              aria-pressed={tab === id}
+              onClick={() => {
+                setTab(id);
+                select(undefined);
+                setMsg("");
+              }}
+              className={
+                "flex items-center gap-1.5 whitespace-nowrap border-b-2 py-3 text-xs @sm:text-sm @2xl:py-3.5 font-medium transition " +
+                (id === "users" ? "@2xl:ml-auto " : "") +
+                (tab === id
+                  ? "border-orange-400 text-orange-200"
+                  : "border-transparent text-white/60 hover:text-white")
+              }
+            >
+              {Icon ? <Icon size={16} /> : null}
+              {label}
+              {!Icon && count !== undefined && (
+                <span
+                  className={
+                    "text-xs tabular-nums " +
+                    (count ? "text-orange-300" : "text-white/40")
+                  }
+                >
+                  {count === 50 ? "50+" : count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+        <button
+          aria-label="刷新"
+          className="justify-self-end p-1 text-white/50 hover:text-white"
+          disabled={busy}
+          onClick={() => {
+            setMsg("");
+            open ? users.retry() : retry();
+          }}
+        >
+          <RefreshCw size={16} />
+        </button>
+      </div>
+      {msg && (
+        <p role="status" className="text-orange-200">
+          {msg}
+        </p>
+      )}
+      {open ? (
+        <div className={panel + " divide-y divide-white/10"}>
+          <div className="p-4">
+            <input
+              className={field + " w-full max-w-md"}
+              placeholder="搜索昵称或用户编号"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          {users.error ? (
+            <button className="p-4" onClick={users.retry}>
+              {users.error} · 重试
+            </button>
+          ) : search !== query.trim() || !users.value ? (
+            <p className="p-4">加载中…</p>
+          ) : users.value.users.length ? (
+            users.value.users.map((u) => (
+              <div
+                key={u.id}
+                className="flex items-center justify-between gap-3 p-4"
+              >
+                <span className="break-all">
+                  {u.name} <small className="text-white/50">#{u.id}</small>
+                </span>
+                {u.writer
+                  ? btn("撤销作者", "revoke", u.id)
+                  : btn("开通作者", "grant", u.id)}
+              </div>
+            ))
+          ) : (
+            empty("没有匹配的用户")
+          )}
+        </div>
+      ) : error ? (
         <button onClick={retry}>{error} · 重试</button>
       ) : !q ? (
-        "加载中…"
+        <p>加载中…</p>
+      ) : tab === "rules" ? (
+        <div className={panel + " divide-y divide-white/10"}>
+          <div className="flex flex-wrap gap-2 p-4">
+            <input
+              className={field + " grow basis-48"}
+              placeholder="添加关键词"
+              value={word}
+              onChange={(e) => setWord(e.target.value)}
+            />
+            {btn("屏蔽", "block", undefined, undefined, word)}
+            {btn("转人工", "review", undefined, undefined, word)}
+          </div>
+          {q.rules.length
+            ? q.rules.map((r) => (
+                <div key={r.word} className="flex items-center gap-3 p-4">
+                  <span className="mr-auto break-all">{r.word}</span>
+                  <span className="shrink-0 text-orange-200">
+                    {r.action === "block" ? "屏蔽" : "人工复核"}
+                  </span>
+                  {btn("删除", "forget", undefined, undefined, r.word)}
+                </div>
+              ))
+            : empty("暂未设置关键词")}
+        </div>
+      ) : !current ? (
+        <div className={panel}>
+          {empty(
+            tab === "reports"
+              ? "暂无待处理举报"
+              : tab === "posts"
+                ? "暂无待审文章"
+                : "暂无待审动态或评论",
+          )}
+        </div>
       ) : (
-        <>
-          <h2>文章 · {q.posts.length}</h2>
-          {q.posts.map((p) => (
-            <article className={card} key={p.id}>
-              <b>
-                {p.title} · {p.sourceName}
-              </b>
-              <p>{p.summary}</p>
-              <p>
-                {[
-                  p.city,
-                  ...p.tags,
-                  p.featuredEventId && "关联演出 #" + p.featuredEventId,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-              {p.externalURL && (
-                <a href={p.externalURL} target="_blank" rel="noreferrer">
-                  {p.externalURL} ↗
-                </a>
-              )}
-              {p.coverImageURL && (
-                <img
-                  loading="lazy"
-                  className="max-h-64"
-                  src={p.coverImageURL}
-                  alt="封面"
-                />
-              )}
-              <div
-                className="rich-content whitespace-pre-wrap"
-                dangerouslySetInnerHTML={{ __html: p.body }}
-              />
-              {btn("审核通过并发布", "approve", p.id, p.updatedAt)}
-              {btn("退回修改", "return", p.id, p.updatedAt)}
-            </article>
-          ))}
-          <h2>动态与评论 · {q.pending.length}</h2>
-          {q.pending.map((p) => (
-            <article className={card} key={p.id}>
-              <small>
-                {p.reason} · {p.topic}
-              </small>
-              <p>{p.text}</p>
-              {p.images.map((f) => (
-                <Photo token={token} key={f.name} name={f.name} />
+        <div className="grid items-start gap-4 @3xl:grid-cols-[minmax(15rem,29%)_minmax(0,1fr)]">
+          <div
+            className={
+              panel +
+              " overflow-hidden" +
+              (list.length === 1 ? " hidden @3xl:block" : "")
+            }
+          >
+            <h2 className="border-b border-white/10 px-4 py-3.5 font-semibold">
+              {tab === "reports" ? "待处理" : "待审核"}
+            </h2>
+            <div className="max-h-44 divide-y divide-white/5 overflow-y-auto @3xl:max-h-[calc(100dvh-14rem)]">
+              {list.map((item) => (
+                <button
+                  key={item.id}
+                  aria-pressed={current.id === item.id}
+                  className={
+                    "block w-full border-l-2 p-4 text-left " +
+                    (current.id === item.id
+                      ? "border-orange-400 bg-orange-500/10"
+                      : "border-transparent hover:bg-white/5")
+                  }
+                  onClick={() => {
+                    select(item.id);
+                    setMsg("");
+                  }}
+                >
+                  <span className="flex items-center gap-2 text-xs text-white/55">
+                    {"images" in item
+                      ? item.parent
+                        ? "评论"
+                        : "动态"
+                      : "body" in item
+                        ? "文章"
+                        : "举报"}{" "}
+                    · #{item.id}
+                    {"images" in item && !!item.images.length && (
+                      <span className="ml-auto flex items-center gap-1">
+                        <ImageIcon size={14} />
+                        {item.images.length}
+                      </span>
+                    )}
+                  </span>
+                  <span className="my-1.5 block truncate font-semibold">
+                    {"body" in item ? item.title : item.text || "图片动态"}
+                  </span>
+                  <span className="block truncate text-xs text-orange-200/85">
+                    {item.reason || "待审核"}
+                  </span>
+                </button>
               ))}
-              {btn("通过", "allow", p.id)}
-              {btn("驳回", "reject", p.id)}
-            </article>
-          ))}
-          <h2>举报 · {q.reports.length}</h2>
-          {q.reports.map((r) => (
-            <article className={card} key={r.id}>
-              <Link to={"/community/item/" + (r.parent || r.item)}>
-                {r.title || r.text} ↗
-              </Link>
-              <p>举报理由 · {r.reason}</p>
-              {btn("下架", "remove", r.id)}
-              {btn("忽略", "dismiss", r.id)}
-            </article>
-          ))}
-        </>
+            </div>
+          </div>
+          <article key={tab + current.id} className={panel + " break-words"}>
+            <header className="flex flex-wrap items-center gap-2 border-b border-white/10 px-5 py-4">
+              <b>
+                {"images" in current
+                  ? current.author || "社区用户"
+                  : "body" in current
+                    ? "文章审核"
+                    : "举报详情"}
+              </b>
+              <span className="text-xs text-white/45">
+                #{current.id}{" "}
+                {"images" in current &&
+                  current.created &&
+                  " · " +
+                    new Date(
+                      current.created.replace(" ", "T") + "Z",
+                    ).toLocaleString("zh-CN", {
+                      month: "numeric",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+              </span>
+              {"images" in current && current.reason && (
+                <span className="ml-auto rounded-md bg-orange-500/10 px-2 py-1 text-xs text-orange-200">
+                  {current.reason}
+                </span>
+              )}
+            </header>
+            <div className="space-y-4 p-5 leading-relaxed">
+              {"images" in current ? (
+                <>
+                  {current.topic && (
+                    <span className="text-orange-200">#{current.topic}</span>
+                  )}
+                  {current.text && (
+                    <p className="whitespace-pre-wrap text-base">
+                      {current.text}
+                    </p>
+                  )}
+                  <div
+                    className={
+                      current.images.length > 1
+                        ? "grid grid-cols-2 gap-2"
+                        : "empty:hidden"
+                    }
+                  >
+                    {current.images.map((f) => (
+                      <Photo token={token} key={f.name} name={f.name} />
+                    ))}
+                  </div>
+                </>
+              ) : "body" in current ? (
+                <>
+                  <b>
+                    {current.title} · {current.sourceName}
+                  </b>
+                  {current.reason && (
+                    <p className="text-orange-200">{current.reason}</p>
+                  )}
+                  <p>{current.summary}</p>
+                  <p>
+                    {[
+                      current.city,
+                      ...current.tags,
+                      current.featuredEventId &&
+                        "关联演出 #" + current.featuredEventId,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                  {current.externalURL && (
+                    <a
+                      href={current.externalURL}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {current.externalURL} ↗
+                    </a>
+                  )}
+                  {current.coverImageURL && (
+                    <img
+                      loading="lazy"
+                      className="max-h-64"
+                      src={current.coverImageURL}
+                      alt="封面"
+                    />
+                  )}
+                  <div
+                    className="rich-content whitespace-pre-wrap"
+                    dangerouslySetInnerHTML={{ __html: current.body }}
+                  />
+                </>
+              ) : (
+                <>
+                  <Link
+                    className="text-orange-200"
+                    to={"/community/item/" + (current.parent || current.item)}
+                  >
+                    {current.title || current.text || "查看原文"} ↗
+                  </Link>
+                  <p>举报理由 · {current.reason}</p>
+                </>
+              )}
+            </div>
+            <footer className="flex justify-end gap-2 border-t border-white/10 p-4">
+              {"images" in current ? (
+                <>
+                  {btn("驳回", "reject", current.id)}
+                  {btn("通过并发布", "allow", current.id)}
+                </>
+              ) : "body" in current ? (
+                <>
+                  {btn("退回修改", "return", current.id, current.updatedAt)}
+                  {btn("通过并发布", "approve", current.id, current.updatedAt)}
+                </>
+              ) : (
+                <>
+                  {btn("下架", "remove", current.id)}
+                  {btn("忽略", "dismiss", current.id)}
+                </>
+              )}
+            </footer>
+          </article>
+        </div>
       )}
-    </>
+    </div>
   );
 }
-export default function Workspace({
-  moderation,
-  children,
-}: {
-  moderation?: boolean;
-  children?: ReactNode;
-}) {
-  const { user, adminToken, appToken } = useSession();
+export default function Workspace({ children }: { children?: ReactNode }) {
+  const { user, appToken } = useSession();
   const { value, error, retry } = useResource<{ posts: Post[] }>(
-    !moderation && !children && user?.canWriteArticle
-      ? "/api/studio/posts"
-      : null,
+    !children && user?.canWriteArticle ? "/api/studio/posts" : null,
     appToken,
   );
   if (children && appToken && user?.canWriteArticle)
@@ -304,9 +546,7 @@ export default function Workspace({
   return (
     <main className="min-h-dvh bg-[#100f0e] px-5 pb-20 pt-24 text-stone-100">
       <div className="mx-auto max-w-3xl [&_h2]:my-6 [&_h2]:text-xl [&_h2]:font-bold [&_summary]:cursor-pointer">
-        {moderation && adminToken ? (
-          <Review token={adminToken} />
-        ) : !appToken || !user?.canWriteArticle ? (
+        {!appToken || !user?.canWriteArticle ? (
           <p>请使用已开通作者权限的账号登录。</p>
         ) : (
           <>

@@ -5,7 +5,7 @@ import { compressImageForUpload, formatBytes, uploadLimitBytes } from "../lib/im
 import { useSession, changeSession, SessionStatus } from '../hooks/useSession';
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
-import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, ClipboardCheck, Newspaper, ChartColumn, MessageSquare, ContactRound } from 'lucide-react';
+import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, Shield, ShieldCheck, ClipboardCheck, Newspaper, ChartColumn, MessageSquare, ContactRound } from 'lucide-react';
 import { loadPage } from '../components/loadPage';
 import ProgressiveRows from '../components/ProgressiveRows';
 import ImageAssetPicker from '../components/ImageAssetPicker';
@@ -35,7 +35,9 @@ function adminPanel<P extends object>(load: () => Promise<{ default: React.Compo
 const AlbumPlayersAdminPanel = adminPanel(() => import('../components/AlbumPlayersAdminPanel'));
 const ContentAdminPanel = adminPanel(() => import('./ContentAdminPage'));
 const MusicCatalogAdmin = adminPanel(() => import('./MusicCatalogAdmin'));
+const CommunityReviewPanel = adminPanel(() => import('./CommunityWorkspace').then(module => ({ default: module.Review })));
 const MapSubmissionReviewPanel = adminPanel(() => import('./MapSubmissionPage').then(module => ({ default: module.MapSubmissionReviewPanel })));
+const SafetyPanel = adminPanel(() => import('./SafetyPanel'));
 const AdminSessions = adminPanel(() => import('./AdminSessions'));
 const AdminMetrics = adminPanel(() => import("./AdminMetrics"));
 const AdminAppUsers = adminPanel(() => import('./AdminAppUsers'));
@@ -284,7 +286,7 @@ const cleanQrCodesForSave = (qrCodes: EventQrCodeForm[]) => {
     .filter(qrCode => qrCode.title || qrCode.image_url);
 };
 
-const adminTabs = ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots', 'releases', 'players', 'posts', 'review', 'accounts', 'app-users', 'traffic','sms','sessions','assets', 'settings'] as const;
+const adminTabs = ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots', 'releases', 'players', 'posts', 'review', 'community', 'accounts', 'app-users', 'traffic','sms','safety','sessions','assets', 'settings'] as const;
 type AdminTab = typeof adminTabs[number];
 const labelEditorTabs: AdminTab[] = ['bands', 'events'];
 
@@ -303,6 +305,7 @@ const adminNavGroups = [
   { label: 'publishingAndReview', items: [
     { tab: 'posts', label: 'contentFeed', icon: Newspaper },
     { tab: 'review', label: 'mapReview', icon: ClipboardCheck },
+    { tab: 'community', label: 'communityReview', icon: ShieldCheck },
   ] },
   { label: 'administration', items: [
     { tab: 'accounts', label: 'manageAccounts', icon: Users },
@@ -313,6 +316,7 @@ const adminNavGroups = [
   { label:'metrics',items:[
     {tab:'traffic',label:'traffic',icon:ChartColumn},
     {tab:'sms',label:'sms',icon:MessageSquare},
+    {tab:'safety',label:'safety',icon:Shield},
     {tab:'sessions',label:'sessions',icon:KeyRound},
   ] },
 ] as const;
@@ -454,7 +458,7 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     mapRecords: '地图资料',
     musicContent: '音乐内容',
     publishingAndReview: '内容与审核',
-    administration: '后台设置',metrics:'数据与监控',traffic:'访问概览',sms:'短信与认证',sessions:'登录与设备',
+    administration: '后台设置',metrics:'数据与监控',traffic:'访问概览',sms:'短信与认证',safety:'内容安全',sessions:'登录与设备',
     recordBasics: '基础资料',
     recordDetails: '详细信息',
     recordImage: '展示图片',
@@ -475,6 +479,7 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     albumPlayers: '专辑播放器',
     contentFeed: '内容流',
     mapReview: '地图审核',
+    communityReview: '社区审核',
     manageBands: '管理乐队',
     manageVenues: '管理场地',
     manageRehearsalRooms: '管理排练室',
@@ -612,7 +617,7 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     mapRecords: 'Map Records',
     musicContent: 'Music',
     publishingAndReview: 'Content & Review',
-    administration: 'Administration',metrics:'Analytics',traffic:'Traffic',sms:'SMS verification',sessions:'Sessions',
+    administration: 'Administration',metrics:'Analytics',traffic:'Traffic',sms:'SMS verification',safety:'Content Safety',sessions:'Sessions',
     recordBasics: 'Basic Information',
     recordDetails: 'Details',
     recordImage: 'Display Image',
@@ -633,6 +638,7 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     albumPlayers: 'Album Players',
     contentFeed: 'Content Feed',
     mapReview: 'Map Review',
+    communityReview: 'Moderation',
     manageBands: 'Manage Bands',
     manageVenues: 'Manage Venues',
     manageRehearsalRooms: 'Manage Rehearsal Rooms',
@@ -926,7 +932,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const fetchData = async () => {
     if (visibleTab.current !== activeTab) return;
     pendingList.current?.abort();
-    if (['players', 'releases', 'review', 'posts', 'app-users','traffic','sms','sessions', 'settings'].includes(activeTab)) {
+    if (['players', 'releases', 'review', 'community', 'posts', 'app-users','traffic','sms','safety','sessions', 'settings'].includes(activeTab)) {
       setLoading(false);
       return;
     }
@@ -1690,9 +1696,10 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       releases: 'release',
       posts: 'contentFeed',
       review: 'map review',
+      community: 'moderation',
       players: 'album player',
       accounts: 'account',
-      'app-users': 'appUsers',traffic:'traffic',sms:'sms',sessions:'sessions',
+      'app-users': 'appUsers',traffic:'traffic',sms:'sms',safety:'safety',sessions:'sessions',
       assets: 'imageAssets',
       settings: 'settings'
     };
@@ -1802,14 +1809,15 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                   </div>
                 );
               })}
-              {isAdmin && !labelWorkspace && <Link className="block px-3 py-3 text-orange-200" to="/admin/community">社区审核与作者授权</Link>}
             </nav>
           </aside>
 
           <section className="@container min-w-0" aria-label={activeNavItem ? t(activeNavItem.label) : consoleTitle}>
-        {activeTab === 'review' && isAdmin ? (
+        {activeTab === 'community' && isAdmin ? (
+          <CommunityReviewPanel token={token || ''} />
+        ) : activeTab === 'review' && isAdmin ? (
           <MapSubmissionReviewPanel />
-         ) : activeTab==='sessions'&&isAdmin ? <AdminSessions token={token||''}/> : (activeTab==='traffic'||activeTab==='sms')&&isAdmin ? (
+         ) : activeTab==='safety'&&isAdmin ? <SafetyPanel token={token||''}/> : activeTab==='sessions'&&isAdmin ? <AdminSessions token={token||''}/> : (activeTab==='traffic'||activeTab==='sms')&&isAdmin ? (
           <AdminMetrics key={activeTab} token={token||''} sms={activeTab==='sms'}/>
         ) : activeTab === 'app-users' && isAdmin ? (
           <AdminAppUsers token={token} language={adminLanguage} />
