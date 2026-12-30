@@ -1092,7 +1092,10 @@ app.post('/api/login', adminLoginRateLimit, asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/me', authenticateToken, (req, res) => {
-  res.json({ user: (req as any).user });
+  const user = (req as any).user;
+  // Admin access and personal writing rights are independent.
+  const member = user.role === 'admin' && user.id ? getPublicAppUser(user.id) : null;
+  res.json({ user: member ? { ...user, canWriteArticle: member.canWriteArticle, avatarUrl: member.avatarUrl, phoneEnabled: member.phoneEnabled, hasPhoneIdentity: member.hasPhoneIdentity } : user });
 });
 
 const normalizePostTags = (value: any) => {

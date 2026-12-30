@@ -864,6 +864,12 @@ test('personal accounts require explicit staff verification; revocation and logo
   await update('grant');
   const enter=()=>post(platform,second.token,{action:'enter',password});
   const delegated=await enter();
+  const canWrite = async () => (await request('/me',{token:delegated.token})).user.canWriteArticle;
+  assert.equal(await canWrite(),false);
+  db.prepare('INSERT INTO writers(user_id) VALUES(?)').run(second.user.id);
+  assert.equal(await canWrite(),true);
+  db.prepare('DELETE FROM writers WHERE user_id=?').run(second.user.id);
+  assert.equal(await canWrite(),false);
   await request('/admin/claims',{token:delegated.token});
   await update('revoke',delegated.token,403);
   await update('revoke');
