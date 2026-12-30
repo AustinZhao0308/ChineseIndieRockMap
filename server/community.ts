@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS conversations(
  created TEXT DEFAULT CURRENT_TIMESTAMP,nonce TEXT,UNIQUE(user_id,nonce));
 CREATE INDEX IF NOT EXISTS conversation_thread ON conversations(parent,state,id);
 CREATE INDEX IF NOT EXISTS conversation_user ON conversations(user_id,id);
+CREATE INDEX IF NOT EXISTS recent_topics ON conversations(id DESC,topic,user_id) WHERE parent IS NULL AND state='public' AND topic!='';
+CREATE INDEX IF NOT EXISTS public_articles ON conversations(parent,state,id DESC) WHERE article IS NOT NULL;
+CREATE INDEX IF NOT EXISTS public_bands ON conversations(band,id DESC) WHERE band IS NOT NULL AND state='public';
+CREATE INDEX IF NOT EXISTS review_conversations ON conversations(id) WHERE state='pending';
+CREATE INDEX IF NOT EXISTS review_manuscripts ON manuscripts(id) WHERE state='pending';
 CREATE INDEX IF NOT EXISTS conversation_topic ON conversations(topic,id);
 CREATE TABLE IF NOT EXISTS community_media(name TEXT PRIMARY KEY,item INTEGER REFERENCES conversations ON DELETE CASCADE,thumb INTEGER);
 CREATE INDEX IF NOT EXISTS media_item ON community_media(item);
@@ -120,43 +125,89 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
     );
   const hidden = (u: number, v: number) =>
     !!v && (action(u, "block", v) || action(v, "block", u));
-  function decorate(c: any, u: number) {
-    const count = (kind: string) =>
-      one(
-        "SELECT count(*) n FROM community_actions WHERE kind=? AND target=?",
-        kind,
-        c.id,
-      ).n;
-    const q = c.quote && publicItem(c.quote);
-    const { nonce, state, reason, user_id, ...safe } = c;
-    return {
-      ...safe,
-      userId: user_id,
-      images: all(
-        "SELECT name FROM community_media WHERE item=? AND thumb=0 ORDER BY rowid",
-        c.id,
-      ).map((r) => "/api/community/image/" + r.name),
-      excerpt:
-        q && !hidden(u, q.user_id)
-          ? q.author + " · " + (q.title || q.text).slice(0, 120)
-          : null,
-      likes: count("like"),
-      reposts: count("repost"),
-      comments: one(
-        "SELECT count(*) n FROM public_threads WHERE parent=?",
-        c.id,
-      ).n,
-      liked: action(u, "like", c.id),
-      saved: c.article
-        ? !!one(
-            "SELECT 1 FROM user_saved_posts WHERE user_id=? AND post_id=?",
-            u,
-            c.article,
-          )
-        : action(u, "save", c.id),
-      reposted: action(u, "repost", c.id),
-      following: !!user_id && action(u, "follow", user_id),
-    };
+  // Apply visibility and pagination first. Fetch counts and flags for that
+  // page in one SQLite call without multiplying media by likes or comments.
+  const visibleToViewer = (alias: string) => `NOT EXISTS (
+    SELECT 1 FROM community_actions WHERE kind='block' AND
+    ((user_id=@u AND target=${alias}.user_id) OR (user_id=${alias}.user_id AND target=@u)))`;
+  function pageItems(
+    filter: string,
+    mine: boolean,
+    params: { u: number; v: number; value: string; cursor: number },
+  ) {
+    const rows = all(
+      `
+      WITH page AS MATERIALIZED (
+        SELECT c.* FROM ${mine ? "conversations" : "public_threads"} c
+        WHERE ${filter} AND id<@cursor AND ${visibleToViewer("c")}
+        ORDER BY id DESC LIMIT 31
+      )
+      SELECT c.*,
+        (SELECT json_group_array(name ORDER BY rowid) FROM community_media WHERE item=c.id AND thumb=0) media,
+        (SELECT count(*) FROM community_actions WHERE kind='like' AND target=c.id) likes,
+        (SELECT count(*) FROM community_actions WHERE kind='repost' AND target=c.id) reposts,
+        (SELECT count(*) FROM public_threads reply WHERE parent=c.id AND ${visibleToViewer("reply")}) comments,
+        EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='like' AND target=c.id) liked,
+        EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='follow' AND target=c.user_id) following,
+        EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='repost' AND target=c.id) reposted,
+        CASE WHEN c.article IS NOT NULL THEN EXISTS(SELECT 1 FROM user_saved_posts WHERE user_id=@u AND post_id=c.article)
+          ELSE EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='save' AND target=c.id) END saved,
+        (SELECT q.author||' · '||substr(coalesce(q.title,q.text),1,120) FROM public_threads q
+          WHERE q.id=c.quote AND q.parent IS NULL AND ${visibleToViewer("q")}) excerpt
+      FROM page c ORDER BY c.id DESC`,
+      params,
+    );
+    const items = rows
+      .slice(0, 30)
+      .map(
+        ({
+          nonce,
+          state,
+          reason,
+          user_id,
+          media,
+          liked,
+          saved,
+          following,
+          reposted,
+          ...safe
+        }) => ({
+          ...safe,
+          userId: user_id,
+          liked: !!liked,
+          saved: !!saved,
+          following: !!following,
+          reposted: !!reposted,
+          images: JSON.parse(media).map(
+            (name: string) => "/api/community/image/" + name,
+          ),
+          ...(mine ? { author: "我", state, reason } : {}),
+        }),
+      );
+    return { items, next: rows.length > 30 ? items[29].id : null };
+  }
+  function recentTopics(u: number) {
+    // First try a bounded scan in recency order. With only a few recurring
+    // topics, jump to each distinct key instead of scanning all older posts.
+    const recent = all(
+      `SELECT c.topic FROM public_threads c
+      WHERE c.parent IS NULL AND c.topic!='' AND ${visibleToViewer("c")}
+      ORDER BY c.id DESC LIMIT 128`,
+      { u },
+    );
+    const names = [...new Set(recent.map((r) => r.topic))];
+    if (recent.length < 128 || names.length >= 40) return names.slice(0, 40);
+    return all(
+      `WITH RECURSIVE keys(topic) AS (
+      SELECT min(topic) FROM conversations WHERE topic>''
+      UNION ALL SELECT (SELECT min(c.topic) FROM conversations c WHERE c.topic>keys.topic) FROM keys WHERE topic IS NOT NULL
+    ), latest AS MATERIALIZED (
+      SELECT keys.topic,(SELECT c.id FROM public_threads c WHERE c.topic=keys.topic
+        AND c.parent IS NULL AND ${visibleToViewer("c")} ORDER BY c.id DESC LIMIT 1) id
+      FROM keys WHERE keys.topic IS NOT NULL
+    ) SELECT topic FROM latest WHERE id IS NOT NULL ORDER BY id DESC LIMIT 40`,
+      { u },
+    ).map((r) => r.topic);
   }
   app.use(
     ["/api/community", "/api/studio", "/api/moderation"],
@@ -187,12 +238,17 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         band: "band=@v",
         item: "id=@v",
         article: "article=@v",
-        profile:
-          "NOT EXISTS(SELECT 1 FROM community_actions WHERE kind='block' AND ((user_id=@u AND target=@v) OR (user_id=@v AND target=@u))) AND (user_id=@v OR EXISTS(SELECT 1 FROM community_actions WHERE user_id=@v AND kind='repost' AND target=c.id))",
-        following:
-          "EXISTS(SELECT 1 FROM community_actions f WHERE f.user_id=@u AND f.kind='follow' AND (f.target=c.user_id OR EXISTS(SELECT 1 FROM community_actions r WHERE r.kind='repost' AND r.user_id=f.target AND r.target=c.id)))",
-        saved:
-          "(EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='save' AND target=c.id) OR EXISTS(SELECT 1 FROM user_saved_posts WHERE user_id=@u AND post_id=c.article))",
+        topics: "0",
+        profile: `NOT EXISTS(SELECT 1 FROM community_actions WHERE kind='block' AND ((user_id=@u AND target=@v) OR (user_id=@v AND target=@u)))
+          AND c.id IN (SELECT id FROM conversations WHERE user_id=@v AND parent IS NULL AND id<@cursor
+          UNION ALL SELECT target FROM community_actions WHERE user_id=@v AND kind='repost' AND target<@cursor)`,
+        following: `c.id IN (
+          SELECT p.id FROM community_actions f JOIN conversations p ON p.user_id=f.target
+            WHERE f.user_id=@u AND f.kind='follow' AND p.parent IS NULL AND p.id<@cursor
+          UNION ALL SELECT r.target FROM community_actions f JOIN community_actions r ON r.user_id=f.target
+            WHERE f.user_id=@u AND f.kind='follow' AND r.kind='repost' AND r.target<@cursor)`,
+        saved: `c.id IN (SELECT target FROM community_actions WHERE user_id=@u AND kind='save' AND target<@cursor
+          UNION ALL SELECT p.id FROM user_saved_posts s JOIN conversations p ON p.article=s.post_id WHERE s.user_id=@u AND p.id<@cursor)`,
         comments: "parent=@v",
         mine: "user_id=@u AND state IN ('pending','returned')",
       };
@@ -204,32 +260,21 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         if (!p || hidden(u, p.user_id)) fail("内容不可见", 404);
       }
       const mine = mode === "mine";
-      const rows = all(
-        `SELECT c.* FROM ${mine ? "conversations" : "public_threads"} c WHERE ${mine || mode === "comments" ? "1" : "parent IS NULL"} AND ${filters[mode]} AND id<@cursor
- AND NOT EXISTS(SELECT 1 FROM community_actions WHERE kind='block' AND ((user_id=@u AND target=c.user_id) OR (user_id=c.user_id AND target=@u))) ORDER BY id DESC LIMIT 31`,
-        { u, v, value, cursor: Number(cursor) || Number.MAX_SAFE_INTEGER },
-      );
-      const items = rows
-        .slice(0, 30)
-        .map((c) =>
-          mine
-            ? {
-                ...decorate({ ...c, author: "我" }, u),
-                state: c.state,
-                reason: c.reason,
-              }
-            : decorate(c, u),
-        );
+      const filter =
+        (mine || mode === "comments" ? "" : "parent IS NULL AND ") +
+        filters[mode];
       res.json({
-        items,
-        next: rows.length > 30 ? items[29].id : null,
-        canPost: phone(u),
-        writer: writer(u),
-        topics: all(
-          "SELECT topic FROM public_threads c WHERE parent IS NULL AND topic!='' AND NOT EXISTS(SELECT 1 FROM community_actions a WHERE a.kind='block' AND ((a.user_id=? AND a.target=c.user_id) OR (a.user_id=c.user_id AND a.target=?))) GROUP BY topic ORDER BY max(id) DESC LIMIT 40",
-          u,
-          u,
-        ).map((r) => r.topic),
+        ...(mode === "topics"
+          ? { items: [], next: null }
+          : pageItems(filter, mine, {
+              u,
+              v,
+              value,
+              cursor: Number(cursor) || Number.MAX_SAFE_INTEGER,
+            })),
+        canPost: !!u && phone(u),
+        writer: !!u && writer(u),
+        topics: mode === "comments" || mode === "mine" ? [] : recentTopics(u),
       });
     }),
   );
@@ -257,7 +302,8 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         m.pages > 1
       )
         throw Error();
-      await img.stats();
+      // Decode to validate the file without computing channel histograms.
+      await img.resize(1, 1, { fit: "fill" }).raw().toBuffer();
       return m.format === "jpeg" ? "jpg" : m.format;
     } catch {
       fail("无法校验图片，请重新选择图片", 422);
@@ -434,7 +480,15 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         kind,
         target,
       );
-      res.json({ ok: true });
+      const count =
+        kind === "like" || kind === "repost"
+          ? one(
+              "SELECT count(*) n FROM community_actions WHERE kind=? AND target=?",
+              kind,
+              target,
+            ).n
+          : undefined;
+      res.json({ ok: true, count });
     }),
   );
   const author: RequestHandler = (req, res, next) =>
@@ -513,9 +567,11 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
   app.get("/api/studio/posts", ...studio, (req, res) =>
     res.json({
       posts: all(
-        "SELECT * FROM manuscripts WHERE user_id=? ORDER BY id DESC",
+        `SELECT id,state,reason,CAST(version AS TEXT) updatedAt,
+          json_extract(payload,'$.title') title,json_extract(payload,'$.summary') summary
+          FROM manuscripts WHERE user_id=? ORDER BY id DESC`,
         uid(req),
-      ).map(manuscript),
+      ),
     }),
   );
   app.get("/api/studio/posts/:id", ...studio, (req, res) => {
@@ -614,25 +670,27 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
   );
   app.get("/api/moderation", ...g.admin, preview(true), (req, res) => {
     const query = clean(req.query.q).slice(0, 60);
+    const users =
+      req.query.scope === "queue"
+        ? []
+        : all(
+            "SELECT id,display_name name,EXISTS(SELECT 1 FROM writers WHERE user_id=users.id) writer FROM users WHERE status='active' AND (id=? OR instr(display_name,?)>0) ORDER BY writer DESC,id DESC LIMIT 50",
+            query,
+            query,
+          );
+    if (req.query.scope === "users") return res.json({ users });
     res.json({
-      users: all(
-        "SELECT id,display_name name,EXISTS(SELECT 1 FROM writers WHERE user_id=users.id) writer FROM users WHERE status='active' AND (id=? OR instr(display_name,?)>0) ORDER BY writer DESC,id DESC LIMIT 50",
-        query,
-        query,
-      ),
+      users,
       posts: all(
         "SELECT m.* FROM manuscripts m JOIN writers w ON w.user_id=m.user_id WHERE state='pending' ORDER BY id LIMIT 50",
       ).map(manuscript),
       rules: all("SELECT * FROM community_rules"),
-      pending: all(
-        "SELECT * FROM conversations WHERE state='pending' ORDER BY id LIMIT 50",
-      ).map((c) => ({
-        ...c,
-        images: all(
-          "SELECT name FROM community_media WHERE item=? ORDER BY rowid",
-          c.id,
-        ),
-      })),
+      pending: all(`SELECT c.id,c.text,c.topic,c.reason,
+        (SELECT json_group_array(json_object('name',name) ORDER BY rowid)
+         FROM community_media WHERE item=c.id AND thumb=0) images
+        FROM conversations c WHERE c.state='pending' ORDER BY c.id LIMIT 50`).map(
+        (c) => ({ ...c, images: JSON.parse(c.images) }),
+      ),
       reports: all(
         "SELECT r.id,r.reason,r.item,c.parent,c.text,p.title FROM community_reports r JOIN conversations c ON c.id=r.item LEFT JOIN posts p ON p.id=c.article WHERE done=0 LIMIT 50",
       ),

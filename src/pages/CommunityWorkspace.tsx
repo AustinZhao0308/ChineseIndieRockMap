@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useRef, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../hooks/useResource";
 import { useSession } from "../hooks/useSession";
@@ -42,10 +42,32 @@ const action =
   "inline-block mr-3 rounded-full border border-white/20 px-4 py-2 text-sm hover:border-orange-300 disabled:opacity-50";
 function Photo({ token, name }: { token: string; name: string }) {
   const [src, set] = useState("");
+  const holder = useRef<HTMLSpanElement>(null);
+  const [visible, show] = useState(false);
   useEffect(() => {
+    if (!holder.current || !("IntersectionObserver" in window)) {
+      show(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          show(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "400px" },
+    );
+    observer.observe(holder.current);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!visible) return;
+    const controller = new AbortController();
     let disposed = false,
       url = "";
     fetch("/api/moderation/image/" + name, {
+      signal: controller.signal,
       headers: { Authorization: "Bearer " + token },
     })
       .then((r) => {
@@ -60,30 +82,40 @@ function Photo({ token, name }: { token: string; name: string }) {
       });
     return () => {
       disposed = true;
+      controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [name, token]);
+  }, [name, token, visible]);
   return src === "error" ? (
     <p>图片加载失败，请刷新后核对</p>
   ) : src ? (
     <img className="max-h-96 rounded-lg" alt="待审核图片" src={src} />
   ) : (
-    <span>加载图片…</span>
+    <span ref={holder} className="block min-h-44">
+      加载图片…
+    </span>
   );
 }
 function Review({ token }: { token: string }) {
+  const [open, toggle] = useState(false);
+  const [search, searchFor] = useState("");
   const [query, setQuery] = useState(""),
     [word, setWord] = useState(""),
     [busy, setBusy] = useState(false),
     [msg, setMsg] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => searchFor(query.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const users = useResource<Pick<Queue, "users">>(
+    open ? "/api/moderation?scope=users&q=" + encodeURIComponent(search) : null,
+    token,
+  );
   const {
     value: q,
     error,
     retry,
-  } = useResource<Queue>(
-    "/api/moderation?q=" + encodeURIComponent(query),
-    token,
-  );
+  } = useResource<Queue>("/api/moderation?scope=queue", token);
   async function submit(
     kind: string,
     id?: number,
@@ -108,7 +140,8 @@ function Review({ token }: { token: string }) {
       });
       if (!r.ok) throw Error((await r.json()).error);
       setMsg("处理成功");
-      retry();
+      if (kind === "grant" || kind === "revoke") users.retry();
+      if (kind !== "grant") retry();
       if (term) setWord("");
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "操作失败");
@@ -140,7 +173,7 @@ function Review({ token }: { token: string }) {
       <p role="status" className="text-orange-200">
         {msg}
       </p>
-      <details className={card}>
+      <details className={card} onToggle={(e) => toggle(e.currentTarget.open)}>
         <summary>作者授权</summary>
         <input
           className={action}
@@ -148,14 +181,18 @@ function Review({ token }: { token: string }) {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        {q?.users.map((u) => (
-          <div className="flex justify-between" key={u.id}>
-            {u.name} · #{u.id}
-            {u.writer
-              ? btn("撤销作者", "revoke", u.id)
-              : btn("开通作者", "grant", u.id)}
-          </div>
-        ))}
+        {users.error && (
+          <button onClick={users.retry}>{users.error} · 重试</button>
+        )}
+        {search === query.trim() &&
+          users.value?.users.map((u) => (
+            <div className="flex justify-between" key={u.id}>
+              {u.name} · #{u.id}
+              {u.writer
+                ? btn("撤销作者", "revoke", u.id)
+                : btn("开通作者", "grant", u.id)}
+            </div>
+          ))}
       </details>
       <details className={card}>
         <summary>关键词管理</summary>
@@ -202,7 +239,12 @@ function Review({ token }: { token: string }) {
                 </a>
               )}
               {p.coverImageURL && (
-                <img className="max-h-64" src={p.coverImageURL} alt="封面" />
+                <img
+                  loading="lazy"
+                  className="max-h-64"
+                  src={p.coverImageURL}
+                  alt="封面"
+                />
               )}
               <div
                 className="rich-content whitespace-pre-wrap"

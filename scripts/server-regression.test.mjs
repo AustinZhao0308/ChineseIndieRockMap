@@ -658,6 +658,9 @@ test('community gates writes, moderates images, preserves author isolation and p
   const image=(await sharp({create:{width:32,height:32,channels:3,background:'red'}}).jpeg().toBuffer()).toString('base64');
   const photo=await pub({images:[{image,thumb:image}]});
   assert.equal(photo.state,'pending');
+  const queue=await request("/moderation?scope=queue",{token:admin});
+  assert.equal(queue.pending.find(item=>item.id===photo.id).images.length,1);
+  assert.equal(queue.users.length,0);
   const file=(await list('mine',0,a.token)).items[0].images[0];
   assert.equal((await fetch(new URL(file,api))).status,404);
   await mod('allow',photo.id);
@@ -702,4 +705,52 @@ test('community gates writes, moderates images, preserves author isolation and p
   assert.equal((await fetch(new URL(file,api))).status,404);
   await mod('revoke',a.id);
   await request(route,{token:a.token,status:403});
+});
+
+test('community paging, compact responses and viewer-specific visibility',async()=>{
+  const add=db.prepare("INSERT INTO users(display_name) VALUES (?)");
+  const a=add.run('测试作者').lastInsertRowid,b=add.run('测试听众').lastInsertRowid;
+  const token=jwt.sign({role:'user',userId:b},userKey);
+  db.prepare("INSERT INTO auth_identities(user_id,provider,provider_subject) VALUES(?,'phone',?)").run(b,randomUUID());
+  const row=db.prepare("INSERT INTO conversations(user_id,text,topic) VALUES(?, '动态',?)");
+  const ids=db.transaction(()=>Array.from({length:135},(_,i)=>row.run(a,'本地话题'+i%3).lastInsertRowid))();
+  const list=(mode,value=0,cursor=0)=>request('/community/list/'+mode+'/'+value+'/'+cursor,{token});
+  const act=(kind,target,enabled=true)=>request('/community/action',{method:'POST',token,body:{kind,target,enabled}});
+  const last=ids.at(-1);
+  await act('follow',a);
+  await act('save',last);
+  for(const kind of ['like','repost']){
+    assert.equal((await act(kind,last)).count,1);
+    assert.equal((await act(kind,last)).count,1);
+    assert.equal((await act(kind,last,false)).count,0);
+  }
+  const first=await list('following');
+  assert.equal(first.next,ids.at(-30));
+  assert.equal(first.items[0].saved,true);
+  assert.equal(first.items[0].following,true);
+  assert.deepEqual(first.topics.slice(0,3),['本地话题2','本地话题1','本地话题0']);
+  assert.equal((await list('following',0,first.next)).items[0].id,ids.at(-31));
+  assert.equal((await list('topics')).items.length,0);
+  assert.equal((await list('saved')).items[0].id,last);
+  const other=row.run(b,'其他话题').lastInsertRowid;
+  db.prepare("UPDATE conversations SET quote=? WHERE id=?").run(last,other);
+  db.prepare("INSERT INTO conversations(user_id,parent,text) VALUES (?,?,'回复')").run(a,other);
+  const item=async()=> (await list('item',other)).items[0];
+  assert.equal((await item()).comments,1);
+  assert.ok((await item()).excerpt);
+  await act('block',a);
+  assert.equal((await item()).comments,0);
+  assert.equal((await item()).excerpt,null);
+  assert.equal((await list('comments',other)).items.length,0);
+  assert.equal((await list('saved')).items.length,0);
+  assert.equal((await list('topics')).topics.includes('本地话题0'),false);
+  db.prepare('INSERT INTO writers VALUES (?)').run(b);
+  const post=await request('/studio/posts',{method:'POST',token,body:{title:'新稿',summary:'介绍',body:'正文'}});
+  const studio=await request('/studio/posts',{token});
+  assert.equal(studio.posts[0].id,post.id);
+  assert.ok(!('body' in studio.posts[0]));
+  assert.equal((await request('/studio/posts/'+post.id,{token})).post.body,'正文');
+  const users=await request('/moderation?scope=users&q='+b,{token:admin});
+  assert.equal(users.users[0].id,b);
+  assert.equal(users.posts,undefined);
 });

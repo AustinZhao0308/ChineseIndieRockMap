@@ -104,6 +104,8 @@ function Entry({
           <img
             className="mt-3 max-h-96 rounded-xl object-cover"
             src={i.cover}
+            loading={detail ? "eager" : "lazy"}
+            decoding="async"
             alt="文章封面"
           />
         )}
@@ -171,7 +173,7 @@ export default function Community() {
   const detail = mode === "item";
   const feed = useResource<Feed>(
     "/api/community/list/" +
-      (mode === "topics" ? "latest" : mode) +
+      mode +
       "/" +
       encodeURIComponent(value) +
       "/" +
@@ -179,7 +181,7 @@ export default function Community() {
     appToken,
   );
   const comments = useResource<Feed>(
-    detail && feed.value?.items.length
+    detail && Number(value) > 0
       ? "/api/community/list/comments/" + Number(value) + "/" + cursor
       : null,
     appToken,
