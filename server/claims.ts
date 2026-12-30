@@ -96,6 +96,13 @@ export function claims(
       bound: req.query.user ? bound(Number(req.query.user)) : [],
     });
   });
+  app.get("/api/account/signatures", login, (req: any, res) => {
+    res.json(
+      bound(req.appUser.userId)
+        .filter((i) => i.managed)
+        .map(({ id, name, kind }) => ({ id, name, kind })),
+    );
+  });
   app.get("/api/account/claims", login, (req: any, res) => {
     const u = req.appUser.userId,
       identities = bound(u);

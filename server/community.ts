@@ -113,7 +113,11 @@ BEGIN
  UNION ALL SELECT user_id,'quote' FROM conversations WHERE id=NEW.quote
  ) WHERE dest!=NEW.user_id;
 END;
-CREATE TEMP VIEW public_threads AS SELECT c.*,coalesce(u.display_name,p.source_name,'猫啤') AS author,p.title,p.summary,p.cover_image_url AS cover,b.name AS bandName
+CREATE TABLE IF NOT EXISTS org_signatures(item INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,kind TEXT NOT NULL,target INTEGER NOT NULL,name TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS org_feed ON org_signatures(kind,target,item);
+CREATE TABLE IF NOT EXISTS org_follows(user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,kind TEXT,target INTEGER,PRIMARY KEY(user_id,kind,target));
+CREATE INDEX IF NOT EXISTS org_fans ON org_follows(kind,target);
+CREATE TEMP VIEW public_threads AS SELECT c.*,coalesce((SELECT name FROM org_signatures WHERE item=c.id),u.display_name,p.source_name,'猫啤') AS author,p.title,p.summary,p.cover_image_url AS cover,b.name AS bandName
 FROM conversations c LEFT JOIN users u ON c.user_id=u.id LEFT JOIN posts p ON c.article=p.id LEFT JOIN bands b ON c.band=b.id
 WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
 (c.article IS NULL OR (p.content_type='article' AND p.status='published' AND (p.published_at IS NULL OR datetime(p.published_at)<=CURRENT_TIMESTAMP)));
@@ -206,7 +210,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         EXISTS(SELECT 1 FROM writers WHERE user_id=c.user_id) writer,
         (SELECT display_name FROM users WHERE id=@v AND @mode IN ('profile','shares') AND (id!=c.user_id OR c.user_id IS NULL) AND EXISTS(SELECT 1 FROM community_actions WHERE user_id=@v AND kind='repost' AND target=c.id)) repostBy,
         (SELECT f.display_name FROM community_actions r JOIN users f ON f.id=r.user_id JOIN community_actions z ON z.target=f.id AND z.user_id=@u AND z.kind='follow' WHERE @mode='following' AND r.kind='repost' AND r.target=c.id LIMIT 1) sharedBy,
-        l.event,l.record,l.replyTo,
+        o.kind orgKind,o.target orgId,o.name orgName,l.event,l.record,l.replyTo,
         CASE WHEN @mode='replies' THEN (SELECT root.author||' · '||substr(coalesce(root.title,root.text),1,90)
           FROM public_threads root WHERE root.id=c.parent) END parentPreview,
         (SELECT title FROM featured_events WHERE id=l.event) eventTitle,
@@ -226,7 +230,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
           ELSE EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='save' AND target=c.id) END saved,
         (SELECT q.author||' · '||substr(coalesce(q.title,q.text),1,120) FROM public_threads q
           WHERE q.id=c.quote AND q.parent IS NULL AND ${visibleToViewer("q")}) excerpt
-      FROM page c LEFT JOIN thread_links l ON l.item=c.id ORDER BY c.id DESC`,
+      FROM page c LEFT JOIN org_signatures o ON o.item=c.id LEFT JOIN thread_links l ON l.item=c.id ORDER BY c.id DESC`,
       params,
     );
     const items = rows
@@ -256,6 +260,16 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
             (name: string) => "/api/community/image/" + name,
           ),
           ...(mine ? { author: "我", state, reason } : {}),
+          ...(safe.orgKind
+            ? {
+                author: safe.orgName,
+                ownSignature: user_id === params.u,
+                userId: null,
+                avatarUrl: null,
+                writer: 0,
+                following: false,
+              }
+            : {}),
         }),
       );
     return { items, next: rows.length > 30 ? items[29].id : null };
@@ -291,12 +305,82 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
     },
   );
   const write = [g.login, g.limit];
+  const signature = (user: number, raw: any) => {
+    if (raw == null) return null;
+    if (!Number.isSafeInteger(raw.id) || typeof raw.kind !== "string")
+      fail("署名无效");
+    const row = one(
+      `SELECT d.kind,d.id,d.name FROM identity_directory d
+      JOIN listener_affiliations f ON f.kind=d.kind AND f.target=d.id
+      JOIN identity_requests r ON r.user_id=f.user_id AND r.kind=f.kind AND r.target=f.target
+      WHERE f.user_id=? AND d.kind=? AND d.id=? AND r.state='approved'`,
+      user,
+      raw.kind,
+      raw.id,
+    );
+    if (!row) fail("署名权限已变更，请重新选择", 403);
+    return row;
+  };
+  const signedBy = (item: any) =>
+    one("SELECT kind,target id FROM org_signatures WHERE item=?", item);
+  const orgFields = `SELECT d.*,
+    EXISTS(SELECT 1 FROM org_follows WHERE kind=d.kind AND target=d.id AND user_id=@user) following,
+    (SELECT count(*) FROM org_follows WHERE kind=d.kind AND target=d.id) fans
+    FROM identity_directory d`;
+  app.get("/api/community/organizations", g.optional, (req, res) => {
+    const q = clean(req.query.q).slice(0, 60);
+    res.json({
+      items: all(
+        orgFields +
+          ` WHERE instr(lower(d.name),lower(@q))>0
+      ORDER BY following DESC,fans DESC,d.name LIMIT 40`,
+        { user: uid(req), q },
+      ),
+    });
+  });
+  const orgPath = "/api/community/organizations/:kind/:id";
+  app.get(orgPath, g.optional, (req, res) => {
+    const org = one(orgFields + " WHERE d.kind=@kind AND d.id=@id", {
+      user: uid(req),
+      kind: req.params.kind,
+      id: Number(req.params.id),
+    });
+    if (!org) return res.status(404).json({ error: "主页不存在" });
+    res.json(org);
+  });
+  app.post(
+    orgPath,
+    ...write,
+    handle((req, res) => {
+      const { kind, id } = req.params;
+      if (
+        typeof req.body?.following !== "boolean" ||
+        !one(
+          "SELECT 1 FROM identity_directory WHERE kind=? AND id=?",
+          kind,
+          Number(id),
+        )
+      )
+        fail("关注对象无效");
+      run(
+        req.body.following
+          ? "INSERT OR IGNORE INTO org_follows VALUES(?,?,?)"
+          : "DELETE FROM org_follows WHERE user_id=? AND kind=? AND target=?",
+        uid(req),
+        kind,
+        Number(id),
+      );
+      res.json({ ok: true });
+    }),
+  );
   const affiliations = (id: number) =>
     all(
       `SELECT b.id,coalesce(nullif(b.name_zh,''),b.name) name,'band' kind FROM listener_affiliations f JOIN bands b ON f.target=b.id WHERE f.kind='band' AND f.user_id=?
     UNION ALL SELECT v.id,coalesce(nullif(v.name_zh,''),v.name) name,'venue' kind FROM listener_affiliations f JOIN venues v ON f.target=v.id WHERE f.kind='venue' AND f.user_id=?
     UNION ALL SELECT a.id,a.display_name name,'label' kind FROM listener_affiliations f JOIN accounts a ON f.target=a.id WHERE f.kind='label' AND a.status='active' AND a.account_type='label' AND f.user_id=?`,
-      id,id,id,
+      id,
+      id,
+      id,
     );
   app.get("/api/moderation/identities", ...g.admin, (req, res) => {
     res.json({
@@ -499,8 +583,9 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       const me = uid(req);
       if (!me) fail("请先登录", 401);
       const items = all(
-        `SELECT n.id,n.kind,n.created,n.seen,n.actor,u.display_name name,coalesce(c.parent,c.id) item,substr(c.text,1,60) excerpt
+        `SELECT n.id,n.kind,n.created,n.seen,CASE WHEN o.item IS NULL THEN n.actor END actor,coalesce(o.name,u.display_name) name,coalesce(c.parent,c.id) item,substr(c.text,1,60) excerpt
       FROM inbox n LEFT JOIN users u ON n.actor=u.id LEFT JOIN conversations c ON n.item=c.id
+      LEFT JOIN org_signatures o ON o.item=c.id AND n.kind IN ('reply','mention','quote')
       WHERE recipient=@me AND (n.actor IS NULL OR (${visiblePerson}))
       AND (n.item IS NULL OR (c.state='returned' AND c.user_id=@me AND n.kind='returned') OR
       (c.state='public' AND EXISTS(SELECT 1 FROM public_threads t WHERE t.id=coalesce(c.parent,c.id) AND ${visibleToViewer("t").replaceAll("@u", "@me")})))
@@ -535,15 +620,23 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         v = Number(value) || 0;
       const filters: Record<string, string> = {
         latest: "article IS NULL",
+        orgband:
+          "c.id IN (SELECT item FROM org_signatures WHERE kind='band' AND target=@v)",
+        orgvenue:
+          "c.id IN (SELECT item FROM org_signatures WHERE kind='venue' AND target=@v)",
+        orglabel:
+          "c.id IN (SELECT item FROM org_signatures WHERE kind='label' AND target=@v)",
         home: "1",
         search:
           "length(@value) BETWEEN 1 AND 60 AND instr(lower(text||' '||topic||' '||coalesce(title,'' )||' '||coalesce(summary,'')),lower(@value))>0",
         event: "id IN (SELECT item FROM thread_links WHERE event=@v)",
         record: "id IN (SELECT item FROM thread_links WHERE record=@v)",
-        replies: `c.user_id=@v AND c.parent IS NOT NULL AND EXISTS(
+        replies: `c.user_id=@v AND c.id NOT IN (SELECT item FROM org_signatures) AND c.parent IS NOT NULL AND EXISTS(
           SELECT 1 FROM public_threads root WHERE root.id=c.parent AND root.parent IS NULL AND ${visibleToViewer("root")})`,
-        originals: "c.user_id=@v AND article IS NULL",
-        authored: "c.user_id=@v AND article IS NOT NULL",
+        originals:
+          "c.user_id=@v AND c.id NOT IN (SELECT item FROM org_signatures) AND article IS NULL",
+        authored:
+          "c.user_id=@v AND c.id NOT IN (SELECT item FROM org_signatures) AND article IS NOT NULL",
         shares:
           "c.id IN (SELECT target FROM community_actions WHERE kind='repost' AND user_id=@v)",
 
@@ -554,11 +647,12 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         article: "article=@v",
         topics: "0",
         profile: `NOT EXISTS(SELECT 1 FROM community_actions WHERE kind='block' AND ((user_id=@u AND target=@v) OR (user_id=@v AND target=@u)))
-          AND c.id IN (SELECT id FROM conversations WHERE user_id=@v AND parent IS NULL AND id<@cursor
+          AND c.id IN (SELECT id FROM conversations WHERE user_id=@v AND id NOT IN (SELECT item FROM org_signatures) AND parent IS NULL AND id<@cursor
           UNION ALL SELECT target FROM community_actions WHERE user_id=@v AND kind='repost' AND target<@cursor)`,
         following: `c.id IN (
           SELECT p.id FROM community_actions f JOIN conversations p ON p.user_id=f.target
-            WHERE f.user_id=@u AND f.kind='follow' AND p.parent IS NULL AND p.id<@cursor
+            WHERE f.user_id=@u AND f.kind='follow' AND p.parent IS NULL AND p.id<@cursor AND p.id NOT IN (SELECT item FROM org_signatures)
+          UNION ALL SELECT s.item FROM org_follows f JOIN org_signatures s USING(kind,target) WHERE f.user_id=@u AND s.item<@cursor
           UNION ALL SELECT r.target FROM community_actions f JOIN community_actions r ON r.user_id=f.target
             WHERE f.user_id=@u AND f.kind='follow' AND r.kind='repost' AND r.target<@cursor)`,
         saved: `c.id IN (SELECT target FROM community_actions WHERE user_id=@u AND kind='save' AND target<@cursor
@@ -580,8 +674,9 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       }
       const mine = mode === "mine";
       const filter =
-        (mine || mode === "comments" || mode === "replies" ? "" : "parent IS NULL AND ") +
-        filters[mode];
+        (mine || mode === "comments" || mode === "replies"
+          ? ""
+          : "parent IS NULL AND ") + filters[mode];
       res.json({
         ...(mode === "topics"
           ? { items: [], next: null }
@@ -655,9 +750,9 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       if (!id || !active(id)) fail("请先完成登录", 403);
       const revision = randomUUID();
       if (req.body?.remove === true) {
-        if(req.body.image!=null)fail("请选择上传或移除其中一项",400);
-        if(!one("SELECT 1 FROM user_avatars WHERE user_id=?",id))
-          fail("未收到头像图片。请在网站或 App 设置页重新选择并保存。",409);
+        if (req.body.image != null) fail("请选择上传或移除其中一项", 400);
+        if (!one("SELECT 1 FROM user_avatars WHERE user_id=?", id))
+          fail("未收到头像图片。请在网站或 App 设置页重新选择并保存。", 409);
         run(
           "UPDATE user_avatars SET version=NULL,image=NULL,revision=? WHERE user_id=?",
           revision,
@@ -828,6 +923,15 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
             replyTo ?? null,
             mention ?? null,
           );
+          const org = signature(u, req.body.identity);
+          if (org)
+            run(
+              "INSERT INTO org_signatures VALUES(?,?,?,?)",
+              id,
+              org.kind,
+              org.id,
+              org.name,
+            );
           if (files.length) fs.mkdirSync(root, { recursive: true });
           for (const f of files) {
             fs.writeFileSync(path.join(root, f.name), f.data, { flag: "wx" });
@@ -862,6 +966,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
               next = "账号或原帖状态变化";
             else
               try {
+                signature(u, signedBy(id));
                 next = check(topic + " " + text);
               } catch {
                 next = "关键词复核";
@@ -1083,12 +1188,13 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       "SELECT display_name FROM users WHERE id=?",
       u,
     ).display_name;
+    const identity = signature(u, v.identity);
     let p;
     try {
       p = parse({
         ...v,
         contentType: "article",
-        sourceName: name,
+        sourceName: identity?.name || name,
         sortOrder: 0,
         status: "draft",
         publishedAt: null,
@@ -1116,7 +1222,11 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
           p.externalURL,
         ].join(" "),
       );
-    const data = JSON.stringify({ ...p, tags: JSON.parse(p.tagsJSON) });
+    const data = JSON.stringify({
+      ...p,
+      identity,
+      tags: JSON.parse(p.tagsJSON),
+    });
     if (submit && !phone(u)) fail("请先绑定手机号再提交文章", 403);
     const state = submit ? "pending" : "draft";
     const scanArticle = (id: number | bigint, version: number) => {
@@ -1265,7 +1375,9 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
                 !one(
                   type === "band"
                     ? "SELECT 1 FROM bands WHERE id=?"
-                    : type === "venue" ? "SELECT 1 FROM venues WHERE id=?" : "SELECT 1 FROM accounts WHERE id=? AND status='active' AND account_type='label'",
+                    : type === "venue"
+                      ? "SELECT 1 FROM venues WHERE id=?"
+                      : "SELECT 1 FROM accounts WHERE id=? AND status='active' AND account_type='label'",
                   target,
                 )
               )
@@ -1300,6 +1412,8 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
               let postId = null;
               if (kind === "approve") {
                 const p = manuscript(m);
+                const org = signature(m.user_id, p.identity);
+                if (org) p.sourceName = org.name;
                 check(
                   [
                     p.title,
@@ -1347,6 +1461,14 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
                   m.user_id,
                   postId,
                 );
+                if (org)
+                  run(
+                    "INSERT INTO org_signatures SELECT id,?,?,? FROM conversations WHERE article=?",
+                    org.kind,
+                    org.id,
+                    org.name,
+                    postId,
+                  );
               }
               run(
                 "UPDATE manuscripts SET state=?,reason=?,post_id=?,version=version+1 WHERE id=?",
@@ -1361,6 +1483,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
                 id,
               );
               if (!c) fail("内容已处理", 409);
+              if (kind === "allow") signature(c.user_id, signedBy(id));
               if (kind === "allow") check(c.topic + " " + c.text);
               if (
                 kind === "allow" &&

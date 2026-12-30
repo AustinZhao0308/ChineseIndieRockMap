@@ -528,7 +528,7 @@ if (countVenues.count === 0) {
 const sessions = createSessions(db);
 const access = accountAccess(db,sessions,JWT_SECRET);
 const activeAdmin = db.prepare("SELECT 1 FROM admin_users WHERE username=? AND status='active'");
-const validStaff = (user:any, token:string) => ['admin','label','artist'].includes(user.role)
+const validStaff = (user:any, token:string) => (!access.unified() || (user.role==='admin' && !!user.accessId)) && ['admin','label','artist'].includes(user.role)
   && (user.role!=='admin'||(user.accessId ? access.valid(user) : activeAdmin.get(user.username))) && sessions.valid(user,token);
 // Middleware to verify JWT
 const authenticateToken = (req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -713,7 +713,8 @@ const verifyAppleIdentityToken = async (identityToken: string) => {
 
 const publicUserFromToken = (user: any) => ({
   role: user?.role,
-  personalAdmin: user?.accessId ? !access.role(user.memberId)?.admin_id : undefined,
+  id: user?.memberId,
+  personalAdmin: user?.accessId ? !access.role(user.memberId)?.admin_id && !access.owner(user.memberId) : undefined,
   username: user?.username,
   displayName: user?.displayName,
   accountId: user?.accountId,
@@ -1040,6 +1041,7 @@ app.post('/api/moderation', (req,res,next)=>{
 });
 
 app.post('/api/login', adminLoginRateLimit, asyncRoute(async (req, res) => {
+  if(access.unified()) return res.status(410).json({error:'请使用个人账号登录'});
   const { username, password } = req.body;
   const normalizedUsername = String(username || '').trim();
 
@@ -1415,6 +1417,7 @@ app.post('/api/auth/apple/bind', authenticatedMutationRateLimit, requireAppUser,
 });
 
 app.delete('/api/account', requireAppUser, (req, res) => {
+  if(access.owner((req as any).appUser.userId)) return res.status(403).json({error:'请先移交平台管理权'});
   const appUser = (req as any).appUser as AppUserToken;
   db.transaction(() => {
     db.prepare('DELETE FROM identity_requests WHERE user_id=?').run(appUser.userId);
@@ -1665,6 +1668,7 @@ const listAdminAppUsers = db.prepare(`
     EXISTS(SELECT 1 FROM auth_identities WHERE user_id=users.id AND provider='phone') hasPhone,
     EXISTS(SELECT 1 FROM writers WHERE user_id=users.id) writer,
     (SELECT group_concat(d.name,' · ') FROM identity_requests r JOIN identity_directory d ON d.kind=r.kind AND d.id=r.target WHERE r.user_id=users.id AND r.state='approved') organizations,
+    EXISTS(SELECT 1 FROM platform_owners WHERE user_id=users.id) isOwner,
     EXISTS(SELECT 1 FROM active_platform_roles WHERE user_id=users.id) isPlatformAdmin,
     strftime('%Y-%m-%dT%H:%M:%SZ', users.created_at) AS registeredAt,
     EXISTS(SELECT 1 FROM password_credentials WHERE user_id = users.id) AS hasPassword,
@@ -1733,12 +1737,12 @@ app.post('/api/accounts', authenticateToken, requireAdmin, requireRecent, async 
     notes
   } = req.body;
 
-  if (!hasText(username) || !hasText(display_name) || (account_type !== 'label' && !hasText(password))) {
+  if (!hasText(username) || !hasText(display_name) || (!access.unified() && account_type !== 'label' && !hasText(password))) {
     return res.status(400).json({ error: 'Username, display name, and initial password are required.' });
   }
 
   try {
-    const passwordHash = hasText(password) && !(account_type==='label' && req.body.membersOnly===true) ? await bcrypt.hash(password, 10) : '!members-only';
+    const passwordHash = !access.unified() && hasText(password) && !(account_type==='label' && req.body.membersOnly===true) ? await bcrypt.hash(password, 10) : '!members-only';
     const info = db.prepare(`
       INSERT INTO accounts (account_type, username, display_name, password_hash, logo_url, contact_name, contact_info, linked_entity_id, status, notes, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -1780,7 +1784,7 @@ app.put('/api/accounts/:id', authenticateToken, requireAdmin, requireRecent, asy
 
   try {
     if (password != null && typeof password !== 'string') return res.status(400).json({ error: 'Invalid password.' });
-    const passwordHash = account_type==='label' && req.body.membersOnly===true ? '!members-only'
+    const passwordHash = access.unified() || account_type==='label' && req.body.membersOnly===true ? '!members-only'
       : hasText(password) ? await bcrypt.hash(password, 10) : null;
     const existing=db.prepare("SELECT account_type,password_hash='!members-only' AS membersOnly FROM accounts WHERE id=?").get(req.params.id) as any;
     if (existing?.membersOnly && !passwordHash && (req.body.membersOnly===false || account_type!=='label'))
@@ -1821,7 +1825,7 @@ app.post('/api/admin/password', authenticateToken, async (req, res) => {
 
   try {
     const user = (req as any).user;
-    if (user.personalAdmin) return res.status(403).json({error:'请在个人账号中修改密码'});
+    if (user.personalAdmin || (req as any).claims.accessId) return res.status(403).json({error:'请在个人账号中修改密码'});
     const table = user.role === 'admin' ? 'admin_users' : 'accounts';
     const row = user.role === 'admin'
       ? db.prepare('SELECT id, password_hash FROM admin_users WHERE username = ?').get(user.username) as any

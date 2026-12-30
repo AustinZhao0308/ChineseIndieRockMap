@@ -1,4 +1,4 @@
-import { PlatformAccess } from "../components/PlatformAccess";
+
 import { useSession } from "../hooks/useSession";
 import { useState } from "react";
 import { useResource } from "../hooks/useResource";
@@ -239,12 +239,7 @@ export function Claims({
             平台管理员 · 进入管理后台 ↗
           </a>
         ) : (
-          <details>
-            <summary className="cursor-pointer py-2 text-stone-400">
-              关联已有管理员账号
-            </summary>
-            <PlatformAccess link />
-          </details>
+          null
         ))}
       {edit ? (
         <Manager

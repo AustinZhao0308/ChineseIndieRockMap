@@ -1,3 +1,4 @@
+import { ProfileCredits } from "../components/ProfileCredits";
 import {lazy,Suspense} from "react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -245,30 +246,22 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
     );
   return (
     <header className="space-y-4 pt-4">
-      <div className="flex items-center gap-4">
-        <div className="grid size-16 shrink-0 place-items-center rounded-full bg-orange-300/10 text-xl">
-          <Avatar name={p.name} url={self ? user.avatarUrl : p.avatarUrl} />
-        </div>
-        <div className="flex-1 min-w-0">
-          <h1 className="text-2xl font-bold wrap-anywhere">
-            {self ? user.displayName : p.name}{" "}
-            {!!p.writer && (
-              <small className="text-xs text-orange-200">作者</small>
-            )}
-          </h1>
-          <p>{p.city}</p>
-        </div>
-        <ShareButton path={"/community/profile/" + id} />
-      </div>
-      {p.identities?.map((i) => (
-        <p key={i.kind + i.id} className="text-sm text-orange-200">
-          ✓ {i.kind === "band" ? "乐队成员" : i.kind==="venue"?"场地":"厂牌"} · {i.name}
-        </p>
-      ))}
-      {self && appToken && <>
-        <button className={pill} onClick={()=>{if(managing)r.retry();manage(!managing)}}>{managing?"收起管理":"身份认领与管理"}</button>
-        {managing&&<Suspense fallback="正在加载…"><Claims token={appToken}/></Suspense>}
-      </>}
+      <ProfileCredits
+        name={self ? user.displayName || p.name : p.name}
+        avatar={<Avatar name={p.name} url={self ? user.avatarUrl : p.avatarUrl} />}
+        city={p.city}
+        writer={!!p.writer}
+        identities={p.identities}
+        share={<ShareButton path={"/community/profile/" + id} />}
+        managing={managing}
+        toggle={self && appToken ? () => {
+          if (managing) r.retry();
+          manage(!managing);
+        } : undefined}
+      />
+      {self && appToken && managing && (
+        <Suspense fallback="正在加载…"><Claims token={appToken}/></Suspense>
+      )}
       {self && <Attendance />}
       <p className="whitespace-pre-wrap wrap-anywhere">{p.bio}</p>
       <div className="flex flex-wrap gap-3 text-orange-200">

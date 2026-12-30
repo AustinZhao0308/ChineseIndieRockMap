@@ -21,7 +21,7 @@ export type Post = {
   updatedAt?: string | null;
 };
 
-export type PostDraft = Omit<Post, "id">;
+export type PostDraft = Omit<Post, "id"> & {identity?:{kind:string;id:number;name:string}};
 export type EventOption = { id: number; title: string; slug?: string };
 
 export const contentTypeMeta: Record<ContentType, { label: string; description: string }> = {

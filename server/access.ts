@@ -10,6 +10,7 @@ export function accountAccess(
   secret: string,
 ) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS platform_owners(user_id INTEGER PRIMARY KEY REFERENCES users(id));
     CREATE TABLE IF NOT EXISTS platform_roles(
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -24,6 +25,9 @@ export function accountAccess(
     CREATE TRIGGER IF NOT EXISTS drop_platform_role AFTER UPDATE OF status ON users
       WHEN NEW.status!='active' BEGIN DELETE FROM platform_roles WHERE user_id=OLD.id; END;
   `);
+  const owner = (id: number) =>
+    !!db.prepare("SELECT 1 FROM platform_owners WHERE user_id=?").get(id);
+  const unified = () => !!db.prepare("SELECT 1 FROM platform_owners").get();
   const find =
     db.prepare(`SELECT r.id,r.user_id,r.admin_id,a.username,u.display_name,
     CASE WHEN r.admin_id IS NULL THEN c.password_hash ELSE a.password_hash END hash
@@ -80,6 +84,7 @@ export function accountAccess(
             !["link", "enter"].includes(action)
           )
             return res.sendStatus(400);
+          if (action === "link" && unified()) return res.sendStatus(403);
           const original =
             action === "link" && typeof username === "string"
               ? (db
@@ -129,7 +134,7 @@ export function accountAccess(
           const token = sessions.issue(
             {
               role: "admin",
-              delegated: !r.admin_id,
+              delegated: !r.admin_id && !owner(u),
               memberId: u,
               parentSid: req.appUser.sid,
               accessId: r.id,
@@ -152,7 +157,13 @@ export function accountAccess(
         !["grant", "revoke"].includes(action)
       )
         return res.sendStatus(400);
-      if (actor.accessId && !role(actor.memberId)?.admin_id)
+      if (owner(userId))
+        return res.status(403).json({ error: "不能撤销主管理员权限" });
+      if (
+        actor.accessId &&
+        !role(actor.memberId)?.admin_id &&
+        !owner(actor.memberId)
+      )
         return res.status(403).json({ error: "仅原平台管理员可分配管理权限" });
       const ok = db
         .transaction(() => {
@@ -182,5 +193,5 @@ export function accountAccess(
       res.json({ ok: true });
     });
   }
-  return { register, valid, role };
+  return { register, valid, role, owner, unified };
 }

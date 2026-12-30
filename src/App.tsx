@@ -118,7 +118,7 @@ function AppRoutes() {
     if(user.isPlatformAdmin)return <main className="mx-auto max-w-sm px-5 pt-32"><h1 className="mb-5 text-2xl font-bold">管理后台</h1><PlatformAccess key={appToken}/></main>;
     return <main className="mx-auto max-w-sm px-5 pt-32"><h1 className="text-xl">当前账号没有后台权限</h1>
       <Link className="block py-4 text-orange-200" to="/label-workspace">身份认领与管理</Link>
-      <Link to={"/login?mode=legacy&next="+encodeURIComponent(pathname+search)}>原管理员账号登录</Link></main>;
+      </main>;
   }
   return (
     <Routes>

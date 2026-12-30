@@ -40,6 +40,8 @@ type Item = {
   record?: number;
   recordTitle?: string;
   recordSlug?: string;
+  orgKind?: string;
+  orgId?: number;
   author: string;
   avatarUrl?: string | null;
   topic: string;
@@ -111,6 +113,11 @@ function Entry({
     !adminToken && user?.id && user.id === i.userId
       ? user.displayName || i.author
       : i.author;
+  const href = i.orgKind
+    ? "/community/org" + i.orgKind + "/" + i.orgId
+    : i.userId
+      ? "/community/profile/" + i.userId
+      : null;
   const name = <b className="font-semibold">{author}</b>;
   const content = (
     <>
@@ -123,10 +130,10 @@ function Entry({
   return (
     <article className="flex gap-3 sm:gap-4 border-b border-white/[.09] py-5 sm:py-6 [overflow-wrap:anywhere]">
       <span className="grid size-10 shrink-0 place-items-center rounded-full bg-orange-300/10 text-orange-200">
-        {i.userId ? (
+        {href ? (
           <Link
             className="grid size-full place-items-center"
-            to={"/community/profile/" + i.userId}
+            to={href}
             aria-label={author + "的主页"}
           >
             <Avatar name={author} url={avatarUrl} />
@@ -142,11 +149,7 @@ function Entry({
           </small>
         )}
         <div className="flex flex-wrap items-baseline gap-x-2">
-          {i.userId ? (
-            <Link to={"/community/profile/" + i.userId}>{name}</Link>
-          ) : (
-            name
-          )}
+          {href ? <Link to={href}>{name}</Link> : name}
           {!!i.writer && (
             <small className="rounded bg-orange-400/10 px-1.5 py-0.5 text-[11px] text-orange-200">
               作者
@@ -398,6 +401,10 @@ export default function Community() {
             {["profile", "authored", "originals", "shares", "replies"].includes(
               mode,
             ) && <ProfileHeader key={value} id={value} mode={mode} />}
+            {/^org(band|venue|label)$/.test(mode) && (
+              <OrgHeader key={mode + value} kind={mode.slice(3)} id={value} />
+            )}
+            {mode === "search" && <OrgMatches query={value} />}
             {mode === "search" && (
               <>
                 <People key={value} mode={mode} id={value} />
@@ -470,5 +477,98 @@ export default function Community() {
         )}
       </div>
     </main>
+  );
+}
+import { useState } from "react";
+type Org = {
+  kind: string;
+  id: number;
+  name: string;
+  city: string | null;
+  following: number;
+  fans: number;
+};
+function typeName(kind: string) {
+  return kind === "band" ? "乐队" : kind === "label" ? "厂牌" : "场地";
+}
+function OrgMatches({ query }: { query: string }) {
+  const { appToken } = useSession();
+  const { value } = useResource<{ items: Org[] }>(
+    "/api/community/organizations?q=" + encodeURIComponent(query),
+    appToken,
+  );
+  if (!value?.items.length) return null;
+  return (
+    <div className="flex gap-4 overflow-x-auto py-5">
+      {value.items.map((o) => (
+        <Link
+          className="shrink-0 border-l-2 border-orange-400/60 pl-3 hover:text-orange-200"
+          key={o.kind + o.id}
+          to={"/community/org" + o.kind + "/" + o.id}
+        >
+          <small className="block text-stone-400">
+            {typeName(o.kind)} {o.city}
+          </small>
+          {o.name}
+        </Link>
+      ))}
+    </div>
+  );
+}
+function OrgHeader({ kind, id }: { kind: string; id: string }) {
+  const { appToken } = useSession();
+  const url = "/api/community/organizations/" + kind + "/" + Number(id);
+  const { value: o, error, retry } = useResource<Org>(url, appToken);
+  const [busy, setBusy] = useState(false),
+    [problem, setProblem] = useState("");
+  if (!o) return <p>{error || "加载中…"}</p>;
+  async function toggle() {
+    setBusy(true);
+    setProblem("");
+    try {
+      const r = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + appToken,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ following: !o?.following }),
+      });
+      if (!r.ok) throw Error();
+      retry();
+    } catch {
+      setProblem("关注状态更新失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <header className="border-b border-white/10 py-6">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-xs text-orange-300">
+            {typeName(kind)} {o.city} · {o.fans} 位关注者
+          </p>
+          <h1 className="mt-2 wrap-anywhere font-[Georgia,serif] text-3xl italic">
+            {o.name}
+          </h1>
+        </div>
+        {appToken ? (
+          <button
+            className="shrink-0 rounded-full border border-orange-300/40 px-5 py-2 text-sm text-orange-200"
+            disabled={busy}
+            onClick={toggle}
+          >
+            {o.following ? "已关注" : "关注"}
+          </button>
+        ) : (
+          <Link to={"/login?next=/community/org" + kind + "/" + id}>
+            登录关注
+          </Link>
+        )}
+      </div>
+      {problem && <p role="alert">{problem}</p>}
+      <h2 className="mt-6 text-sm text-stone-400">最近更新</h2>
+    </header>
   );
 }

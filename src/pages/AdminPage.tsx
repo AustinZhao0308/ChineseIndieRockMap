@@ -726,7 +726,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const editableTabs = labelWorkspace ? labelEditorTabs : adminTabs;
   const routeTab = editableTabs.find(tab => tab === requestedTab) ?? 'bands';
   const autoEditKeyRef = useRef('');
-  const { adminToken: token, user: currentUser } = useSession();
+  const { adminToken: token, appToken, user: currentUser } = useSession();
   const pendingList = useRef<AbortController | null>(null);
   const visibleTab = useRef<AdminTab | null>(null);
   const [bands, setBands] = useState<any[]>([]);
@@ -1007,14 +1007,15 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     }
     setChangingPassword(true);
     try {
-      const res = await fetch('/api/admin/password', {
+      const personal = !!currentUser?.id && !!appToken;
+      const res = await fetch(personal ? '/api/auth/password/change' : '/api/admin/password', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
+          'Authorization': `Bearer ${personal ? appToken : token}`
         },
         body: JSON.stringify({
-          oldPassword: passwordForm.oldPassword,
+          [personal ? 'currentPassword' : 'oldPassword']: passwordForm.oldPassword,
           newPassword: passwordForm.newPassword
         })
       });
@@ -1341,15 +1342,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       }
 
       if (activeTab === 'accounts') {
-        if (isEditing && payload.account_type==='label' && payload.membersOnly && !accounts.find(a=>a.id===currentId)?.membersOnly &&
-          !confirm('保存后会停用厂牌共享密码，并退出已登录的厂牌设备。确认已为成员绑定个人账号？')) return;
-        if (!isEditing && !payload.password.trim() && !(payload.account_type==='label' && payload.membersOnly)) {
-          showMessage('Initial password is required for new accounts');
-          return;
-        }
-        if (isEditing && !payload.password.trim()) {
-          delete payload.password;
-        }
+        payload.membersOnly=true;
+        delete payload.password;
         payload.display_name = payload.display_name || payload.name_zh || payload.name;
         payload.account_type = payload.account_type === 'label' ? 'label' : 'artist';
       } else {
@@ -1833,7 +1827,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           <ContentAdminPanel />
         ) : activeTab === 'players' ? (
           <AlbumPlayersAdminPanel token={token || ''} />
-        ) : activeTab === 'settings' && currentUser?.personalAdmin ? <p>请在个人账号中修改密码。</p> : activeTab === 'settings' ? (
+        ) : activeTab === 'settings' ? (
           <div className="bg-[#1a1a1a] p-6 rounded-2xl border border-white/10 max-w-md">
             <h2 className="text-xl mb-6 font-medium flex items-center gap-2">
               <KeyRound size={20} className="text-[#ff4e00]" />
@@ -2060,7 +2054,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           <span className="block wrap-anywhere @[48rem]:max-w-48">{account.display_name}</span>
                           <span className="mt-0.5 block wrap-anywhere font-mono text-xs text-white/50">@{account.username}</span>
                           {account.account_type==='label' && <div className="mt-1 space-y-1 text-xs text-stone-400">
-                            <span>{account.membersOnly?'仅成员管理':'保留独立登录'}</span>
+                            <span>成员管理</span>
                             <div>{account.members?.map((m:{name:string,id:number})=>m.name+' #'+m.id).join(' · ')||'暂未绑定成员'}</div>
                           </div>}
                         </th>
@@ -2464,11 +2458,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                     <Field label={t('username')}>
                       <input required placeholder="e.g. maybe-mars" value={formData.username} onChange={e => setFormData({...formData, username: e.target.value})} className={inputClass} />
                     </Field>
-                    {formData.account_type==='label' && <label className="text-sm self-center"><input type="checkbox" checked={!!formData.membersOnly} onChange={e=>setFormData({...formData,membersOnly:e.target.checked,password:''})}/> 仅限个人账号管理
-                      <span className="block mt-1 text-xs text-white/55">勾选保存后原厂牌密码失效。请在「用户与角色」绑定成员。</span></label>}
-                    {!(formData.account_type==='label' && formData.membersOnly) && <Field label={isEditing ? t('newPasswordKeep') : t('initialPassword')}>
-                      <input type="password" required={!isEditing} placeholder={isEditing ? t('newPasswordKeep') : t('initialPassword')} value={formData.password} onChange={e => setFormData({...formData, password: e.target.value})} autoComplete="new-password" className={inputClass} />
-                    </Field>}
+                    <p className="self-center text-xs text-stone-400">在「用户与角色」中绑定成员，使用个人账号管理。</p>
                   </div>
                   <Field label={t('displayName')}>
                     <input required placeholder="e.g. Maybe Mars / 兵马司" value={formData.display_name} onChange={e => setFormData({...formData, display_name: e.target.value})} className={inputClass} />

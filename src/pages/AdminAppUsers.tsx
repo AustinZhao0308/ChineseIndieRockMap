@@ -15,7 +15,7 @@ type AppUser = {
   hasPassword: boolean;
   hasApple: boolean;
   hasPhone: number;
-  isPlatformAdmin: boolean;
+  isOwner?:number; isPlatformAdmin: boolean;
   writer: number;
   organizations: string | null;
 };
@@ -244,7 +244,7 @@ export default function AdminAppUsers({
                   disabled={
                     saving ||
                     pending ||
-                    (!person.isPlatformAdmin && !person.hasPassword)
+                    !!person.isOwner || (!person.isPlatformAdmin && !person.hasPassword)
                   }
                   onClick={() => update(person, true)}
                 >

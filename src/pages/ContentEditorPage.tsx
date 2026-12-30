@@ -26,6 +26,8 @@ export default function ContentEditorPage({studio=false}:{studio?:boolean}) {
   const initialType: ContentType = requestedType === "event" ? "article" : requestedType;
   const copyID = studio ? null : searchParams.get("copy");
   const [draft, setDraft] = useState<PostDraft>(() => emptyDraft(initialType));
+  const claims = useResource<{bound:{kind:string;id:number;name:string;managed:number}[]}>(studio ? "/api/account/claims":null,appToken);
+  const options=claims.value?.bound.filter(i=>i.managed) || [];
   const [tagsInput, setTagsInput] = useState("");
   const { value: events = [] } = useResource<EventOption[]>("/api/featured_events");
 
@@ -166,7 +168,7 @@ export default function ContentEditorPage({studio=false}:{studio?:boolean}) {
       const response = await fetch(id ? `${api}/${id}` : api, {
         method: id ? "PUT" : "POST",
         headers: { "Content-Type": "application/json", ...tokenHeaders(adminToken, tokenKey) },
-        body: JSON.stringify({ ...serializeDraft(nextDraft), expectedUpdatedAt: id ? draft.updatedAt : undefined })
+        body: JSON.stringify({ ...serializeDraft(nextDraft), identity: studio?nextDraft.identity:undefined, expectedUpdatedAt: id ? draft.updatedAt : undefined })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "保存失败");
@@ -260,6 +262,12 @@ export default function ContentEditorPage({studio=false}:{studio?:boolean}) {
 
       <div inert={saving} className="mx-auto grid max-w-[1440px] gap-8 px-5 pt-8 sm:px-8 md:grid-cols-[minmax(0,1fr)_300px] md:px-10 lg:gap-14">
         <section className="min-w-0 md:max-w-[800px]">
+          {studio && (options.length>0 || draft.identity) && <label className="flex items-center gap-3 pb-5 text-sm text-stone-400">发布身份
+            <select className="max-w-[75%] bg-stone-900 rounded-xl p-2 text-white" value={draft.identity?draft.identity.kind+draft.identity.id:""} onChange={e=>updateDraft({identity:options.find(i=>i.kind+i.id===e.target.value)})}>
+              <option value="">个人 · {user?.displayName}</option>
+              {draft.identity&&!options.some(i=>i.kind===draft.identity?.kind&&i.id===draft.identity?.id)&&<option disabled value={draft.identity.kind+draft.identity.id}>{draft.identity.name} · 待核验</option>}
+              {options.map(i=><option key={i.kind+i.id} value={i.kind+i.id}>{i.kind==="band"?"乐队":i.kind==="venue"?"场地":"厂牌"} · {i.name}</option>)}
+            </select></label>}
           <div hidden={studio} className="border-b border-white/[0.08] pb-7">
             <p className="text-xs font-mono uppercase tracking-[0.14em] text-[#ffb18a]">发布形式</p>
             <div className="mt-3 grid grid-cols-1 gap-px border border-white/[0.09] bg-white/[0.09] sm:grid-cols-2">

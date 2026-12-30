@@ -3,7 +3,7 @@ import PhoneForm from "./PhoneForm";
 import { changeSession, useSession } from "../hooks/useSession";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, KeyRound } from "lucide-react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 type LoginResponse = {
   token?: string;
@@ -22,22 +22,21 @@ export default function LoginPage() {
   const redirect = searchParams.get("next") || "/";
   const next = /^\/(?![\\/])/.test(redirect) ? redirect : "/";
   // The legacy entry remains available for administrators and shared accounts.
-  const workspace = searchParams.get("mode")==="legacy";
   // The previous entry already contains the province and selected public
   // item. Return to it without issuing a like on the listener's behalf.
   const fromMap = location.state?.fromMap === true && /^\/(?:\?|$)/.test(next) && window.history.state?.idx > 0;
   const {appToken,adminToken,user}=useSession();
   const [available,setAvailable]=useState(false);
   const [phone,setPhone]=useState(false);
-  const binding=!workspace && !!appToken && searchParams.get("mode")==="bind";
+  const binding=!!appToken && searchParams.get("mode")==="bind";
   useEffect(()=>{
-    if(workspace||appToken||adminToken)return;
+    if(appToken||adminToken)return;
     const c=new AbortController();
     fetch("/api/auth/phone/status",{signal:c.signal}).then(r=>r.json()).then(v=>setAvailable(v.enabled===true)).catch(()=>{});
     return ()=>c.abort();
-  },[workspace,appToken,adminToken]);
-  const showPhone=!workspace && !appToken && !adminToken && available;
-  const register = !workspace && mode === "register";
+  },[appToken,adminToken]);
+  const showPhone=!appToken && !adminToken && available;
+  const register = mode === "register";
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -53,9 +52,8 @@ export default function LoginPage() {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (pending.current) return;
-    // Older admin accounts can still use the map endpoint with a password only.
-    if ((!workspace && !username.trim()) || !password || (workspace && !password.trim())) {
-      setError(workspace ? "请输入密码。" : "请输入用户名和密码。");
+    if (!username.trim() || !password) {
+      setError("请输入用户名和密码。");
       return;
     }
     if (register) {
@@ -87,7 +85,7 @@ export default function LoginPage() {
     setIsSubmitting(true);
 
     try {
-      const app = workspace ? null : await requestLogin(register ? "/api/auth/password/register" : "/api/auth/password/login", controller.signal);
+      const app = await requestLogin(register ? "/api/auth/password/register" : "/api/auth/password/login", controller.signal);
       if (!isCurrent()) return;
       if (app?.response.ok && app.data.token) {
         changeSession("catbeerUserToken", app.data.token);
@@ -98,16 +96,8 @@ export default function LoginPage() {
           "注册失败，请检查用户名和密码后重试。");
         return;
       } else {
-        // The website may be configured with only map accounts.
-        const map = await requestLogin("/api/login", controller.signal);
-        if (!isCurrent()) return;
-        if (!map.response.ok || !map.data.token) {
-          const statuses = [app?.response.status ?? 0, map.response.status];
-          setError(statuses.includes(429) ? "尝试次数过多，请稍后再试。" :
-            statuses.some(status => status >= 500) ? "登录服务暂时不可用，请稍后再试。" : "用户名或密码不正确，请重试。");
-          return;
-        }
-        changeSession("adminToken", map.data.token);
+        setError(app?.response.status===429 ? "尝试次数过多，请稍后再试。" : (app?.response.status || 0)>=500 ? "登录服务暂时不可用" : "用户名或密码不正确，请重试。");
+        return;
       }
       if (fromMap) navigate(-1);
       else navigate(next, { replace: true });
@@ -138,7 +128,7 @@ export default function LoginPage() {
             </div>
             <div>
               <h1 className="text-2xl font-serif">{binding?"绑定手机号":phone&&showPhone?"手机号登录":register ? "注册账号" : "登录"}</h1>
-              <p className="mt-1 text-sm text-white/60">{workspace ? "请使用管理员或厂牌账号登录。" : register ? "注册后可在地图和猫啤 App 登录。" : "地图与猫啤 App 共用账号。"}</p>
+              <p className="mt-1 text-sm text-white/60">{register ? "注册后可在地图和猫啤 App 登录。" : "地图与猫啤 App 共用账号。"}</p>
             </div>
           </div>
 
@@ -176,7 +166,6 @@ export default function LoginPage() {
               <ArrowRight size={16} />
             </button>
           </form>
-          {!workspace && (
             <button
               type="button" disabled={isSubmitting}
               onClick={() => { setMode(mode === "login" ? "register" : "login"); setError(""); }}
@@ -184,12 +173,7 @@ export default function LoginPage() {
             >
               {mode === "login" ? "还没有账号？注册一个" : "已有账号？去登录"}
             </button>
-          )}
-          {!register && <div className="mt-4 text-center">
-            <Link aria-disabled={isSubmitting} onClick={event => { if (isSubmitting) event.preventDefault(); }} to={workspace ? "/login?next="+encodeURIComponent(next) : "/login?mode=legacy&next="+encodeURIComponent(next==="/" ? "/admin" : next)} className="inline-block py-2 text-sm text-white/60 hover:underline">
-              {workspace ? "个人账号登录" : "原管理员和厂牌账号登录"}
-            </Link>
-          </div>}
+
           </>}
         </section>
       </main>
