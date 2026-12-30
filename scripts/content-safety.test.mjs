@@ -44,6 +44,7 @@ async function fixture(t) {
  CREATE TABLE featured_events(id INTEGER PRIMARY KEY,title);
  CREATE TABLE releases(id INTEGER PRIMARY KEY,title,slug,status,band_id);
  CREATE TABLE accounts(id,display_name,status,account_type,username);
+ CREATE TABLE identity_directory(kind,id,name,city);
  CREATE TABLE band_cheers(user_id,band_id,created_at);
  CREATE TABLE user_saved_posts(user_id,post_id);
  CREATE TABLE auth_identities(user_id,provider,provider_subject);
@@ -342,4 +343,68 @@ test("Listener profiles, moderated edits, private music taste, scoped replies an
     null,
   );
   await f.pub({ mention: 2 }, 400);
+});
+
+test("profile counts and pages unclaimed organizations alongside people with overlapping IDs", async (t) => {
+  const { base, db } = await fixture(t);
+  db.exec(`INSERT INTO users VALUES(2,'同名','active');
+    INSERT INTO community_actions VALUES(1,'follow',2);
+    INSERT INTO identity_directory VALUES('band',2,'同名',''),('venue',2,'同名',''),('label',2,'同名','');
+    INSERT INTO org_follows VALUES(1,'venue',2),(1,'label',2),(1,'band',999);
+    INSERT INTO band_cheers VALUES(1,2,CURRENT_TIMESTAMP);`);
+  const read = async path => {
+    const response = await fetch(base + "/api/community/" + path);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const profile = () => read("person/1");
+  const page = offset => read("people/follows/1?includeOrganizations=1&offset=" + offset);
+  assert.equal((await profile()).follows, 3);
+  for (const following of [true, true]) {
+    const response = await fetch(base + "/api/community/organizations/band/2", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({following}),
+    });
+    assert.equal(response.status, 200);
+  }
+  assert.equal((await profile()).follows, 4);
+  assert.deepEqual((await page(0)).items.map(x => x.kind), ["band","label","user","venue"]);
+  assert.equal((await read("people/follows/1")).items.length, 1);
+  db.exec("INSERT INTO community_actions VALUES(1,'block',2)");
+  assert.equal((await profile()).follows, 3);
+  assert.equal((await page(0)).items.length, 3);
+  for (let i = 3; i <= 40; i++) {
+    db.prepare("INSERT INTO identity_directory VALUES('band',?,'同名','')").run(i);
+    db.prepare("INSERT INTO org_follows VALUES(1,'band',?)").run(i);
+  }
+  const first = await page(0), last = await page(40);
+  assert.equal(first.hasMore, true);
+  assert.equal(last.hasMore, false);
+  assert.equal(new Set([...first.items,...last.items].map(x=>x.kind+x.id)).size, 41);
+  assert.equal((await profile()).follows, 41);
+});
+
+test("signed-in listeners can interact without a phone, standalone posts remain gated", async t => {
+  const f = await fixture(t);
+  const root = await f.pub();
+  f.db.exec("DELETE FROM auth_identities");
+  await f.pub({},403);
+  const first = await f.pub({parent:root.id});
+  assert.equal(first.state,"public");
+  assert.equal((await f.pub({parent:root.id,replyTo:first.id})).state,"public");
+  assert.equal((await f.pub({quote:root.id})).state,"public");
+  await f.pub({quote:first.id},404);
+  f.risk="high";
+  assert.equal((await f.pub({parent:root.id})).state,"returned");
+  for (const kind of ["like","repost","save"]) {
+    for (const enabled of [true,true,false]) {
+      const res = await fetch(f.base+"/api/community/action", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({kind,target:root.id,enabled})
+      });
+      assert.equal(res.status,200);
+      const result=await res.json();
+      assert.ok(result.ok);
+      if(kind!=="save") assert.equal(result.count, Number(enabled));
+    }
+  }
 });

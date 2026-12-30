@@ -7,7 +7,7 @@ import { Avatar } from "../components/AccountAvatar";
 import { useResource } from "../hooks/useResource";
 import { useSession } from "../hooks/useSession";
 import { genres, genrePath } from "../genres/catalog";
-import { Bell, Search, Share } from "lucide-react";
+import { Bell, Search, Send, Share } from "lucide-react";
 
 const Claims=lazy(()=>import("./Claims").then(m=>({default:m.Claims})))
 type Person = {
@@ -16,6 +16,7 @@ type Person = {
   avatarUrl?: string;
   writer: number;
   following: number;
+  kind?: "user" | "band" | "label" | "venue";
 };
 type Profile = Person & {
   bio: string;
@@ -30,11 +31,11 @@ type Profile = Person & {
 const pill =
   "rounded-full border border-white/15 px-4 py-2 text-sm hover:border-orange-300";
 const field = "w-full rounded-xl border border-white/15 bg-white/5 p-3";
-export function ShareButton({ path }: { path: string }) {
+export function ShareButton({ path, compact }: { path: string; compact?: boolean }) {
   const [label, set] = useState("分享");
   return (
     <button
-      className="inline-flex items-center gap-2 text-sm text-white/65"
+      aria-label={label} className="inline-flex items-center gap-2 text-sm text-white/65"
       onClick={async () => {
         const url = new URL(path, location.origin).href;
         try {
@@ -42,6 +43,7 @@ export function ShareButton({ path }: { path: string }) {
           else {
             await navigator.clipboard.writeText(url);
             set("已复制");
+            window.setTimeout(()=>set("分享"),1800);
           }
         } catch (e) {
           if ((e as Error).name !== "AbortError")
@@ -49,8 +51,9 @@ export function ShareButton({ path }: { path: string }) {
         }
       }}
     >
-      <Share size={16} />
-      {label}
+      {compact ? <Send size={18}/> : <Share size={16} />}
+      {!compact && label}
+      {compact && label !== "分享" && <span role="status" className="absolute -translate-y-7 rounded bg-stone-800 px-2 py-1 text-xs">已复制</span>}
     </button>
   );
 }
@@ -335,12 +338,12 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
 export function People({ mode, id }: { mode: string; id: string }) {
   const { appToken } = useSession(),
     [offset, set] = useState(0);
-  const r = useResource<{ items: Person[] }>(
+  const r = useResource<{ items: Person[]; hasMore?: boolean }>(
     "/api/community/people/" +
       mode +
       "/" +
       (mode === "search" ? "0" : id) +
-      "?q=" +
+      (mode === "follows" ? "?includeOrganizations=1&q=" : "?q=") +
       encodeURIComponent(id) +
       "&offset=" +
       offset,
@@ -358,14 +361,18 @@ export function People({ mode, id }: { mode: string; id: string }) {
       {r.error ||
         r.value?.items.map((p) => (
           <Link
-            key={p.id}
+            key={(p.kind ?? "user") + p.id}
             className="flex gap-3 items-center py-3"
-            to={"/community/profile/" + p.id}
+            to={p.kind && p.kind !== "user" ? "/community/org" + p.kind + "/" + p.id : "/community/profile/" + p.id}
           >
             <span className="grid size-9 place-items-center rounded-full bg-white/10">
               <Avatar name={p.name} url={p.avatarUrl} />
             </span>
-            {p.name} {!!p.writer && " · 作者"}
+            <span className="min-w-0 break-words">{p.name}</span>
+            {mode === "follows" && <small className="ml-auto shrink-0 text-stone-400">
+              {{band:"乐队", venue:"场地", label:"厂牌", user:p.writer ? "作者" : "个人"}[p.kind ?? "user"]}
+            </small>}
+            {mode !== "follows" && !!p.writer && " · 作者"}
           </Link>
         ))}
       {r.value?.items.length === 0 && "暂无结果"}
@@ -374,7 +381,7 @@ export function People({ mode, id }: { mode: string; id: string }) {
           上一页
         </button>
       )}
-      {r.value?.items.length === 40 && (
+      {(r.value?.hasMore ?? r.value?.items.length === 40) && (
         <button className={pill} onClick={() => set(offset + 40)}>
           下一页
         </button>

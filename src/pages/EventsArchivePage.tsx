@@ -7,7 +7,7 @@ import { normalizeSearch, useCatalogSearch } from "../hooks/useCatalogSearch";
 import EventPoster from "../components/EventPoster";
 import type { Resource } from "../hooks/useResource";
 
-import { type ArchiveEvent, type LabelSummary, eventSearchText, getEventPath, getEventDateLabel, getEventPlaceLabel, getEventYears, getEventStatus, sortYearDesc, statusLabel, statusOptions } from "../lib/eventArchive";
+import { type ArchiveEvent, type LabelSummary, eventSearchText, getEventPath, getEventDateLabel, getEventPlaceLabel, getEventYears, getEventStatus, sortArchiveEvents, sortYearDesc, statusLabel, statusOptions } from "../lib/eventArchive";
 
 const emptyEvents: ArchiveEvent[] = [];
 
@@ -23,10 +23,10 @@ export default function EventsArchivePage({ resource }: { resource: Resource<{ e
   const year = params.get("year") || "all";
 
   const needle = useDeferredValue(normalizeSearch(query));
-  const index = useMemo(() => events.map(event => ({
+  const index = useMemo(() => sortArchiveEvents(events, year).map(event => ({
     event, years: getEventYears(event), status: getEventStatus(event), text: normalizeSearch(eventSearchText(event)),
     date: getEventDateLabel(event), place: getEventPlaceLabel(event)
-  })), [events]);
+  })), [events, year]);
 
   const labelOptions = useMemo(() => {
     const labels = new Map<number, LabelSummary>();

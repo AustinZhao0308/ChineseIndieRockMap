@@ -15,6 +15,7 @@ import {
   useNavigate,
 } from "react-router-dom";
 import {
+  Bookmark,
   Heart,
   MessageCircle,
   Repeat2,
@@ -56,6 +57,9 @@ type Item = {
   summary?: string;
   quote?: number;
   excerpt?: string;
+  liked: boolean;
+  saved: boolean;
+  reposted: boolean;
   likes: number;
   comments: number;
   reposts: number;
@@ -97,7 +101,266 @@ function displayTime(raw: string) {
   const date = new Date(raw.includes("T") ? raw : raw.replace(" ", "T") + "Z");
   return Number.isFinite(date.getTime()) ? clock.format(date) : raw;
 }
+type ComposeMode = "reply" | "repost";
+type ActionKind = "like" | "save" | "repost";
+
+const compactCount = new Intl.NumberFormat("zh-CN", {notation:"compact", maximumFractionDigits:1});
+function actionCount(n:number) {
+  return n > 0 ? compactCount.format(n) : null;
+}
+
+function Interactions({
+  item,
+  detail,
+  onReply,
+  added = 0,
+}: {
+  item: Item;
+  detail: boolean;
+  onReply?: () => void;
+  added?: number;
+}) {
+  const { appToken, user } = useSession();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [i, setItem] = useState(item);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [mode, setMode] = useState<ComposeMode | null>(null);
+  const [text, setText] = useState("");
+  const nonce = useRef("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const reply = mode === "reply";
+  const plain = !reply && !text.trim();
+  const limit = reply ? 300 : 500;
+  const count = Array.from(text).length;
+  const title = reply
+    ? "回复"
+    : plain
+      ? i.reposted
+        ? "取消转发"
+        : "转发"
+      : "发布引用";
+  function signedIn() {
+    if (appToken) return true;
+    navigate(
+      "/login?next=" + encodeURIComponent(location.pathname + location.search),
+    );
+    return false;
+  }
+  function open(next: ComposeMode) {
+    if (!signedIn()) return;
+    setMode(next);
+    setMessage("");
+    setText("");
+    nonce.current = crypto.randomUUID();
+  }
+  useEffect(() => {
+    if (mode) {
+      dialog.current?.showModal();
+      dialog.current?.querySelector("textarea")?.focus();
+    }
+  }, [mode]);
+  async function submit(kind?: ActionKind) {
+    if (busy || !signedIn()) return;
+    setBusy(true);
+    setMessage("");
+    const enabled =
+      kind === "like" ? !i.liked : kind === "save" ? !i.saved : !i.reposted;
+    const payload = kind
+      ? { kind, enabled, target: i.id }
+      : {
+          text: text.trim(),
+          nonce: nonce.current,
+          ...(reply
+            ? { parent: i.parent ?? i.id, replyTo: i.parent ? i.id : undefined }
+            : { quote: i.id }),
+        };
+    try {
+      const r = await fetch("/api/community/" + (kind ? "action" : "publish"), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + appToken,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await r.json().catch(() => null);
+      if (!r.ok || !(kind ? data?.ok : data?.id))
+        throw Error(data?.error || "没有提交成功，请重试");
+      dialog.current?.close();
+      if (kind === "like") setItem({ ...i, liked: enabled, likes: data.count });
+      else if (kind === "save") setItem({ ...i, saved: enabled });
+      else if (kind === "repost")
+        setItem({ ...i, reposted: enabled, reposts: data.count });
+      else if (data.state !== "public")
+        setMessage(data.state === "pending" ? "内容审核中" : "内容未通过审核");
+      else if (reply) {
+        if (!onReply) setItem({ ...i, comments: i.comments + 1 });
+        onReply?.();
+        if (!onReply) setMessage("已回复");
+      } else setMessage("已发布引用");
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "操作失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const note = message && (
+    <p role="status" className="text-sm text-orange-200">
+      {message}
+    </p>
+  );
+  return (
+    <>
+      <div
+        className={
+          "flex items-center gap-1 sm:gap-2 text-stone-400 text-xs tabular-nums [&_button]:inline-flex [&_button]:min-h-11 [&_button]:min-w-10 [&_button]:items-center [&_button]:gap-1.5 [&_button:hover]:text-orange-200 [&_svg]:size-[18px] " +
+          (i.parent ? "" : "mt-2")
+        }
+      >
+        <button
+          disabled={busy}
+          aria-label={i.liked ? "取消赞" : "点赞"}
+          aria-pressed={i.liked}
+          className={i.liked ? "text-red-400" : ""}
+          onClick={() => submit("like")}
+        >
+          <Heart fill={i.liked ? "currentColor" : "none"} />
+          {actionCount(i.likes)}
+        </button>
+        <button disabled={busy} aria-label="回复" onClick={() => open("reply")}>
+          <MessageCircle />
+          {!i.parent && actionCount(i.comments + added)}
+        </button>
+        {!i.parent && (
+          <>
+            <button
+              disabled={busy}
+              aria-label="转发"
+              aria-pressed={i.reposted}
+              className={i.reposted ? "text-orange-400" : ""}
+              onClick={() => open("repost")}
+            >
+              <Repeat2 />
+              {actionCount(i.reposts)}
+            </button>
+            <ShareButton compact path={"/community/item/" + i.id} />
+            <button
+              disabled={busy}
+              className={
+                "ml-auto justify-end " + (i.saved ? "text-orange-400" : "")
+              }
+              aria-label={i.saved ? "取消收藏" : "收藏"}
+              aria-pressed={i.saved}
+              onClick={() => submit("save")}
+            >
+              <Bookmark fill={i.saved ? "currentColor" : "none"} />
+            </button>
+          </>
+        )}
+      </div>
+      {detail && i.likes > 0 && (
+        <Link
+          className="text-xs text-stone-400"
+          to={"/community/likes/" + i.id}
+        >
+          {i.likes} 人赞过 ›
+        </Link>
+      )}
+      {!mode && note}
+      {detail && (
+        <button
+          className="mt-3 flex w-full items-center gap-3 rounded-full bg-white/[.055] py-2 px-3 text-sm text-stone-400"
+          onClick={() => open("reply")}
+        >
+          <span className="grid place-items-center bg-orange-300/10 text-orange-200 size-7 shrink-0 overflow-hidden rounded-full">
+            <Avatar name={user?.displayName || "我"} url={user?.avatarUrl} />
+          </span>
+          <span className="truncate">
+            {appToken ? "回复 " + i.author + "…" : "登录后回复…"}
+          </span>
+        </button>
+      )}
+      {mode && (
+        <dialog
+          ref={dialog}
+          onClose={() => setMode(null)}
+          aria-label={reply ? "回复" : "转发"}
+          onCancel={(e) => {
+            if (busy) e.preventDefault();
+          }}
+          className="m-auto max-h-[90dvh] w-[min(94vw,32rem)] rounded-3xl bg-[#201e1c] p-5 text-white shadow-xl backdrop:bg-black/65"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (count <= limit && (plain || text.trim()))
+                submit(plain ? "repost" : undefined);
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                disabled={busy}
+                className="text-sm text-stone-400"
+                onClick={() => dialog.current?.close()}
+              >
+                取消
+              </button>
+              <strong>{reply ? "写回复" : "转发"}</strong>
+              <button
+                disabled={busy || count > limit || (!plain && !text.trim())}
+                className="rounded-full bg-orange-500 px-4 py-2 text-sm font-semibold disabled:opacity-40"
+              >
+                {busy ? "提交中" : title}
+              </button>
+            </div>
+            <textarea
+              className="my-4 block w-full resize-none bg-transparent text-base outline-none"
+              rows={4}
+              disabled={busy}
+              aria-label={reply ? "回复内容" : "转发附言"}
+              placeholder={
+                reply
+                  ? "回复 " + i.author + "…"
+                  : i.reposted
+                    ? "写下想法来引用，或取消转发"
+                    : "写下想法，留空直接转发"
+              }
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                nonce.current = crypto.randomUUID();
+              }}
+            />
+            <div className="rounded-2xl border border-white/15 p-4 text-sm">
+              <div className="flex items-center gap-2 font-semibold">
+                <span className="grid place-items-center bg-orange-300/10 text-orange-200 size-6 overflow-hidden rounded-full">
+                  <Avatar name={i.author} url={i.avatarUrl} />
+                </span>
+                {i.author}
+              </div>
+              <p className="mt-2 line-clamp-3 text-stone-300">
+                {i.title || i.text}
+              </p>
+            </div>
+            <div className="mt-3 flex justify-end gap-3 text-xs text-stone-400">
+              {note}
+              <span className={count > limit ? "text-red-400" : ""}>
+                {count} / {limit}
+              </span>
+            </div>
+          </form>
+        </dialog>
+      )}
+    </>
+  );
+}
+
 function Entry({
+  onReply,
+  added,
   item: i,
   detail = false,
   comment = false,
@@ -105,8 +368,10 @@ function Entry({
   item: Item;
   detail?: boolean;
   comment?: boolean;
+  added?: number;
+  onReply?: () => void;
 }) {
-  const { user, adminToken } = useSession();
+  const { user, adminToken, appToken } = useSession();
   const avatarUrl =
     !adminToken && user?.id && user.id === i.userId
       ? user.avatarUrl
@@ -130,7 +395,12 @@ function Entry({
     </>
   );
   return (
-    <article className="flex gap-3 sm:gap-4 border-b border-white/[.09] py-5 sm:py-6 [overflow-wrap:anywhere]">
+    <article
+      className={
+        "flex gap-3 border-b border-white/[.09] [overflow-wrap:anywhere] " +
+        (comment ? "pt-4 pb-1" : "pt-5 pb-3 sm:gap-4")
+      }
+    >
       <span className="grid size-10 shrink-0 place-items-center rounded-full bg-orange-300/10 text-orange-200">
         {href ? (
           <Link
@@ -169,7 +439,7 @@ function Entry({
             {displayTime(i.created)}
           </time>
         </div>
-        {i.parent && i.parentPreview && (
+        {!comment && i.parent && i.parentPreview && (
           <Link
             className="block text-sm text-stone-400 my-2 pl-3 border-l-2 border-white/15"
             to={"/community/item/" + i.parent}
@@ -177,7 +447,7 @@ function Entry({
             {i.parentPreview}
           </Link>
         )}
-        {i.replyName && <small>回复 {i.replyName} </small>}
+        {i.replyName && <small>回复 @{i.replyName} </small>}
         {i.mention && (
           <Link
             className="text-orange-200"
@@ -203,8 +473,13 @@ function Entry({
             src={i.cover}
             loading={detail ? "eager" : "lazy"}
             decoding="async"
-            role="button" tabIndex={0} onKeyDown={e=>{if(e.key==="Enter")e.currentTarget.click()}}
-            onClick={()=>viewArtwork(i.cover!)} alt="文章封面"
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.click();
+            }}
+            onClick={() => viewArtwork(i.cover!)}
+            alt="文章封面"
           />
         )}
         {detail && i.article && <Body id={i.article} />}
@@ -215,8 +490,14 @@ function Entry({
               (i.images.length > 1 ? "grid-cols-2" : "justify-items-start")
             }
           >
-            {i.images.map((url,index) => (
-              <button type="button" key={url} aria-label={"查看配图 "+(index+1)} className="min-w-0 cursor-zoom-in" onClick={()=>viewArtwork(i.images,index,"动态配图")}>
+            {i.images.map((url, index) => (
+              <button
+                type="button"
+                key={url}
+                aria-label={"查看配图 " + (index + 1)}
+                className="min-w-0 cursor-zoom-in"
+                onClick={() => viewArtwork(i.images, index, "动态配图")}
+              >
                 <img
                   loading="lazy"
                   className={
@@ -270,32 +551,13 @@ function Entry({
             唱片 · {i.recordTitle} ↗
           </Link>
         )}
-        <div className="mt-4 flex gap-3 items-center text-stone-400 text-sm tabular-nums [&_a:hover]:text-orange-200 [&_button:hover]:text-orange-200 [&_svg]:size-[18px]">
-          <Link
-            className="flex gap-2 items-center"
-            to={"/community/likes/" + i.id}
-          >
-            <Heart size={16} />
-            {i.likes}
-          </Link>
-          {!comment && !i.parent && (
-            <>
-              <Link
-                className="flex items-center gap-2 text-sm text-stone-400"
-                state={{ fromFeed: true }}
-                to={"/community/item/" + (i.parent ?? i.id)}
-              >
-                <MessageCircle className="ml-3" size={16} />
-                {i.comments}
-                <Repeat2 className="ml-3" size={16} />
-                {i.reposts}
-              </Link>
-              <span className="ml-auto">
-                <ShareButton path={"/community/item/" + i.id} />
-              </span>
-            </>
-          )}
-        </div>
+        <Interactions
+          added={added}
+          key={i.id + ":" + appToken + ":" + i.created}
+          item={i}
+          detail={detail}
+          onReply={onReply}
+        />
       </div>
     </article>
   );
@@ -308,6 +570,9 @@ export default function Community() {
   const navigate = useNavigate();
   const cursor = Number(params.get("before")) || 0;
   const detail = mode === "item";
+  const [updated, refresh] = useState<{ feed?: Feed; count: number }>({
+    count: 0,
+  });
   const special = ["inbox", "fans", "follows", "likes"].includes(mode);
   const feed = useResource<Feed>(
     special
@@ -320,6 +585,10 @@ export default function Community() {
           (detail ? 0 : cursor),
     appToken,
   );
+  const revision = updated.feed === feed.value ? updated.count : 0;
+  function replied() {
+    refresh({ feed: feed.value, count: revision + 1 });
+  }
   const tabs = [
     ["latest", "动态"],
     ...(appToken ? [["following", "关注"]] : []),
@@ -423,7 +692,13 @@ export default function Community() {
                 topics
               ) : feed.value?.items.length ? (
                 feed.value.items.map((i) => (
-                  <Entry key={i.id} item={i} detail={detail} />
+                  <Entry
+                    key={i.id}
+                    item={i}
+                    detail={detail}
+                    added={revision}
+                    onReply={detail ? replied : undefined}
+                  />
                 ))
               ) : (
                 <p className="py-16 text-center text-stone-400">
@@ -439,8 +714,24 @@ export default function Community() {
             )}
             {detail && !!feed.value?.items.length && (
               <>
-                <h3 className="mt-5 font-bold">评论</h3>
-                <Pages key={value + ":" + cursor + ":" + (appToken ?? "")} mode="comments" id={Number(value)} initial={cursor}/>
+                <h3 className="border-b border-white/10 py-3 text-sm font-semibold">
+                  回复 <span className="ml-1 tabular-nums text-stone-400">{feed.value.items[0].comments + revision}</span>
+                </h3>
+                <Pages
+                  onReply={replied}
+                  key={
+                    revision +
+                    ":" +
+                    value +
+                    ":" +
+                    cursor +
+                    ":" +
+                    (appToken ?? "")
+                  }
+                  mode="comments"
+                  id={Number(value)}
+                  initial={revision ? 0 : cursor}
+                />
               </>
             )}
             {next && (
@@ -449,13 +740,15 @@ export default function Community() {
               </Link>
             )}
           </div>
-          <footer className="py-6 text-center text-xs text-stone-400">
-            {download ? (
-              <a href={download}>下载猫啤 App，发动态、参与讨论 ↗</a>
-            ) : (
-              "发动态、参与讨论，请使用猫啤 App"
-            )}
-          </footer>
+          {!detail && (
+            <footer className="py-6 text-center text-xs text-stone-400">
+              {download ? (
+                <a href={download}>下载猫啤 App，发布新动态 ↗</a>
+              ) : (
+                "发布新动态，请使用猫啤 App"
+              )}
+            </footer>
+          )}
         </section>
         {sideTopics && (
           <aside className="mt-[5rem] hidden rounded-2xl border border-white/10 bg-[#171412] px-5 pt-5 lg:block">
@@ -471,7 +764,7 @@ export default function Community() {
     </main>
   );
 }
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 type Org = {
   kind: string;
   id: number;
@@ -508,7 +801,15 @@ function OrgMatches({ query }: { query: string }) {
     </div>
   );
 }
-function OrgHeader({ kind, id, embedded }: { kind: string; id: string; embedded?: boolean }) {
+function OrgHeader({
+  kind,
+  id,
+  embedded,
+}: {
+  kind: string;
+  id: string;
+  embedded?: boolean;
+}) {
   const { appToken } = useSession();
   const url = "/api/community/organizations/" + kind + "/" + Number(id);
   const { value: o, error, retry } = useResource<Org>(url, appToken);
@@ -561,41 +862,133 @@ function OrgHeader({ kind, id, embedded }: { kind: string; id: string; embedded?
         )}
       </div>
       {problem && <p role="alert">{problem}</p>}
-      {!embedded && <nav className="flex gap-5 mt-5 text-sm">
-        <Link to={kind === "band" ? "/bands/"+id : kind === "venue" ? "/?map=venues."+id : "/labels/"+encodeURIComponent(o.username ?? "")}>资料与演出</Link>
-        <span className="text-orange-200">官方动态</span>
-        {kind === "band" && <Link to={"/community/band/"+id}>乐迷讨论</Link>}
-      </nav>}
+      {!embedded && (
+        <nav className="flex gap-5 mt-5 text-sm">
+          <Link
+            to={
+              kind === "band"
+                ? "/bands/" + id
+                : kind === "venue"
+                  ? "/?map=venues." + id
+                  : "/labels/" + encodeURIComponent(o.username ?? "")
+            }
+          >
+            资料与演出
+          </Link>
+          <span className="text-orange-200">官方动态</span>
+          {kind === "band" && (
+            <Link to={"/community/band/" + id}>乐迷讨论</Link>
+          )}
+        </nav>
+      )}
     </header>
   );
 }
 
-function Pages({mode,id,initial=0}:{mode:string;id:number;initial?:number}) {
-  const {appToken}=useSession();
-  const [cursor,move]=useState(initial);
-  const [before,keep]=useState<Item[]>([]);
-  const {value,loading,error,retry}=useResource<Feed>(`/api/community/list/${mode}/${id}/${cursor}`,appToken);
-  const items=[...new Map([...before,...(value?.items??[])].map(i=>[i.id,i])).values()];
-  return <>
-    {items.map(i=><Entry key={i.id} item={i} comment={mode==="comments"}/>)}
-    {loading ? <p role="status">加载中…</p> : error ? <button onClick={retry}>{error} · 重试</button> :
-      !items.length ? <p className="py-4 opacity-60">{mode==="comments"?"暂无评论":"暂无内容"}</p> :
-      value?.next ? <button className="block w-full py-5 text-center" onClick={()=>{keep(items);move(value.next!)}}>查看更多</button> : null}
-  </>;
+function Pages({
+  mode,
+  id,
+  initial = 0,
+  onReply,
+}: {
+  mode: string;
+  id: number;
+  initial?: number;
+  onReply?: () => void;
+}) {
+  const { appToken } = useSession();
+  const [cursor, move] = useState(initial);
+  const [before, keep] = useState<Item[]>([]);
+  const { value, loading, error, retry } = useResource<Feed>(
+    `/api/community/list/${mode}/${id}/${cursor}`,
+    appToken,
+  );
+  const items = [
+    ...new Map(
+      [...before, ...(value?.items ?? [])].map((i) => [i.id, i]),
+    ).values(),
+  ];
+  return (
+    <>
+      {items.map((i) => (
+        <Entry
+          key={i.id}
+          item={i}
+          comment={mode === "comments"}
+          onReply={onReply}
+        />
+      ))}
+      {loading ? (
+        <p role="status">加载中…</p>
+      ) : error ? (
+        <button onClick={retry}>{error} · 重试</button>
+      ) : !items.length ? (
+        <p className="py-4 opacity-60">
+          {mode === "comments" ? "还没有回复" : "暂无内容"}
+        </p>
+      ) : value?.next ? (
+        <button
+          className="block w-full py-5 text-center"
+          onClick={() => {
+            keep(items);
+            move(value.next!);
+          }}
+        >
+          查看更多
+        </button>
+      ) : null}
+    </>
+  );
 }
 
-export function OrganizationSections({kind,id,children}:{kind:string;id?:number;children:React.ReactNode}) {
-  const [section,select]=useState("");
-  const {appToken}=useSession();
+export function OrganizationSections({
+  kind,
+  id,
+  children,
+}: {
+  kind: string;
+  id?: number;
+  children: React.ReactNode;
+}) {
+  const [section, select] = useState("");
+  const { appToken } = useSession();
   if (!id) return <>{children}</>;
-  return <>
-    <nav className="my-4 flex gap-5 border-b border-current/15 text-sm" aria-label="主页内容">
-      {[["","资料与演出"],["org"+kind,"官方动态"],...(kind==="band"?[["band","乐迷讨论"]]:[])].map(([mode,label])=>
-        <button key={mode} aria-pressed={section===mode} className={"py-3 border-b-2 "+(section===mode?"border-orange-500 font-bold":"opacity-65 border-transparent")} onClick={()=>select(mode)}>{label}</button>)}
-    </nav>
-    {!section ? children : <div className="max-w-2xl rounded-2xl bg-[#171412] px-5 text-white">
-      {section==="org"+kind && <OrgHeader kind={kind} id={String(id)} embedded/>}
-      <Pages key={section+id+(appToken??"")} mode={section} id={id}/>
-    </div>}
-  </>;
+  return (
+    <>
+      <nav
+        className="my-4 flex gap-5 border-b border-current/15 text-sm"
+        aria-label="主页内容"
+      >
+        {[
+          ["", "资料与演出"],
+          ["org" + kind, "官方动态"],
+          ...(kind === "band" ? [["band", "乐迷讨论"]] : []),
+        ].map(([mode, label]) => (
+          <button
+            key={mode}
+            aria-pressed={section === mode}
+            className={
+              "py-3 border-b-2 " +
+              (section === mode
+                ? "border-orange-500 font-bold"
+                : "opacity-65 border-transparent")
+            }
+            onClick={() => select(mode)}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+      {!section ? (
+        children
+      ) : (
+        <div className="max-w-2xl rounded-2xl bg-[#171412] px-5 text-white">
+          {section === "org" + kind && (
+            <OrgHeader kind={kind} id={String(id)} embedded />
+          )}
+          <Pages key={section + id + (appToken ?? "")} mode={section} id={id} />
+        </div>
+      )}
+    </>
+  );
 }

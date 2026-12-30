@@ -36,6 +36,10 @@ const handle =
       else next(e);
     }
   };
+// An organization can be followed before anybody claims its page.
+export const followedOrganizations = `FROM org_follows f
+  JOIN identity_directory d ON d.kind=f.kind AND d.id=f.target`;
+
 export function community(
   app: Express,
   db: Database.Database,
@@ -542,7 +546,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         identities: affiliations(id),
         genres: JSON.parse(p.genres || "[]"),
         fans: count(true),
-        follows: count(false),
+        follows: count(false) + one(`SELECT count(*) n ${followedOrganizations} WHERE f.user_id=?`, id).n,
         bands: p.showBands
           ? all(
               "SELECT b.id,b.name FROM band_cheers c JOIN bands b ON c.band_id=b.id WHERE c.user_id=? ORDER BY c.created_at DESC LIMIT 30",
@@ -645,12 +649,17 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
             : kind === "fans"
               ? "u.id IN (SELECT user_id FROM community_actions WHERE kind='follow' AND target=@id)"
               : "u.id IN (SELECT target FROM community_actions WHERE kind='follow' AND user_id=@id)";
-      res.json({
-        items: all(
-          `SELECT ${personFields} ${peopleFrom} WHERE ${visiblePerson} AND ${where} ORDER BY u.id DESC LIMIT 40 OFFSET @offset`,
-          { me, id, q, offset },
-        ),
-      });
+      // Older clients treat every ID as a user. Only return other types to aware clients.
+      const mixed = kind === "follows" && req.query.includeOrganizations === "1";
+      const people = `SELECT ${personFields} ${peopleFrom} WHERE ${visiblePerson} AND ${where}`;
+      const sql = mixed ? `SELECT person.*, 'user' kind FROM (${people}) person
+        UNION ALL
+        SELECT d.id,d.name,NULL avatarUrl,0 writer,
+          EXISTS(SELECT 1 FROM org_follows mine WHERE mine.user_id=@me AND mine.kind=d.kind AND mine.target=d.id) following,d.kind
+        ${followedOrganizations} WHERE f.user_id=@id
+        ORDER BY name COLLATE NOCASE,kind,id` : people + " ORDER BY u.id DESC";
+      const items = all(sql + " LIMIT 41 OFFSET @offset", { me, id, q, offset });
+      res.json({ items: items.slice(0, 40), hasMore: items.length > 40 });
     }),
   );
   app.get(
@@ -885,9 +894,13 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
     ...write,
     handle(async (req, res) => {
       const u = uid(req);
-      if (!phone(u)) fail("绑定并验证手机号后才能发布", 403);
+
       const { event, record, mention, replyTo } = req.body || {};
       const { parent, quote, band, images = [], nonce } = req.body || {};
+      // Only standalone posts require a verified number. Linked posts still
+      // pass the same visibility, rate limit and moderation checks below.
+      const standalone = !parent && !quote;
+      if (standalone && !phone(u)) fail("绑定并验证手机号后才能发布", 403);
       const text = clean(req.body?.text),
         topic = clean(req.body?.topic).replace(/^#+/, "");
       if (tooLong(topic,40)) fail("话题不能超过 40 个字符");
@@ -934,7 +947,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         );
       }
       if (duplicate()) return res.json(duplicate());
-      if (!active(u) || !phone(u)) fail("请重新验证账号", 403);
+      if (!active(u) || (standalone && !phone(u))) fail("请重新验证账号", 403);
       if (parent || quote) {
         const original = publicItem(parent || quote);
         if (!original || hidden(u, original.user_id)) fail("原帖不可见", 404);
@@ -1036,7 +1049,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
               parent || quote ? publicItem(parent || quote) : null;
             if (
               !active(u) ||
-              !phone(u) ||
+              (standalone && !phone(u)) ||
               ((parent || quote) && (!original || hidden(u, original.user_id)))
             )
               next = "账号或原帖状态变化";
@@ -1143,8 +1156,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
           (p.parent && kind !== "like")
         )
           fail("无效操作");
-        if (enabled && ["repost", "like"].includes(kind) && !phone(u))
-          fail("请先绑定并验证手机号", 403);
+
       }
       run(
         enabled
@@ -1574,7 +1586,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
               if (
                 kind === "allow" &&
                 (!active(c.user_id) ||
-                  !phone(c.user_id) ||
+                  (!c.parent && !c.quote && !phone(c.user_id)) ||
                   (c.parent && !publicItem(c.parent)) ||
                   (c.quote && !publicItem(c.quote)))
               )

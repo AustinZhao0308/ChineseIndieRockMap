@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { ResetLink } from "../components/PasswordRecovery";
 import { adminFetch } from "../lib/adminFetch";
 import { useSession } from "../hooks/useSession";
@@ -8,6 +9,9 @@ import { Search } from "lucide-react";
 type AppUser = {
   id: number;
   nickname: string;
+  followedPeople: number;
+  followedOrgs: number;
+  fans: number;
   lastSeen: number | null;
   username: string | null;
   activity: { days: number; web: number; ios: number };
@@ -357,7 +361,12 @@ export default function AdminAppUsers({
                     scope="row"
                     className="wrap-anywhere px-2.5 py-3 font-medium text-white sm:px-4"
                   >
-                    {user.nickname}
+                    <Link to={"/community/profile/" + user.id} className="hover:text-orange-200 hover:underline">{user.nickname}</Link>
+                    <div className="mt-1 text-xs font-normal text-white/60">
+                      {language === "zh"
+                        ? `关注 ${user.followedPeople + user.followedOrgs}（个人 ${user.followedPeople} · 机构 ${user.followedOrgs}） · 粉丝 ${user.fans}`
+                        : `Following ${user.followedPeople + user.followedOrgs} (${user.followedPeople} people · ${user.followedOrgs} organizations) · Followers ${user.fans}`}
+                    </div>
                     {user.username && user.username !== user.nickname && (
                       <span className="ml-2 text-xs text-white/50">
                         @{user.username}

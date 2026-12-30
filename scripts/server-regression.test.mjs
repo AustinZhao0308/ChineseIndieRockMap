@@ -646,8 +646,6 @@ test('community gates writes, moderates images, preserves author isolation and p
   const first=await pub({nonce,topic:'听歌'});
   assert.equal((await pub({nonce})).id,first.id);
   assert.equal((await list('topic','听歌')).items[0].id,first.id);
-  await send('/community/publish',b.token,{parent:first.id,text:'reply',nonce:randomUUID()},403);
-  await send('/community/action',b.token,{kind:'repost',enabled:true,target:first.id},403);
   await send('/community/action',b.token,{kind:'follow',enabled:true,target:a.id});
   assert.equal((await list('following',0,b.token)).items[0].id,first.id);
   await pub({parent:first.id});
@@ -992,8 +990,18 @@ test('only approved members can sign posts, separate organization feeds and foll
   assert.equal((await list('originals',id)).length,0);
   await post(path,{following:true});
   assert.equal((await request(path,{token})).following,1);
+  const follows = '/community/people/follows/'+id;
+  assert.equal((await request('/community/person/'+id,{token})).follows,1);
+  assert.equal((await request(follows,{token})).items.length,0);
+  const mixed = await request(follows+'?includeOrganizations=1',{token});
+  assert.deepEqual(mixed.items.map(x=>[x.kind,x.id,x.name]),[['band',org.id,org.name]]);
+  assert.equal(mixed.hasMore,false);
+  const stats=(await request('/admin/app-users?q='+id,{token:admin})).users.find(u=>u.id===id);
+  assert.equal(stats.followedOrgs,1);
+  assert.equal(stats.followedPeople,0);
   assert.equal((await list('following',0,token))[0].id,item);
   await post(path,{following:false});
+  assert.equal((await request('/community/person/'+id,{token})).follows,0);
   assert.equal((await list('following',0,token)).length,0);
   await post('/moderation',{kind:'grant',id},200,admin);
   const article=await post('/studio/posts',{title:'现场笔记',summary:'演出',body:'<p>正文</p>',identity:org,status:'published'});

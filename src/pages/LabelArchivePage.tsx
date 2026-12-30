@@ -6,7 +6,7 @@ import { ArrowLeft, CalendarDays, MapPin, Ticket } from "lucide-react";
 import EventPoster from "../components/EventPoster";
 import type { Resource } from "../hooks/useResource";
 
-import { type ArchiveEvent, type LabelSummary, getEventPath, getEventDateLabel, getEventPlaceLabel, getEventYear, getEventStatus, sortYearDesc, statusLabel } from "../lib/eventArchive";
+import { type ArchiveEvent, type LabelSummary, getEventPath, getEventDateLabel, getEventPlaceLabel, getEventYear, getEventStatus, sortArchiveEvents, sortYearDesc, statusLabel } from "../lib/eventArchive";
 
 const emptyEvents: ArchiveEvent[] = [];
 function RecapLink({ event }: { event: ArchiveEvent }) {
@@ -33,7 +33,7 @@ export default function LabelArchivePage({ resource }: { resource: Resource<Labe
   const events = value?.events ?? emptyEvents;
 
   const groupedEvents = useMemo(() => {
-    const groups = events.reduce<Record<string, ArchiveEvent[]>>((acc, event) => {
+    const groups = sortArchiveEvents(events).reduce<Record<string, ArchiveEvent[]>>((acc, event) => {
       const year = getEventYear(event);
       acc[year] = acc[year] || [];
       acc[year].push(event);

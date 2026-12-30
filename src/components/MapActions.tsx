@@ -6,7 +6,8 @@ import { useResource } from "../hooks/useResource";
 import { copyText } from "../lib/copyText";
 import { mapShareUrl } from "../lib/shareUrl";
 import { linkPlatforms, orderBandLinks, type CatalogLink } from "../lib/releases";
-import { getEventDateLabel, getEventPath, getEventStatus, relatedEvent, getEventYear, statusLabel, type ArchiveEvent } from "../lib/eventArchive";
+import EventPoster from "./EventPoster";
+import { sortArchiveEvents, getEventDateLabel, getEventPath, getEventStatus, relatedEvent, getEventYear, statusLabel, type ArchiveEvent } from "../lib/eventArchive";
 
 const action = "inline-flex items-center justify-center gap-2 px-4 min-h-11 rounded-full text-sm font-medium border border-white/15 text-white hover:bg-white/10";
 const primary = "inline-flex items-center justify-center gap-2 px-4 min-h-11 rounded-full text-sm font-semibold bg-[#ff733b] text-black hover:bg-orange-300";
@@ -78,21 +79,42 @@ export function MapActions({ item, links }: { item: Band | Venue; links?: Catalo
   </section>;
 }
 
+const posterLimit = 3;
+
 export function RelatedShows({ kind, id }: { kind: "band" | "venue"; id: string | number }) {
+  const [expanded, setExpanded] = useState(false);
   const state = useResource<{ events: ArchiveEvent[] }>("/api/events/archive");
   if (state.error) return <button onClick={state.retry} className="text-sm text-orange-200">重新加载相关演出</button>;
-  const events = state.value?.events?.map(event => relatedEvent(event, kind, id))
-    .filter(Boolean);
-  if (!events?.length) return null;
-  return <section>
-    <h3 className="text-sm text-white/60 mb-2">相关演出</h3>
-    {events.map(event => <Link key={event.id} to={getEventPath(event)}
-      className="flex items-center gap-2 py-3 border-b border-white/10 text-white hover:text-orange-300">
-      <span className="flex-1 min-w-0">
-        <span className="block text-xs text-white/60 mb-1">{statusLabel(getEventStatus(event))} · {[getEventYear(event), getEventDateLabel(event)].filter(Boolean).join(" / ")}</span>
-        {event.title}
-      </span>
-      <ArrowUpRight size={16} className="shrink-0"/>
-    </Link>)}
+  const events = sortArchiveEvents((state.value?.events ?? [])
+    .map(event => relatedEvent(event, kind, id))
+    .filter((event): event is ArchiveEvent => event !== null));
+  if (!events.length) return null;
+  const visible = expanded ? events : events.slice(0, posterLimit);
+  return <section aria-label="相关演出">
+    <div className="flex items-center justify-between gap-2 mb-3">
+      <h3 className="text-sm font-medium text-white/65">相关演出</h3>
+      {events.length > posterLimit && <button type="button" aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+        className="inline-flex items-center gap-1 text-sm text-orange-200 py-2 -my-1 hover:text-orange-100">
+        {expanded ? "收起" : `查看全部 ${events.length} 场`}
+        <ChevronDown size={15} aria-hidden className={expanded ? "rotate-180" : ""}/>
+      </button>}
+    </div>
+    <div className="grid grid-cols-3 gap-2 sm:gap-3">
+      {visible.map(event => {
+        const poster = (event.stops?.length === 1 && event.stops[0].poster_url) || event.image_url;
+        const status = getEventStatus(event);
+        return <Link key={event.id} to={getEventPath(event)} title={event.title}
+          className="group min-w-0 rounded-lg text-white hover:text-orange-200">
+          <EventPoster src={poster} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+            className="aspect-[3/4] w-full rounded-lg bg-black/30 object-contain ring-1 ring-white/10 group-hover:ring-orange-200/60"/>
+          <span className="mt-2 line-clamp-2 text-xs font-medium sm:text-sm">{event.title}</span>
+          <span className="mt-1 block text-[11px] text-white/60 sm:text-xs">
+            {status && status !== "ended" && <span className="mr-1 text-orange-200">{statusLabel(status)}</span>}
+            {[getEventYear(event), getEventDateLabel(event)].filter(Boolean).join(" / ")}
+          </span>
+        </Link>;
+      })}
+    </div>
   </section>;
 }

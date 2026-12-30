@@ -14,6 +14,7 @@ type ArchiveStop = {
   recap_photos?: { title?: string; image_url: string; caption?: string }[];
   label?: string;
   start_at?: string;
+  poster_url?: string;
   venue?: {
     name?: string;
     name_zh?: string;
@@ -77,11 +78,26 @@ export const getEventYears = (event: ArchiveEvent) => {
 // A cross-year tour has one archive home, but can be found by any year it visits.
 export const getEventYear = (event: ArchiveEvent) => getEventYears(event)[0];
 
+const chinaDay = (time: number) => Math.floor((time + 8 * 3600000) / 86400000);
+
 export function isPastEventStop(value?: string, now = Date.now()) {
   const start = stopTime(value);
   if (!Number.isFinite(start) || start < minTimestamp) return false;
-  const chinaDay = (time: number) => Math.floor((time + 8 * 3600000) / 86400000);
   return chinaDay(start) < chinaDay(now);
+}
+
+// Match the App: next show first, then the most recent archive. A tour occupies one row.
+export function sortArchiveEvents(events: ArchiveEvent[], year = "all", now = Date.now()) {
+  const today = chinaDay(now);
+  return events.map(event => {
+    const dates = eventDates(event).filter(time =>
+      time >= minTimestamp && (year === "all" || yearFormat.format(time) === year));
+    const upcoming = dates.filter(time => chinaDay(time) >= today);
+    if (upcoming.length) return { event, group: 0, order: Math.min(...upcoming) };
+    if (dates.length) return { event, group: 1, order: -Math.max(...dates) };
+    return { event, group: 2, order: 0 };
+  }).sort((a, b) => a.group - b.group || a.order - b.order || a.event.title.localeCompare(b.event.title, "zh-Hans-CN"))
+    .map(item => item.event);
 }
 
 export function getEventStatus(event: ArchiveEvent, now = Date.now()) {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildDirectory, patchBand } from "../src/lib/provinceDirectory.ts";
 import { provinceData } from "../src/data.ts";
-import { eventSearchText, getEventDateLabel, getEventPlaceLabel, getEventStatus, getEventYear, getEventYears, isPastEventStop, sortYearDesc, stopTime } from "../src/lib/eventArchive.ts";
+import { eventSearchText, getEventDateLabel, getEventPlaceLabel, getEventStatus, getEventYear, getEventYears, isPastEventStop, sortArchiveEvents, sortYearDesc, stopTime } from "../src/lib/eventArchive.ts";
 
 const city = { province_id: "Zhejiang", province_zh: "浙江省", city_id: "Hangzhou", city_zh: "杭州市" };
 const band = { ...city, id: 9, name_zh: "测试", band_id: "old-name", cheerCount: 7 };
@@ -131,4 +131,19 @@ test("saving or closing one tab leaves another editor's local draft intact", () 
   shared.setItem("article", "changed elsewhere");
   a.clearSaved();
   assert.equal(shared.getItem("article"), "changed elsewhere");
+});
+
+test("archive uses venue dates, next stops and most recent past stops instead of insertion order", () => {
+  const show = (id, ...dates) => ({ id, title: String(id), stops: dates.map(start_at => ({ start_at })) });
+  const events = [
+    show(99, "2024-01-01"), show(98, "invalid"), show(97, "2027-01-09"),
+    show(6, "2026-12-28", "2026-12-03"), show(5, "2026-12-29"),
+    show(4, "2027-01-02", "2026-12-26"), show(3, "2026-12-30 20:00"),
+    show(2, "2026-12-29T17:00:00Z"), show(1),
+  ];
+  const now = Date.parse("2026-12-30T12:00:00+08:00");
+  const ids = year => sortArchiveEvents(events, year, now).map(e => e.id);
+  assert.deepEqual(ids("all"), [2, 3, 4, 97, 5, 6, 99, 1, 98]);
+  assert.deepEqual(ids("2026").slice(0, 5), [2, 3, 5, 6, 4]);
+  assert.equal(events[0].id, 99);
 });

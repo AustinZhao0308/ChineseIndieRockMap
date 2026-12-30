@@ -197,7 +197,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, o
               {main && <MapActions item={main} links={links}/>}
               <OrganizationSections kind="venue" id={main && !embedded && !("genre" in main) ? main.dbId : undefined}>
               {works}
-              {main && !embedded && <RelatedShows kind={"genre" in main ? "band" : "venue"} id={main.id}/>}
+              {main && !embedded && <RelatedShows key={("genre" in main ? "band:" : "venue:") + main.id} kind={"genre" in main ? "band" : "venue"} id={main.id}/>}
               {item.intro && <div>
                 <h3 className="text-sm text-white/60 uppercase tracking-widest mb-3 flex items-center gap-2">
                   {"genre" in item ? <Disc size={16} /> : <Info size={16} />}

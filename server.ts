@@ -20,7 +20,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { phoneAuth, aliyunSMS } from "./server/phoneAuth";
 import { claims } from './server/claims';
-import { community } from './server/community';
+import { community, followedOrganizations } from './server/community';
 import sanitizeHtml from 'sanitize-html';
 import {
   changedMapKeys, fieldsFor, isLegacyLink, isSubmissionKind, mapEntrySnapshot, sameSubmissionLinks,
@@ -1673,6 +1673,11 @@ const listAdminAppUsers = db.prepare(`
   SELECT
     users.id,
     users.display_name AS nickname,
+    (SELECT count(*) FROM community_actions f JOIN users u ON u.id=f.target AND u.status='active'
+      WHERE f.user_id=users.id AND f.kind='follow') followedPeople,
+    (SELECT count(*) ${followedOrganizations} WHERE f.user_id=users.id) followedOrgs,
+    (SELECT count(*) FROM community_actions f JOIN users u ON u.id=f.user_id AND u.status='active'
+      WHERE f.target=users.id AND f.kind='follow') fans,
     (SELECT max(seen) FROM login_sessions WHERE principal='user:'||users.id) lastSeen,
     (SELECT username FROM password_credentials WHERE user_id=users.id) username,
     EXISTS(SELECT 1 FROM auth_identities WHERE user_id=users.id AND provider='phone') hasPhone,
