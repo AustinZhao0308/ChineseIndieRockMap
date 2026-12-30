@@ -61,6 +61,7 @@ export default function SiteNav() {
   };
   const retryAccount = failed && <button type="button" className="py-2 text-sm text-white/70" onClick={retry}>重试加载账号</button>;
 
+  const bindPhone = appToken && user?.phoneEnabled && !user.hasPhoneIdentity ? <Link className="text-sm text-orange-300 whitespace-nowrap" onClick={()=>setIsMenuOpen(false)} to={"/login?mode=bind&next="+encodeURIComponent(pathname)}>绑定手机</Link> : null;
   const displayName = user?.displayName || user?.username || "";
   const avatarText = Array.from(displayName.trim())[0]?.toUpperCase() || "C";
   const avatar = (sizeClass: string) => user?.logoUrl ? (
@@ -131,6 +132,7 @@ export default function SiteNav() {
           {retryAccount}
           {user && (
             <div className="ml-1 flex shrink-0 items-center gap-2 border-l border-white/[0.08] pl-3">
+              {bindPhone}
               <Link to={isAdmin ? "/admin" : isLabel ? "/label-workspace" : "/"} className="flex items-center gap-2 text-white/76 transition-colors hover:text-white">
                 {avatar("h-7 w-7")}
                 <span title={displayName} className="max-w-28 truncate text-sm font-medium">{displayName}</span>
@@ -167,7 +169,7 @@ export default function SiteNav() {
           {user && (
             <div className="mb-2 flex items-center gap-3 border-b border-white/[0.055] pb-4 text-white">
               {avatar("h-8 w-8")}
-              <span className="min-w-0 wrap-anywhere text-sm">{displayName}</span>
+              <span className="min-w-0 wrap-anywhere text-sm">{displayName}</span>{bindPhone}
             </div>
           )}
           {links.map(item => {

@@ -1,4 +1,5 @@
-import { changeSession } from "../hooks/useSession";
+import PhoneForm from "./PhoneForm";
+import { changeSession, useSession } from "../hooks/useSession";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, KeyRound } from "lucide-react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -24,6 +25,17 @@ export default function LoginPage() {
   // The previous entry already contains the province and selected public
   // item. Return to it without issuing a like on the listener's behalf.
   const fromMap = location.state?.fromMap === true && /^\/(?:\?|$)/.test(next) && window.history.state?.idx > 0;
+  const {appToken,adminToken,user}=useSession();
+  const [available,setAvailable]=useState(false);
+  const [phone,setPhone]=useState(false);
+  const binding=!workspace && !!appToken && searchParams.get("mode")==="bind";
+  useEffect(()=>{
+    if(workspace||appToken||adminToken)return;
+    const c=new AbortController();
+    fetch("/api/auth/phone/status",{signal:c.signal}).then(r=>r.json()).then(v=>setAvailable(v.enabled===true)).catch(()=>{});
+    return ()=>c.abort();
+  },[workspace,appToken,adminToken]);
+  const showPhone=!workspace && !appToken && !adminToken && available;
   const register = !workspace && mode === "register";
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
@@ -122,11 +134,14 @@ export default function LoginPage() {
               <KeyRound size={20} />
             </div>
             <div>
-              <h1 className="text-2xl font-serif">{register ? "注册账号" : "登录"}</h1>
+              <h1 className="text-2xl font-serif">{binding?"绑定手机号":phone&&showPhone?"手机号登录":register ? "注册账号" : "登录"}</h1>
               <p className="mt-1 text-sm text-white/60">{workspace ? "请使用管理员或厂牌账号登录。" : register ? "注册后可在地图和猫啤 App 登录。" : "地图与猫啤 App 共用账号。"}</p>
             </div>
           </div>
 
+          {showPhone && <button className="mt-5 text-orange-300 text-sm" disabled={isSubmitting} onClick={()=>{setPhone(!phone);setMode("login");setError("")}}>{phone?"使用账号密码":"使用手机号登录"}</button>}
+          {binding && !user?.phoneEnabled ? <p className="mt-5">当前暂不可绑定手机号。</p> : binding && user?.hasPhoneIdentity ? <p className="mt-5">已绑定手机号</p> : binding || (phone&&showPhone) ?
+            <PhoneForm key={appToken||"login"} binding={binding} done={()=>fromMap?navigate(-1):navigate(next,{replace:true})}/> : <>
           <form onSubmit={submit} className="mt-8">
             <label className="block">
               <span className="text-xs text-white/65">用户名</span>
@@ -172,6 +187,7 @@ export default function LoginPage() {
               {workspace ? "听众登录" : "管理员和厂牌登录"}
             </Link>
           </div>}
+          </>}
         </section>
       </main>
     </div>

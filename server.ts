@@ -1,3 +1,5 @@
+import {createSessions} from './server/sessions';
+import {metrics} from './server/metrics';
 import { selectedGenres } from "./src/genres/selection";
 import { mapShareUrl, siteOrigin } from "./src/lib/shareUrl";
 import compression from "compression";
@@ -14,6 +16,7 @@ import { createServer as createViteServer } from 'vite';
 import { createPublicKey, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { phoneAuth, aliyunSMS } from "./server/phoneAuth";
 import { community } from './server/community';
 import sanitizeHtml from 'sanitize-html';
 import {
@@ -95,7 +98,7 @@ const adminLoginRateLimit = rateLimit(10, 10 * 60 * 1000);
 const appLoginRateLimit = rateLimit(10, 10 * 60 * 1000);
 const authenticatedMutationRateLimit = rateLimit(60, 60 * 1000);
 
-app.set('trust proxy', 1);
+app.set('trust proxy', process.env.TRUSTED_PROXY_CIDRS || 'loopback');
 app.disable('x-powered-by');
 app.use((_, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -518,6 +521,10 @@ if (countVenues.count === 0) {
   insertMany(initialData);
 }
 
+const sessions = createSessions(db);
+const activeAdmin = db.prepare("SELECT 1 FROM admin_users WHERE username=? AND status='active'");
+const validStaff = (user:any, token:string) => ['admin','label','artist'].includes(user.role)
+  && (user.role!=='admin'||activeAdmin.get(user.username)) && sessions.valid(user,token);
 // Middleware to verify JWT
 const authenticateToken = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   const authHeader = req.headers['authorization'];
@@ -530,6 +537,8 @@ const authenticateToken = (req: express.Request, res: express.Response, next: ex
       console.error('JWT Verify Error:', err.message);
       return res.status(403).json({ error: err.message });
     }
+    if (!validStaff(user,token)) return res.status(401).json({error:'登录已过期'});
+    (req as any).claims = user;
     const currentUser = getCurrentPublicUser(user);
     if (currentUser.role !== 'admin' && (!('status' in currentUser) || currentUser.status !== 'active')) {
       return res.status(403).json({ error: 'Account is unavailable.' });
@@ -559,7 +568,7 @@ const readAppUserToken = (req: express.Request): AppUserToken | null => {
 
   try {
     const payload = jwt.verify(token, USER_JWT_SECRET) as AppUserToken;
-    return payload.role === 'user' ? payload : null;
+    return payload.role === 'user' && sessions.valid(payload,token) ? payload : null;
   } catch {
     return null;
   }
@@ -631,11 +640,13 @@ const getPublicAppUser = (userId: number) => {
     displayName: user.display_name,
     username: user.username || null,
     hasAppleIdentity: Boolean(user.has_apple_identity),
+    hasPhoneIdentity: !!db.prepare("SELECT 1 FROM auth_identities WHERE provider='phone' AND user_id=?").get(userId),
+    phoneEnabled: !!smsProvider,
     canWriteArticle: !!db.prepare('SELECT 1 FROM writers WHERE user_id=?').get(userId)
   };
 };
 
-const appUserSession = (userId: number, onboarding = false) => {
+const appUserSession = (userId: number, req: express.Request, onboarding = false, binding = false) => {
   if (!USER_JWT_SECRET) throw new Error('Catbeer user authentication is not configured.');
   const user = getPublicAppUser(userId);
   if (!user) throw new Error('User account is unavailable.');
@@ -646,7 +657,7 @@ const appUserSession = (userId: number, onboarding = false) => {
     username: user.username || undefined,
     onboarding
   };
-  const token = jwt.sign(payload, USER_JWT_SECRET, { expiresIn: onboarding ? '15m' : '30d' });
+  const token = binding ? getBearerToken(req) : onboarding ? jwt.sign(payload,USER_JWT_SECRET,{expiresIn:'15m'}) : sessions.issue(payload,USER_JWT_SECRET,req.get('X-Catbeer-Client')==='ios');
   return { token, needsCredentials: onboarding, user };
 };
 
@@ -965,6 +976,55 @@ const asyncRoute = (handler: (req: express.Request, res: express.Response) => Pr
 const hasText = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim());
 
 // API Routes
+const requireRecent: express.RequestHandler = (req,res,next) => {
+  if (!sessions.recent((req as any).claims.sid)) return res.status(428).json({error:'请再次验证管理员密码'});
+  next();
+};
+
+app.post('/api/session/logout', (req,res) => {
+  const token = getBearerToken(req);
+  if (token) {
+    for (const key of new Set([JWT_SECRET, USER_JWT_SECRET])) {
+      if (!key) continue;
+      try {
+        const p = jwt.verify(token,key) as jwt.JwtPayload & {role:string};
+        if (sessions.valid(p,token)) sessions.revoke(p.sid);
+        break;
+      } catch (err) { if (!(err instanceof jwt.JsonWebTokenError)) throw err; }
+    }
+  }
+  res.json({success:true});
+});
+app.post('/api/session/confirm',authenticateToken,requireAdmin,adminLoginRateLimit,asyncRoute(async(req,res)=>{
+  const p=(req as any).claims;
+  const row=db.prepare("SELECT password_hash FROM admin_users WHERE username=? AND status='active'").get(p.username) as any;
+  if(!row || typeof req.body?.password!=='string' || !await bcrypt.compare(req.body.password,row.password_hash))
+    return res.status(400).json({error:'管理员密码不正确'});
+  sessions.confirm(p.sid);
+  res.json({success:true});
+}));
+
+app.get('/api/admin/sessions',authenticateToken,requireAdmin,(req,res)=>{
+  const p=(req as any).claims, now=Date.now();
+  res.json(db.prepare(`SELECT id,client,created,seen,sid=? AS current FROM login_sessions
+    WHERE principal=? AND revoked=0 AND expires>? AND seen+idle>? ORDER BY seen DESC`)
+    .all(p.sid,'admin:'+p.username,now,now));
+});
+app.post('/api/admin/sessions/revoke',authenticateToken,requireAdmin,requireRecent,(req,res)=>{
+  const p=(req as any).claims;
+  const id=req.body?.id;
+  if(id!=='all' && !Number.isSafeInteger(id)) return res.sendStatus(400);
+  if(id==='all') sessions.revokeAll('admin:'+p.username);
+  else db.prepare("UPDATE login_sessions SET revoked=1 WHERE principal=? AND id=?")
+    .run('admin:'+p.username,id);
+  res.json({success:true});
+});
+app.post('/api/moderation', (req,res,next)=>{
+  if (['grant','revoke','block','review','forget'].includes(req.body?.kind))
+    return authenticateToken(req,res,()=>requireAdmin(req,res,()=>requireRecent(req,res,next)));
+  next();
+});
+
 app.post('/api/login', adminLoginRateLimit, asyncRoute(async (req, res) => {
   const { username, password } = req.body;
   const normalizedUsername = String(username || '').trim();
@@ -973,17 +1033,17 @@ app.post('/api/login', adminLoginRateLimit, asyncRoute(async (req, res) => {
     return res.status(400).json({ error: 'Username and password are required.' });
   }
 
-  const adminUser = normalizedUsername
-    ? db.prepare('SELECT * FROM admin_users WHERE username = ? AND status = ?').get(normalizedUsername, 'active') as any
-    : null;
+  const adminUser = db.prepare('SELECT * FROM admin_users WHERE username = ? AND status = ?').get(normalizedUsername || ADMIN_USERNAME, 'active') as any;
 
   if (adminUser && await bcrypt.compare(password, adminUser.password_hash)) {
+    if (!db.prepare("SELECT 1 FROM admin_users WHERE id=? AND status='active' AND password_hash=?").get(adminUser.id,adminUser.password_hash))
+      return res.status(401).json({error:'请重新登录'});
     const user = {
       role: 'admin',
       username: adminUser.username,
       displayName: adminUser.display_name
     };
-    const token = jwt.sign(user, JWT_SECRET, { expiresIn: '24h' });
+    const token = sessions.issue(user, JWT_SECRET);
     return res.json({ token, user });
   }
 
@@ -992,6 +1052,8 @@ app.post('/api/login', adminLoginRateLimit, asyncRoute(async (req, res) => {
     : null;
 
   if (account && await bcrypt.compare(password, account.password_hash)) {
+    if (!db.prepare("SELECT 1 FROM accounts WHERE id=? AND status='active' AND password_hash=?").get(account.id,account.password_hash))
+      return res.status(401).json({error:'请重新登录'});
     const role = account.account_type === 'label' ? 'label' : 'artist';
     const user = {
       role,
@@ -1001,18 +1063,7 @@ app.post('/api/login', adminLoginRateLimit, asyncRoute(async (req, res) => {
       displayName: account.display_name,
       logoUrl: account.logo_url
     };
-    const token = jwt.sign(user, JWT_SECRET, { expiresIn: '24h' });
-    return res.json({ token, user });
-  }
-
-  // Backward compatibility for the previous password-only admin login.
-  if (!normalizedUsername && await bcrypt.compare(password, ADMIN_PASSWORD_HASH)) {
-    const user = {
-      role: 'admin',
-      username: ADMIN_USERNAME,
-      displayName: ADMIN_DISPLAY_NAME
-    };
-    const token = jwt.sign(user, JWT_SECRET, { expiresIn: '24h' });
+    const token = sessions.issue(user, JWT_SECRET);
     return res.json({ token, user });
   }
 
@@ -1139,6 +1190,9 @@ const readPostPayload = (body: any) => {
   };
 };
 
+const smsProvider=USER_JWT_SECRET && Buffer.byteLength(process.env.CATBEER_PHONE_KEY||'')>=32 ? aliyunSMS(process.env):undefined;
+const metric=metrics(app,db,USER_JWT_SECRET,optionalAppUser,[authenticateToken,requireAdmin],rateLimit(180,60000));
+phoneAuth(app,db,{metric,provider:smsProvider,secret:process.env.CATBEER_PHONE_KEY,login:requireAppUser,session:(id,req,bind)=>appUserSession(id,req,false,bind)});
 community(app, db, {login: requireAppUser, optional: optionalAppUser, admin: [authenticateToken, requireAdmin], limit: authenticatedMutationRateLimit}, uploadsDir, readPostPayload);
 
 app.post('/api/auth/apple', appLoginRateLimit, async (req, res) => {
@@ -1179,7 +1233,7 @@ app.post('/api/auth/apple', appLoginRateLimit, async (req, res) => {
     }
 
     const hasCredentials = Boolean(db.prepare('SELECT 1 FROM password_credentials WHERE user_id = ?').get(userId));
-    res.json(appUserSession(userId, !hasCredentials));
+    res.json(appUserSession(userId, req, !hasCredentials));
   } catch (error: any) {
     console.error('Sign in with Apple failed:', error.message);
     res.status(401).json({ error: error.message || 'Unable to sign in with Apple.' });
@@ -1216,7 +1270,7 @@ app.post('/api/auth/credentials', appLoginRateLimit, requireOnboardingOrAppUser,
         db.prepare('UPDATE users SET display_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(displayName, appUser.userId);
       }
     })();
-    res.status(201).json(appUserSession(appUser.userId));
+    res.status(201).json(appUserSession(appUser.userId, req));
   } catch (error: any) {
     const message = error?.code?.startsWith('SQLITE_CONSTRAINT')
       ? 'This username is already in use.'
@@ -1255,7 +1309,7 @@ app.post('/api/auth/password/register', appLoginRateLimit, asyncRoute(async (req
       `).run(user.lastInsertRowid, username, username, passwordHash);
       return Number(user.lastInsertRowid);
     })();
-    res.status(201).json(appUserSession(userId));
+    res.status(201).json(appUserSession(userId, req));
   } catch (error: any) {
     const message = error?.code?.startsWith('SQLITE_CONSTRAINT')
       ? 'This nickname is already in use.'
@@ -1287,7 +1341,7 @@ app.post('/api/auth/password/login', appLoginRateLimit, asyncRoute(async (req, r
   if (!db.prepare('SELECT 1 FROM password_credentials WHERE user_id = ? AND password_hash = ?').get(credential.user_id, credential.password_hash)) {
     return res.status(401).json({ error: 'Invalid username or password.' });
   }
-  res.json(appUserSession(credential.user_id));
+  res.json(appUserSession(credential.user_id, req));
 }));
 
 app.post('/api/auth/password/change', authenticatedMutationRateLimit, requireAppUser, asyncRoute(async (req, res) => {
@@ -1306,6 +1360,7 @@ app.post('/api/auth/password/change', authenticatedMutationRateLimit, requireApp
     WHERE user_id = ? AND password_hash = ?
   `).run(hash, appUser.userId, credential.password_hash);
   if (!result.changes) return res.status(409).json({ error: 'Credentials changed. Please sign in again.' });
+  sessions.others((req as any).appUser);
   res.json({ success: true });
 }));
 
@@ -1627,7 +1682,7 @@ app.get('/api/accounts', authenticateToken, requireAdmin, (_req, res) => {
   res.json(accounts);
 });
 
-app.post('/api/accounts', authenticateToken, requireAdmin, async (req, res) => {
+app.post('/api/accounts', authenticateToken, requireAdmin, requireRecent, async (req, res) => {
   const {
     account_type,
     username,
@@ -1668,7 +1723,7 @@ app.post('/api/accounts', authenticateToken, requireAdmin, async (req, res) => {
   }
 });
 
-app.put('/api/accounts/:id', authenticateToken, requireAdmin, async (req, res) => {
+app.put('/api/accounts/:id', authenticateToken, requireAdmin, requireRecent, async (req, res) => {
   const {
     account_type,
     username,
@@ -1689,6 +1744,7 @@ app.put('/api/accounts/:id', authenticateToken, requireAdmin, async (req, res) =
   try {
     if (password != null && typeof password !== 'string') return res.status(400).json({ error: 'Invalid password.' });
     const passwordHash = hasText(password) ? await bcrypt.hash(password, 10) : null;
+    const existing=db.prepare('SELECT account_type FROM accounts WHERE id=?').get(req.params.id) as any;
     const result = db.prepare(`
       UPDATE accounts SET
         account_type = ?, username = ?, display_name = ?, password_hash = COALESCE(?, password_hash),
@@ -1699,15 +1755,18 @@ app.put('/api/accounts/:id', authenticateToken, requireAdmin, async (req, res) =
       contact_name || '', contact_info || '', linked_entity_id || '', status || 'active', notes || '', req.params.id
     );
     if (!result.changes) return res.status(404).json({ error: 'Account not found.' });
+    if(passwordHash || (status && status!=='active') || normalizeAccountType(account_type)!==existing.account_type)
+      sessions.revokeAll('account:'+Number(req.params.id));
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
   }
 });
 
-app.delete('/api/accounts/:id', authenticateToken, requireAdmin, (req, res) => {
+app.delete('/api/accounts/:id', authenticateToken, requireAdmin, requireRecent, (req, res) => {
   try {
     db.prepare('DELETE FROM accounts WHERE id = ?').run(req.params.id);
+    sessions.revokeAll('account:'+Number(req.params.id));
     res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -1735,7 +1794,8 @@ app.post('/api/admin/password', authenticateToken, async (req, res) => {
     const result = db.prepare(`UPDATE ${table} SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND password_hash = ?`)
       .run(passwordHash, row.id, row.password_hash);
     if (!result.changes) return res.status(409).json({ error: 'Credentials changed. Please sign in again.' });
-    res.json({ success: true });
+    sessions.others((req as any).claims);
+  res.json({ success: true });
   } catch (error: any) {
     res.status(400).json({ error: error.message });
   }
@@ -2444,7 +2504,9 @@ app.get('/api/album_players', (req, res) => {
     ? (() => {
         try {
           const token = getBearerToken(req);
-          return token ? (jwt.verify(token, JWT_SECRET) as any)?.role === 'admin' : false;
+          if (!token) return false;
+          const p = jwt.verify(token,JWT_SECRET) as any;
+          return p.role==='admin' && !!validStaff(p,token);
         } catch {
           return false;
         }

@@ -1,4 +1,4 @@
-import { Component, type ReactNode } from "react";
+import { useEffect, Component, type ReactNode } from "react";
 import { BrowserRouter, Link, Navigate, Routes, Route, Outlet, matchPath, useLocation, useParams } from "react-router-dom";
 import { useRouteScroll } from "./hooks/useRouteScroll";
 import { loadPage } from "./components/loadPage";
@@ -40,10 +40,27 @@ export default function App() {
   return <BrowserRouter><Shell /></BrowserRouter>;
 }
 
+function usePageView(path:string, skip:boolean) {
+  useEffect(()=>{
+    if(skip||/^\/(admin|label-workspace|login)/.test(path)||localStorage.getItem('adminToken'))return;
+    const timer=setTimeout(()=>{
+      const token=localStorage.getItem('catbeerUserToken');
+      if(!crypto.randomUUID)return;
+      const key='catbeerVisitor';
+      const today=new Date(Date.now()+28800000).toISOString().slice(0,10);
+      const existing=localStorage.getItem(key);
+      const device=existing?.startsWith(today)?existing.slice(10):crypto.randomUUID();
+      if(!token&&existing!==today+device)localStorage.setItem(key,today+device);
+      void fetch('/api/metrics/view',{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({source:'web',device})}).catch(()=>{});
+    },250);
+    return ()=>clearTimeout(timer);
+  },[path,skip]);
+}
 function Shell() {
   useRouteScroll();
   const location = useLocation();
   const isEmbedded = new URLSearchParams(location.search).get("embed") === "ios";
+  usePageView(location.pathname,isEmbedded);
   const isReleaseShare = matchPath("/releases/:slug", location.pathname)
     || matchPath("/admin/music/preview/:slug", location.pathname);
 

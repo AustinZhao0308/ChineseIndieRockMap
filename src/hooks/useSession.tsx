@@ -2,6 +2,8 @@ import { createContext, useContext, useEffect, useState, useSyncExternalStore, t
 
 type SessionUser = {
   id?: number;
+  phoneEnabled?: boolean;
+  hasPhoneIdentity?: boolean;
   canWriteArticle?: boolean;
   role?: "admin" | "label" | "artist";
   username?: string;
@@ -27,6 +29,8 @@ function subscribe(listener: () => void) {
 
 export function changeSession(key?: "adminToken" | "catbeerUserToken", token?: string) {
   for (const name of ["adminToken", "catbeerUserToken"]) {
+    const old=localStorage.getItem(name);
+    if(old && old!==token) void fetch('/api/session/logout',{method:'POST',headers:{Authorization:'Bearer '+old},keepalive:true}).catch(()=>{});
     if (name === key && token) localStorage.setItem(name, token);
     else localStorage.removeItem(name);
   }

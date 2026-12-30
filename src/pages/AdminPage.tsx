@@ -1,10 +1,11 @@
+import {adminFetch} from '../lib/adminFetch';
 import GenrePicker from "../genres/GenrePicker";
 import { RecordEditSection, inputClass } from "../components/RecordEditSection";
 import { compressImageForUpload, formatBytes, uploadLimitBytes } from "../lib/imageCompression";
-import { useSession, SessionStatus } from '../hooks/useSession';
+import { useSession, changeSession, SessionStatus } from '../hooks/useSession';
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
-import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, ClipboardCheck, Newspaper, ContactRound } from 'lucide-react';
+import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, ClipboardCheck, Newspaper, ChartColumn, MessageSquare, ContactRound } from 'lucide-react';
 import { loadPage } from '../components/loadPage';
 import ProgressiveRows from '../components/ProgressiveRows';
 import ImageAssetPicker from '../components/ImageAssetPicker';
@@ -35,6 +36,8 @@ const AlbumPlayersAdminPanel = adminPanel(() => import('../components/AlbumPlaye
 const ContentAdminPanel = adminPanel(() => import('./ContentAdminPage'));
 const MusicCatalogAdmin = adminPanel(() => import('./MusicCatalogAdmin'));
 const MapSubmissionReviewPanel = adminPanel(() => import('./MapSubmissionPage').then(module => ({ default: module.MapSubmissionReviewPanel })));
+const AdminSessions = adminPanel(() => import('./AdminSessions'));
+const AdminMetrics = adminPanel(() => import("./AdminMetrics"));
 const AdminAppUsers = adminPanel(() => import('./AdminAppUsers'));
 
 type EventTicketForm = {
@@ -281,7 +284,7 @@ const cleanQrCodesForSave = (qrCodes: EventQrCodeForm[]) => {
     .filter(qrCode => qrCode.title || qrCode.image_url);
 };
 
-const adminTabs = ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots', 'releases', 'players', 'posts', 'review', 'accounts', 'app-users', 'assets', 'settings'] as const;
+const adminTabs = ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots', 'releases', 'players', 'posts', 'review', 'accounts', 'app-users', 'traffic','sms','sessions','assets', 'settings'] as const;
 type AdminTab = typeof adminTabs[number];
 const labelEditorTabs: AdminTab[] = ['bands', 'events'];
 
@@ -306,6 +309,11 @@ const adminNavGroups = [
     { tab: 'app-users', label: 'appUsers', icon: ContactRound },
     { tab: 'assets', label: 'imageAssets', icon: ImageIcon },
     { tab: 'settings', label: 'settings', icon: KeyRound },
+  ] },
+  { label:'metrics',items:[
+    {tab:'traffic',label:'traffic',icon:ChartColumn},
+    {tab:'sms',label:'sms',icon:MessageSquare},
+    {tab:'sessions',label:'sessions',icon:KeyRound},
   ] },
 ] as const;
 
@@ -446,7 +454,7 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     mapRecords: '地图资料',
     musicContent: '音乐内容',
     publishingAndReview: '内容与审核',
-    administration: '后台设置',
+    administration: '后台设置',metrics:'数据与监控',traffic:'访问概览',sms:'短信与认证',sessions:'登录与设备',
     recordBasics: '基础资料',
     recordDetails: '详细信息',
     recordImage: '展示图片',
@@ -604,7 +612,7 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     mapRecords: 'Map Records',
     musicContent: 'Music',
     publishingAndReview: 'Content & Review',
-    administration: 'Administration',
+    administration: 'Administration',metrics:'Analytics',traffic:'Traffic',sms:'SMS verification',sessions:'Sessions',
     recordBasics: 'Basic Information',
     recordDetails: 'Details',
     recordImage: 'Display Image',
@@ -912,14 +920,13 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
 
   const handleLogout = () => {
     if (localStorage.getItem('adminToken') !== token) return;
-    localStorage.removeItem('adminToken');
-    window.dispatchEvent(new Event('authchange'));
+    changeSession();
   };
 
   const fetchData = async () => {
     if (visibleTab.current !== activeTab) return;
     pendingList.current?.abort();
-    if (['players', 'releases', 'review', 'posts', 'app-users', 'settings'].includes(activeTab)) {
+    if (['players', 'releases', 'review', 'posts', 'app-users','traffic','sms','sessions', 'settings'].includes(activeTab)) {
       setLoading(false);
       return;
     }
@@ -1371,7 +1378,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
         payload.qr_codes = cleanQrCodesForSave(payload.qr_codes);
       }
 
-      const res = await fetch(url, {
+      const res = await adminFetch(url, {
         method,
         headers: {
           'Content-Type': 'application/json',
@@ -1424,7 +1431,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
     const epoch = formEpoch.current;
     setSavingForm(true);
     try {
-      const res = await fetch(`${recordEndpoint}/${id}`, {
+      const res = await adminFetch(`${recordEndpoint}/${id}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
@@ -1685,7 +1692,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
       review: 'map review',
       players: 'album player',
       accounts: 'account',
-      'app-users': 'appUsers',
+      'app-users': 'appUsers',traffic:'traffic',sms:'sms',sessions:'sessions',
       assets: 'imageAssets',
       settings: 'settings'
     };
@@ -1802,6 +1809,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           <section className="@container min-w-0" aria-label={activeNavItem ? t(activeNavItem.label) : consoleTitle}>
         {activeTab === 'review' && isAdmin ? (
           <MapSubmissionReviewPanel />
+         ) : activeTab==='sessions'&&isAdmin ? <AdminSessions token={token||''}/> : (activeTab==='traffic'||activeTab==='sms')&&isAdmin ? (
+          <AdminMetrics key={activeTab} token={token||''} sms={activeTab==='sms'}/>
         ) : activeTab === 'app-users' && isAdmin ? (
           <AdminAppUsers token={token} language={adminLanguage} />
         ) : activeTab === 'releases' && isAdmin ? (

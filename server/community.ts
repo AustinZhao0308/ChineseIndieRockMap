@@ -625,6 +625,7 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
         ].join(" "),
       );
     const data = JSON.stringify({ ...p, tags: JSON.parse(p.tagsJSON) });
+    if (submit && !phone(u)) fail("请先绑定手机号再提交文章", 403);
     const state = submit ? "pending" : "draft";
     if (req.method === "POST") {
       const id = run(

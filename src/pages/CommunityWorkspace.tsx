@@ -1,3 +1,4 @@
+import {adminFetch} from '../lib/adminFetch';
 import { useRef, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../hooks/useResource";
@@ -130,7 +131,7 @@ function Review({ token }: { token: string }) {
     if (reason === null) return;
     setBusy(true);
     try {
-      const r = await fetch("/api/moderation", {
+      const r = await adminFetch("/api/moderation", {
         method: "POST",
         headers: {
           Authorization: "Bearer " + token,

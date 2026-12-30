@@ -754,3 +754,25 @@ test('community paging, compact responses and viewer-specific visibility',async(
   assert.equal(users.users[0].id,b);
   assert.equal(users.posts,undefined);
 });
+
+test('admin device list is private, reauthentication and remote logout work', async () => {
+  const bcrypt = (await import('bcryptjs')).default;
+  const password = randomUUID();
+  db.prepare("INSERT INTO admin_users(username, display_name, password_hash, status) VALUES(?,?,?,'active')")
+    .run('devices','test',bcrypt.hashSync(password,4));
+  const login = () => request('/login',{method:'POST',body:{username:'devices',password}});
+  const {token} = await login();
+  const other = await login();
+  const rows = await request('/admin/sessions',{token});
+  assert.equal(rows.length,2);
+  assert.ok(!rows[0].sid);
+  db.prepare('UPDATE login_sessions SET confirmed=0 WHERE id=?').run(rows.find(r=>r.current).id);
+  const action={token,method:'POST',body:{id:rows.find(r=>!r.current).id}};
+  await request('/admin/sessions/revoke',{...action,status:428});
+  await request('/accounts',{token,method:'POST',body:{},status:428});
+  await request('/session/confirm',{token,method:'POST',body:{password}});
+  await request('/admin/sessions/revoke',action);
+  await request('/me',{token:other.token,status:401});
+  await request('/session/logout',{token,method:'POST'});
+  await request('/me',{token,status:401});
+});
