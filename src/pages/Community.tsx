@@ -6,8 +6,22 @@ import {
   ShareButton,
 } from "./ListenerHub";
 import { Avatar } from "../components/AccountAvatar";
-import { Link, useParams, useSearchParams, useLocation, useNavigate } from "react-router-dom";
-import { Heart, MessageCircle, Repeat2, ArrowLeft } from "lucide-react";
+import {
+  Link,
+  useParams,
+  useSearchParams,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
+import {
+  Heart,
+  MessageCircle,
+  Repeat2,
+  ArrowLeft,
+  AudioLines,
+  Disc3,
+  ChevronRight,
+} from "lucide-react";
 import { useSession } from "../hooks/useSession";
 import { useResource } from "../hooks/useResource";
 
@@ -69,6 +83,16 @@ function Body({ id }: { id: number }) {
     </div>
   );
 }
+const clock = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+function displayTime(raw: string) {
+  const date = new Date(raw.includes("T") ? raw : raw.replace(" ", "T") + "Z");
+  return Number.isFinite(date.getTime()) ? clock.format(date) : raw;
+}
 function Entry({
   item: i,
   detail = false,
@@ -91,14 +115,14 @@ function Entry({
   const content = (
     <>
       {i.title && <h2 className="mt-2 text-xl font-bold">{i.title}</h2>}
-      <p className="mt-1 whitespace-pre-wrap leading-relaxed text-stone-100">
+      <p className="mt-1.5 whitespace-pre-wrap leading-7 text-stone-100">
         {i.text || i.summary}
       </p>
     </>
   );
   return (
-    <article className="flex gap-3 border-b border-white/10 py-5 [overflow-wrap:anywhere]">
-      <span className="grid size-9 shrink-0 place-items-center rounded-full bg-orange-300/10 text-orange-200">
+    <article className="flex gap-3 sm:gap-4 border-b border-white/[.09] py-5 sm:py-6 [overflow-wrap:anywhere]">
+      <span className="grid size-10 shrink-0 place-items-center rounded-full bg-orange-300/10 text-orange-200">
         {i.userId ? (
           <Link
             className="grid size-full place-items-center"
@@ -123,7 +147,11 @@ function Entry({
           ) : (
             name
           )}
-          {!!i.writer && <small className="text-orange-200">作者</small>}
+          {!!i.writer && (
+            <small className="rounded bg-orange-400/10 px-1.5 py-0.5 text-[11px] text-orange-200">
+              作者
+            </small>
+          )}
           {i.topic && (
             <Link
               className="text-sm text-orange-300"
@@ -132,12 +160,17 @@ function Entry({
               › {i.topic}
             </Link>
           )}
-          <time className="text-xs text-stone-500">
-            {i.created.slice(5, 16)}
+          <time className="ml-auto text-xs tabular-nums text-stone-400">
+            {displayTime(i.created)}
           </time>
         </div>
         {i.parent && i.parentPreview && (
-          <Link className="block text-sm text-stone-400 my-2 pl-3 border-l-2 border-white/15" to={"/community/item/" + i.parent}>{i.parentPreview}</Link>
+          <Link
+            className="block text-sm text-stone-400 my-2 pl-3 border-l-2 border-white/15"
+            to={"/community/item/" + i.parent}
+          >
+            {i.parentPreview}
+          </Link>
         )}
         {i.replyName && <small>回复 {i.replyName} </small>}
         {i.mention && (
@@ -151,13 +184,17 @@ function Entry({
         {detail || comment ? (
           content
         ) : (
-          <Link className="block" state={{fromFeed:true}} to={"/community/item/" + (i.parent ?? i.id)}>
+          <Link
+            className="block"
+            state={{ fromFeed: true }}
+            to={"/community/item/" + (i.parent ?? i.id)}
+          >
             {content}
           </Link>
         )}
         {i.cover && (
           <img
-            className="mt-3 max-h-96 rounded-xl object-cover"
+            className="mt-3 max-h-96 rounded-xl object-contain"
             src={i.cover}
             loading={detail ? "eager" : "lazy"}
             decoding="async"
@@ -168,15 +205,22 @@ function Entry({
         {i.images.length > 0 && (
           <div
             className={
-              "mt-3 grid gap-1 overflow-hidden rounded-xl " +
-              (i.images.length > 1 ? "grid-cols-2" : "")
+              "mt-3 grid gap-1.5 " +
+              (i.images.length > 1 ? "grid-cols-2" : "justify-items-start")
             }
           >
             {i.images.map((url) => (
               <a href={url} key={url} target="_blank" rel="noreferrer">
                 <img
                   loading="lazy"
-                  className="max-h-96 h-full w-full object-cover"
+                  className={
+                    "rounded-xl ring-1 ring-white/10 " +
+                    (i.images.length > 1
+                      ? "aspect-square w-full object-cover"
+                      : detail
+                        ? "max-h-[76dvh] max-w-full object-contain"
+                        : "max-h-[min(54dvh,30rem)] max-w-full object-contain")
+                  }
                   src={detail ? url : url.replace(".jpg", "-thumb.jpg")}
                   alt="动态配图"
                 />
@@ -197,10 +241,10 @@ function Entry({
           ))}
         {i.band && (
           <Link
-            className="mt-3 block text-sm text-orange-200"
+            className="mt-3 inline-flex items-center gap-2 rounded-full bg-orange-400/[.08] px-3 py-1.5 text-sm text-orange-200 hover:bg-orange-400/15"
             to={"/community/band/" + i.band}
           >
-            ◎ {i.bandName} ›
+            <Disc3 size={15} /> {i.bandName} <ChevronRight size={13} />
           </Link>
         )}
         {i.eventTitle && (
@@ -219,7 +263,7 @@ function Entry({
             唱片 · {i.recordTitle} ↗
           </Link>
         )}
-        <div className="mt-3 flex gap-3 items-center text-stone-400 text-sm">
+        <div className="mt-4 flex gap-3 items-center text-stone-400 text-sm tabular-nums [&_a:hover]:text-orange-200 [&_button:hover]:text-orange-200 [&_svg]:size-[18px]">
           <Link
             className="flex gap-2 items-center"
             to={"/community/likes/" + i.id}
@@ -231,7 +275,8 @@ function Entry({
             <>
               <Link
                 className="flex items-center gap-2 text-sm text-stone-400"
-                state={{fromFeed:true}} to={"/community/item/" + (i.parent ?? i.id)}
+                state={{ fromFeed: true }}
+                to={"/community/item/" + (i.parent ?? i.id)}
               >
                 <MessageCircle className="ml-3" size={16} />
                 {i.comments}
@@ -282,10 +327,10 @@ export default function Community() {
   ];
   const next = (detail ? comments : feed).value?.next;
   const topics = (
-    <div className="flex flex-wrap gap-4 py-5">
+    <div className="flex flex-wrap gap-2 py-5">
       {feed.value?.topics.map((t) => (
         <Link
-          className="text-orange-200"
+          className="rounded-full bg-orange-400/10 text-sm px-3 py-1.5 text-orange-200 hover:bg-orange-400/20"
           key={t}
           to={"/community/topic/" + encodeURIComponent(t)}
         >
@@ -295,88 +340,117 @@ export default function Community() {
       {feed.value && !feed.value.topics.length && "暂无话题"}
     </div>
   );
+  const sideTopics = mode !== "topics" && !!feed.value?.topics.length;
   const download = import.meta.env.VITE_CATBEER_APP_URL;
   return (
-    <main className="min-h-dvh bg-[#100f0e] pb-20 pt-20 text-white">
-      <div className="mx-auto grid max-w-5xl gap-14 px-4 lg:grid-cols-[minmax(0,1fr)_250px]">
+    <main className="min-h-dvh bg-[#0e0c0b] pb-16 pt-[calc(4rem+env(safe-area-inset-top))] sm:pt-20 text-white">
+      <div
+        className={
+          "mx-auto grid items-start gap-10 px-4 " +
+          (sideTopics
+            ? "max-w-[724px] lg:max-w-5xl lg:grid-cols-[minmax(0,1fr)_244px]"
+            : "max-w-[724px]")
+        }
+      >
         <section className="min-w-0">
-          {tabs.some(([k]) => k === mode) ? (
-            <nav className="flex border-b border-white/10">
-              {tabs.map(([key, label]) => (
-                <Link
-                  key={key}
-                  className={
-                    "flex-1 border-b-2 py-4 text-center font-semibold " +
-                    (key === mode
-                      ? "border-orange-300"
-                      : "border-transparent text-white/50")
-                  }
-                  to={"/community/" + key}
-                >
-                  {label}
-                </Link>
-              ))}
-            </nav>
-          ) : (
-            detail && location.state?.fromFeed ? (
-              <button className="flex items-center gap-2 py-3" onClick={() => navigate(-1)}>
+          <header className="flex items-center justify-between gap-4 pb-2 sm:pb-4">
+            <h1 className="hidden sm:flex items-center gap-2.5 text-2xl font-semibold">
+              <AudioLines className="text-orange-400" size={26} />
+              社区
+            </h1>
+            <div className="min-w-0 flex-1 sm:max-w-[25rem]">
+              <HubBar />
+            </div>
+          </header>
+          <div className="sm:rounded-2xl sm:border sm:border-white/10 sm:bg-[#171412] sm:px-6">
+            {tabs.some(([k]) => k === mode) ? (
+              <nav className="flex gap-8 border-b border-white/10 sm:gap-10">
+                {tabs.map(([key, label]) => (
+                  <Link
+                    aria-current={key === mode ? "page" : undefined}
+                    key={key}
+                    className={
+                      "border-b-2 py-3.5 text-center font-semibold transition-colors hover:text-white " +
+                      (key === mode
+                        ? "border-orange-400"
+                        : "border-transparent text-white/50")
+                    }
+                    to={"/community/" + key}
+                  >
+                    {label}
+                  </Link>
+                ))}
+              </nav>
+            ) : detail && location.state?.fromFeed ? (
+              <button
+                className="flex items-center gap-2 py-3"
+                onClick={() => navigate(-1)}
+              >
                 <ArrowLeft size={17} /> 返回
               </button>
-            ) : <Link className="flex items-center gap-2 py-3" to="/community">
-              <ArrowLeft size={17} />
-              {mode === "topic" ? "# " + value : "返回社区"}
-            </Link>
-          )}
-          <HubBar />
-          {["profile", "authored", "originals", "shares", "replies"].includes(mode) && (
-            <ProfileHeader key={value} id={value} mode={mode} />
-          )}
-          {mode === "search" && (
-            <>
-              <People key={value} mode={mode} id={value} />
-              <h2 className="text-orange-200 font-semibold">动态与文章</h2>
-            </>
-          )}
-          {special ? (
-            mode === "inbox" ? (
-              <Inbox />
             ) : (
-              <People key={mode + value} mode={mode} id={value} />
-            )
-          ) : feed.loading ? (
-            "加载中…"
-          ) : (
-            feed.error ||
-            (mode === "topics" ? (
-              topics
-            ) : feed.value?.items.length ? (
-              feed.value.items.map((i) => (
-                <Entry key={i.id} item={i} detail={detail} />
+              <Link className="flex items-center gap-2 py-3" to="/community">
+                <ArrowLeft size={17} />
+                {mode === "topic" ? "# " + value : "返回社区"}
+              </Link>
+            )}
+
+            {["profile", "authored", "originals", "shares", "replies"].includes(
+              mode,
+            ) && <ProfileHeader key={value} id={value} mode={mode} />}
+            {mode === "search" && (
+              <>
+                <People key={value} mode={mode} id={value} />
+                <h2 className="text-orange-200 font-semibold">动态与文章</h2>
+              </>
+            )}
+            {special ? (
+              mode === "inbox" ? (
+                <Inbox />
+              ) : (
+                <People key={mode + value} mode={mode} id={value} />
+              )
+            ) : feed.loading ? (
+              "加载中…"
+            ) : (
+              feed.error ||
+              (mode === "topics" ? (
+                topics
+              ) : feed.value?.items.length ? (
+                feed.value.items.map((i) => (
+                  <Entry key={i.id} item={i} detail={detail} />
+                ))
+              ) : (
+                <p className="py-16 text-center text-stone-400">
+                  {detail
+                    ? "内容不可见"
+                    : mode === "articles"
+                      ? "暂时还没有文章"
+                      : mode === "following"
+                        ? "关注的乐迷还没有新动态"
+                        : "暂无内容"}
+                </p>
               ))
-            ) : (
-              <p className="py-10 text-stone-400">
-                {detail ? "内容不可见" : "暂无内容"}
-              </p>
-            ))
-          )}
-          {detail && !!feed.value?.items.length && (
-            <>
-              <h3 className="mt-5 font-bold">评论</h3>
-              {comments.error ||
-                comments.value?.items.map((i) => (
-                  <Entry key={i.id} item={i} comment />
-                ))}
-              {comments.value?.items.length === 0 && (
-                <p className="py-4 text-stone-400">暂无评论</p>
-              )}
-            </>
-          )}
-          {next && (
-            <Link className="block py-5 text-center" to={"?before=" + next}>
-              查看更多
-            </Link>
-          )}
-          <footer className="py-8 text-center text-sm text-stone-400">
+            )}
+            {detail && !!feed.value?.items.length && (
+              <>
+                <h3 className="mt-5 font-bold">评论</h3>
+                {comments.error ||
+                  comments.value?.items.map((i) => (
+                    <Entry key={i.id} item={i} comment />
+                  ))}
+                {comments.value?.items.length === 0 && (
+                  <p className="py-4 text-stone-400">暂无评论</p>
+                )}
+              </>
+            )}
+            {next && (
+              <Link className="block py-5 text-center" to={"?before=" + next}>
+                查看更多
+              </Link>
+            )}
+          </div>
+          <footer className="py-6 text-center text-xs text-stone-400">
             {download ? (
               <a href={download}>下载猫啤 App，发动态、参与讨论 ↗</a>
             ) : (
@@ -384,14 +458,16 @@ export default function Community() {
             )}
           </footer>
         </section>
-        <aside className="hidden pt-5 lg:block">
-          {mode !== "topics" && (
-            <>
-              <h2 className="font-semibold">最近的话题</h2>
-              {topics}
-            </>
-          )}
-        </aside>
+        {sideTopics && (
+          <aside className="mt-[5rem] hidden rounded-2xl border border-white/10 bg-[#171412] px-5 pt-5 lg:block">
+            {
+              <>
+                <h2 className="font-semibold">最近的话题</h2>
+                {topics}
+              </>
+            }
+          </aside>
+        )}
       </div>
     </main>
   );

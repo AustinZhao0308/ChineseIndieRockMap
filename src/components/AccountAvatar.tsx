@@ -29,6 +29,7 @@ export function AvatarEditor({
   const modal = useRef<HTMLDialogElement>(null);
   const [preview, setPreview] = useState("");
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useBodyScrollLock(true);
   useEffect(() => {
@@ -58,10 +59,12 @@ export function AvatarEditor({
     } catch (e) {
       setError(e instanceof Error ? e.message : "无法读取图片");
     } finally {
+      setSaving(false);
       setBusy(false);
     }
   }
   async function save() {
+    setSaving(true);
     setBusy(true);
     setError("");
     try {
@@ -76,7 +79,7 @@ export function AvatarEditor({
         ),
       });
       const result = await response.json();
-      if (!response.ok) {
+      if (!response.ok || (preview && !result.avatarUrl)) {
         setError(result.error || "保存失败");
         return;
       }
@@ -85,6 +88,7 @@ export function AvatarEditor({
     } catch {
       setError("保存失败，请稍后重试");
     } finally {
+      setSaving(false);
       setBusy(false);
     }
   }
@@ -111,7 +115,13 @@ export function AvatarEditor({
         <Avatar name={name} url={preview || user?.avatarUrl} />
       </div>
       <p className="mb-5 text-xs text-white/60">
-        审核通过后，头像将在网站和 App 公开显示。
+        {saving
+          ? preview
+            ? "正在自动审核头像…"
+            : "正在移除头像…"
+          : preview
+            ? "保存时自动审核，通过后立即显示。"
+            : "头像将在网站和 App 公开显示。"}
       </p>
       {error && (
         <p role="alert" className="mb-3 text-sm text-orange-300">

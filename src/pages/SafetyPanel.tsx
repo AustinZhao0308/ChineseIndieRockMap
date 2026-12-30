@@ -96,7 +96,9 @@ export default function SafetyPanel({ token }: { token: string }) {
               )}
             </span>
             <span>
-              {row.subject} · {row.kind === "text" ? "文本" : "图片"}
+              {row.subject.startsWith("avatar:")
+                ? "用户头像 · #" + row.subject.slice(7)
+                : row.subject + " · " + (row.kind === "text" ? "文本" : "图片")}
             </span>
             <span className="break-all text-xs text-white/60">{row.label}</span>
             <span
@@ -105,7 +107,9 @@ export default function SafetyPanel({ token }: { token: string }) {
                 (row.risk === "none" ? "text-white/70" : "text-orange-200")
               }
             >
-              {risks[row.risk]}
+              {row.subject.startsWith("avatar:") && row.risk === "none"
+                ? "自动通过"
+                : risks[row.risk]}
             </span>
           </div>
         ))}

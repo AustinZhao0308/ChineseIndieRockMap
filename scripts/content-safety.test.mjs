@@ -196,7 +196,9 @@ test("Avatars only replace the current public image after successful review", as
     ).toString("base64"),
   });
   await update({ image: "invalid" }, 422);
-  const url = await update(await pic("red"));
+  await update({remove:true},409);
+  await update({remove:true,...await pic("red")},400);
+  const url = await update({...await pic("red"),remove:false});
   assert.deepEqual(f.calls, ["image"]);
   const r = await fetch(f.base + url);
   const meta = await sharp(Buffer.from(await r.arrayBuffer())).metadata();

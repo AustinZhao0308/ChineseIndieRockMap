@@ -60,7 +60,7 @@ export function HubBar() {
   return (
     <div className="flex items-center gap-4 py-3">
       <form
-        className="flex flex-1 min-w-0 items-center rounded-full bg-white/5 px-4"
+        className="flex flex-1 min-w-0 items-center rounded-full border border-white/10 bg-white/[.035] px-4 focus-within:border-orange-300/60"
         onSubmit={(e) => {
           e.preventDefault();
           const q = String(new FormData(e.currentTarget).get("q")).trim();
@@ -71,7 +71,7 @@ export function HubBar() {
         <input
           maxLength={60}
           name="q"
-          placeholder="搜索乐迷、动态和文章"
+          aria-label="搜索乐迷、动态和文章" placeholder="搜索乐迷、动态和文章"
           className="w-full min-w-0 bg-transparent py-2.5 text-sm outline-none"
         />
         <button aria-label="搜索">

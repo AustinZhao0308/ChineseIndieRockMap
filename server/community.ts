@@ -655,6 +655,9 @@ WHERE c.state='public' AND (c.user_id IS NULL OR u.status='active') AND
       if (!id || !active(id)) fail("请先完成登录", 403);
       const revision = randomUUID();
       if (req.body?.remove === true) {
+        if(req.body.image!=null)fail("请选择上传或移除其中一项",400);
+        if(!one("SELECT 1 FROM user_avatars WHERE user_id=?",id))
+          fail("未收到头像图片。请在网站或 App 设置页重新选择并保存。",409);
         run(
           "UPDATE user_avatars SET version=NULL,image=NULL,revision=? WHERE user_id=?",
           revision,
