@@ -1755,9 +1755,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   };
 
   return (
-    <div className="min-h-[100dvh] bg-[#0a0502] text-white px-5 pb-5 pt-[calc(4.4rem+env(safe-area-inset-top))] sm:px-6 md:px-10 md:pb-8 md:pt-24 lg:px-12 xl:px-14 font-sans">
-      <div className="mx-auto max-w-[1440px]">
-        <div className="flex flex-wrap justify-between items-center gap-3 mb-8">
+    <div className="min-h-[100dvh] min-[960px]:h-dvh min-[960px]:overflow-hidden bg-[#0a0502] text-white px-5 pb-5 pt-[calc(4.4rem+env(safe-area-inset-top))] sm:px-6 md:px-10 md:pb-8 md:pt-24 lg:px-12 xl:px-14 font-sans">
+      <div className="mx-auto max-w-[1440px] min-[960px]:flex min-[960px]:h-full min-[960px]:flex-col">
+        <div className="flex flex-wrap justify-between items-center gap-3 mb-5 shrink-0">
           <h1 className="text-3xl font-serif">{consoleTitle}</h1>
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             {message && !isRecordTab && !accountEditorOpen && (
@@ -1777,8 +1777,8 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           </div>
         </div>
 
-        <div className="grid items-start gap-5 min-[960px]:grid-cols-[11rem_minmax(0,1fr)] min-[960px]:gap-6 xl:grid-cols-[12rem_minmax(0,1fr)]">
-          <aside className="rounded-2xl border border-white/10 bg-[#181513] min-[960px]:sticky min-[960px]:top-20 min-[960px]:max-h-[calc(100dvh-6rem)] min-[960px]:overflow-y-auto">
+        <div className="grid items-start gap-5 min-[960px]:min-h-0 min-[960px]:flex-1 min-[960px]:grid-rows-[minmax(0,1fr)] min-[960px]:grid-cols-[11rem_minmax(0,1fr)] min-[960px]:gap-6 xl:grid-cols-[12rem_minmax(0,1fr)]">
+          <aside className="rounded-2xl border border-white/10 bg-[#181513] min-[960px]:max-h-full min-[960px]:overscroll-contain min-[960px]:overflow-y-auto">
             <button
               type="button"
               aria-expanded={isAdminNavOpen}
@@ -1818,7 +1818,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
             </nav>
           </aside>
 
-          <section className="@container min-w-0" aria-label={activeNavItem ? t(activeNavItem.label) : consoleTitle}>
+          <section key={activeTab} className="@container min-w-0 min-[960px]:h-full min-[960px]:overflow-y-auto min-[960px]:overscroll-contain min-[960px]:[scrollbar-width:thin]" aria-label={activeNavItem ? t(activeNavItem.label) : consoleTitle}>
         {activeTab === 'community' && isAdmin ? (
           <CommunityReviewPanel token={token || ''} />
         ) : activeTab === 'review' && isAdmin ? (
@@ -2103,7 +2103,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               )}</ProgressiveRows>
             </section>
           ) : (
-            <aside className="order-1 overflow-hidden rounded-xl border border-white/10 bg-[#181513] @[42rem]:sticky @[42rem]:top-20 @[42rem]:col-start-1 @[42rem]:row-start-1" aria-label={recordListLabel}>
+            <aside className="order-1 overflow-hidden rounded-xl border border-white/10 bg-[#181513] @[42rem]:sticky @[42rem]:top-20 min-[960px]:@[42rem]:top-0 @[42rem]:col-start-1 @[42rem]:row-start-1" aria-label={recordListLabel}>
               <div className="space-y-3 border-b border-white/10 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold">{recordListLabel} <span className="ml-1 whitespace-nowrap text-xs font-normal tabular-nums text-white/50">{filteredList.length}/{currentList.length}</span></h2>
@@ -2122,7 +2122,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
               {loading ? <p role="status" className="p-4 text-sm text-white/55">{t('loading')}</p>
                 : !filteredList.length ? <p className="p-4 text-sm text-white/55">{t('noRecords')}</p>
                 : <ProgressiveRows key={activeTab + ':' + query} items={filteredList} english={adminLanguage === 'en'}>{(rows, more) => (
-                  <ul className="max-h-[15rem] divide-y divide-white/[0.07] overflow-y-auto @[42rem]:max-h-[calc(100dvh-13rem)]">
+                  <ul className="max-h-[15rem] divide-y divide-white/[0.07] overflow-y-auto @[42rem]:max-h-[calc(100dvh-16rem)]">
                   {rows.map(item => {
                     const selected = isEditing && currentId === item.id;
                     const title = activeTab === 'events' ? item.title : item.name_zh || item.name;

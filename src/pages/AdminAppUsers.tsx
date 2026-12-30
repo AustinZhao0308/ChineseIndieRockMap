@@ -1,3 +1,4 @@
+import { ResetLink } from "../components/PasswordRecovery";
 import { adminFetch } from "../lib/adminFetch";
 import { useSession } from "../hooks/useSession";
 import { useEffect, useState } from "react";
@@ -7,6 +8,9 @@ import { Search } from "lucide-react";
 type AppUser = {
   id: number;
   nickname: string;
+  lastSeen: number | null;
+  username: string | null;
+  activity: { days: number; web: number; ios: number };
   registeredAt: string | null;
   hasPassword: boolean;
   hasApple: boolean;
@@ -22,7 +26,7 @@ type Language = "zh" | "en";
 const copy = {
   zh: {
     title: "用户与角色",
-    search: "搜索昵称或用户 ID",
+    search: "搜索昵称、登录名或 ID",
     nickname: "昵称",
     registeredAt: "注册时间",
     timezone: "北京时间",
@@ -32,7 +36,7 @@ const copy = {
     loading: "正在加载用户…",
     error: "暂时无法加载 用户。",
     empty: "暂无 用户。",
-    noMatch: "没有找到匹配的昵称。",
+    noMatch: "没有找到匹配的用户。",
     retry: "重试",
     previous: "上一页",
     next: "下一页",
@@ -40,7 +44,7 @@ const copy = {
   },
   en: {
     title: "Users and roles",
-    search: "Search nickname or ID",
+    search: "Search nickname, username or ID",
     nickname: "Nickname",
     registeredAt: "Registered",
     timezone: "UTC+8",
@@ -212,7 +216,10 @@ export default function AdminAppUsers({
           />
         </label>
       </div>
-      <div className="px-4" id="admin-claims">
+      <div
+        className="px-4 scroll-mt-20 min-[960px]:scroll-mt-2"
+        id="admin-claims"
+      >
         {person && (
           <div className="my-4 space-y-3 rounded-xl bg-white/[.035] p-4 text-sm">
             <div className="flex items-center justify-between gap-3">
@@ -250,6 +257,16 @@ export default function AdminAppUsers({
                 新增管理员需先设置个人账号密码。
               </p>
             )}
+            {!actor?.personalAdmin &&
+              person.hasPassword &&
+              !person.isPlatformAdmin && (
+                <ResetLink
+                  key={person.id}
+                  id={person.id}
+                  name={person.nickname}
+                  token={token}
+                />
+              )}
             {notice && (
               <p role="status" className="text-orange-200">
                 {notice}
@@ -310,10 +327,13 @@ export default function AdminAppUsers({
                   scope="col"
                   className="w-[36%] px-2.5 py-3 sm:w-auto sm:px-4"
                 >
-                  {t.registeredAt}{" "}
+                  {language === "zh" ? "最近活跃" : "Last active"}{" "}
                   <span className="whitespace-nowrap font-normal text-white/50">
                     ({t.timezone})
                   </span>
+                </th>
+                <th scope="col" className="hidden px-4 py-3 sm:table-cell">
+                  {language === "zh" ? "近 7 天活跃" : "Last 7 days"}
                 </th>
                 <th
                   scope="col"
@@ -325,12 +345,24 @@ export default function AdminAppUsers({
             </thead>
             <tbody className="divide-y divide-white/[0.07]">
               {data.users.map((user) => (
-                <tr key={user.id} className="hover:bg-white/[0.04]">
+                <tr
+                  key={user.id}
+                  className={
+                    person?.id === user.id
+                      ? "bg-orange-400/10"
+                      : "hover:bg-white/[0.04]"
+                  }
+                >
                   <th
                     scope="row"
                     className="wrap-anywhere px-2.5 py-3 font-medium text-white sm:px-4"
                   >
                     {user.nickname}
+                    {user.username && user.username !== user.nickname && (
+                      <span className="ml-2 text-xs text-white/50">
+                        @{user.username}
+                      </span>
+                    )}
                     <div className="mt-1 text-xs text-stone-400">
                       {[
                         user.isPlatformAdmin ? "管理员" : "",
@@ -346,25 +378,39 @@ export default function AdminAppUsers({
                       onClick={() => {
                         say("");
                         select(user);
-                        document
-                          .getElementById("admin-claims")
-                          ?.scrollIntoView({ block: "center" });
+                        requestAnimationFrame(() =>
+                          document
+                            .getElementById("admin-claims")
+                            ?.scrollIntoView({ block: "start" }),
+                        );
                       }}
                     >
-                      管理身份 · #{user.id}
+                      管理账号 · #{user.id}
                     </button>
                   </th>
                   <td className="px-2.5 py-3 tabular-nums text-white/70 sm:whitespace-nowrap sm:px-4">
-                    {user.registeredAt &&
-                    Number.isFinite(Date.parse(user.registeredAt)) ? (
-                      <time dateTime={user.registeredAt}>
-                        {dateFormats[language].format(
-                          new Date(user.registeredAt),
-                        )}
-                      </time>
-                    ) : (
-                      "—"
-                    )}
+                    <div className="mb-1 sm:hidden">
+                      <Activity user={user} language={language} />
+                    </div>
+                    {user.lastSeen
+                      ? dateFormats[language].format(new Date(user.lastSeen))
+                      : "—"}
+                    <div className="mt-1 text-xs text-white/50">
+                      {t.registeredAt} ·{" "}
+                      {user.registeredAt &&
+                      Number.isFinite(Date.parse(user.registeredAt)) ? (
+                        <time dateTime={user.registeredAt}>
+                          {dateFormats[language].format(
+                            new Date(user.registeredAt),
+                          )}
+                        </time>
+                      ) : (
+                        "—"
+                      )}
+                    </div>
+                  </td>
+                  <td className="hidden px-4 py-3 sm:table-cell">
+                    <Activity user={user} language={language} />
                   </td>
                   <td className="px-2.5 py-3 sm:px-4">
                     <span className="flex flex-wrap gap-1.5">
@@ -416,5 +462,38 @@ export default function AdminAppUsers({
         </div>
       )}
     </section>
+  );
+}
+
+function Activity({ user, language }: { user: AppUser; language: Language }) {
+  const { days, web, ios } = user.activity;
+  return (
+    <div className="text-xs tabular-nums">
+      <div className="flex flex-wrap items-center gap-2">
+        <span>
+          {days
+            ? days + " / 7 " + (language === "zh" ? "天" : "days")
+            : language === "zh"
+              ? "暂无记录"
+              : "No data"}
+        </span>
+        <span aria-hidden className="flex gap-0.5">
+          {Array.from({ length: 7 }, (_, i) => (
+            <span
+              key={i}
+              className={
+                "h-2.5 w-1.5 rounded-sm " +
+                (i < days ? "bg-orange-400" : "bg-white/10")
+              }
+            />
+          ))}
+        </span>
+      </div>
+      {days > 0 && (
+        <div className="mt-1 text-white/50">
+          {language === "zh" ? "网页" : "Web"} {web} · iOS {ios}
+        </div>
+      )}
+    </div>
   );
 }

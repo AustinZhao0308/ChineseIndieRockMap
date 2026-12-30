@@ -84,6 +84,28 @@ export function metrics(
       .set("Cache-Control", "no-store")
       .json({ days, today: total(date()), month: total(date().slice(0, 7)) });
   });
-  return (source: string, event: string) =>
+  const daily = db.prepare(
+    "SELECT source, views FROM daily_views WHERE day=? AND source IN ('web','ios') AND signed=1 AND visitor=?",
+  );
+  function activity(user: number) {
+    let days = 0,
+      web = 0,
+      ios = 0;
+    const now = Date.now();
+    for (let i = 0; i < 7; i++) {
+      const d = date(now - i * day);
+      const visitor = createHmac("sha256", secret)
+        .update(d + "user:" + user)
+        .digest("hex");
+      const rows = daily.all(d, visitor) as { source: string; views: number }[];
+      if (rows.length) days++;
+      for (const row of rows)
+        if (row.source === "ios") ios += row.views;
+        else web += row.views;
+    }
+    return { days, web, ios };
+  }
+  const record = (source: string, event: string) =>
     sms.run(date(), source === "ios" ? "ios" : "web", event);
+  return Object.assign(record, { activity });
 }

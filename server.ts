@@ -1,3 +1,4 @@
+import {passwordReset} from './server/passwordReset';
 import {accountAccess} from './server/access';
 import {createSessions} from './server/sessions';
 import {metrics} from './server/metrics';
@@ -1652,11 +1653,15 @@ app.get('/api/events/archive', (req, res) => {
 const mapRegions: Region[] = JSON.parse(fs.readFileSync(new URL('./public/provincecity.json', import.meta.url), 'utf8'))['地区'];
 claims(app, db, mapRegions, requireAppUser, [authenticateToken, requireAdmin], requireRecent, rateLimit(30, 60 * 1000));
 
+passwordReset(app,db,sessions,[authenticateToken,requireAdmin,requireRecent,rateLimit(20,600000)],rateLimit(10,600000));
+
 const adminAppUsersPageSize = 50;
 const listAdminAppUsers = db.prepare(`
   SELECT
     users.id,
     users.display_name AS nickname,
+    (SELECT max(seen) FROM login_sessions WHERE principal='user:'||users.id) lastSeen,
+    (SELECT username FROM password_credentials WHERE user_id=users.id) username,
     EXISTS(SELECT 1 FROM auth_identities WHERE user_id=users.id AND provider='phone') hasPhone,
     EXISTS(SELECT 1 FROM writers WHERE user_id=users.id) writer,
     (SELECT group_concat(d.name,' · ') FROM identity_requests r JOIN identity_directory d ON d.kind=r.kind AND d.id=r.target WHERE r.user_id=users.id AND r.state='approved') organizations,
@@ -1665,7 +1670,7 @@ const listAdminAppUsers = db.prepare(`
     EXISTS(SELECT 1 FROM password_credentials WHERE user_id = users.id) AS hasPassword,
     EXISTS(SELECT 1 FROM auth_identities WHERE user_id = users.id AND provider = 'apple') AS hasApple
   FROM users
-  WHERE users.status = 'active' AND (@query = '' OR instr(lower(users.display_name), lower(@query)) > 0 OR CAST(users.id AS TEXT)=@query)
+  WHERE users.status = 'active' AND (@query = '' OR instr(lower(users.display_name), lower(@query)) > 0 OR CAST(users.id AS TEXT)=@query OR EXISTS(SELECT 1 FROM password_credentials WHERE user_id=users.id AND instr(username_normalized,lower(@query))>0))
   ORDER BY users.created_at DESC, users.id DESC
   LIMIT @limit OFFSET @offset
 `);
@@ -1690,6 +1695,7 @@ app.get('/api/admin/app-users', authenticateToken, requireAdmin, (req, res) => {
   res.json({
     users: rows.slice(0, adminAppUsersPageSize).map(user => ({
       ...user,
+      activity:metric.activity(user.id),
       isPlatformAdmin:Boolean(user.isPlatformAdmin),
       hasPassword: Boolean(user.hasPassword),
       hasApple: Boolean(user.hasApple),

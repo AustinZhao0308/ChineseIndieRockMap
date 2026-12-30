@@ -101,8 +101,11 @@ export function claims(
       identities = bound(u);
     const label = identities.some((d) => d.kind === "label" && d.managed);
     res.json({
-      platformAdmin: !!one(`SELECT 1 FROM active_platform_roles WHERE user_id=?`,u),
-      writer: !!one("SELECT 1 FROM writers WHERE user_id=?",u),
+      platformAdmin: !!one(
+        `SELECT 1 FROM active_platform_roles WHERE user_id=?`,
+        u,
+      ),
+      writer: !!one("SELECT 1 FROM writers WHERE user_id=?", u),
       bound: identities,
       options: directory(),
       requests: all(
@@ -219,58 +222,83 @@ export function claims(
           )
         : req.body;
       if (!row) fail("申请已处理或已撤回", 409);
-      const { userId: u, kind, target } = row;
-      if (
-        !Number.isSafeInteger(u) ||
-        !Number.isSafeInteger(target) ||
-        typeof kind !== "string" ||
-        !one("SELECT 1 FROM users WHERE id=? AND status='active'", u) ||
-        !one(
-          "SELECT 1 FROM identity_directory WHERE kind=? AND id=?",
-          kind,
-          target,
-        )
-      )
-        fail("账号或条目无效");
-      if (action === "reject") {
-        if (typeof reason !== "string" || !reason.trim() || reason.length > 250)
-          fail("请填写驳回理由，最多 250 字");
-        run(
-          "UPDATE identity_requests SET state='rejected',reason=?,proof='' WHERE id=?",
-          reason.trim(),
-          id,
-        );
-      } else if (action === "bind" || action === "approve") {
-        run(
-          "DELETE FROM identity_requests WHERE user_id=? AND kind=? AND target=?",
-          u,
-          kind,
-          target,
-        );
-        run(
-          "INSERT INTO identity_requests(user_id,kind,target,proof,state) VALUES(?,?,?,'','approved')",
-          u,
-          kind,
-          target,
-        );
-        run(
-          "INSERT OR IGNORE INTO listener_affiliations VALUES(?,?,?)",
-          u,
-          kind,
-          target,
-        );
-      } else if (action === "unbind") {
+      const batch = action === "bindMany";
+      const entries = batch ? row.items : [row];
+      if (!Array.isArray(entries) || !entries.length || entries.length > 30)
+        fail("请选择 1 至 30 个身份");
+      const seen = new Set<string>();
+      for (const entry of entries) {
+        const u = row.userId;
+        const { kind, target } = entry || {};
         if (
-          !run(
-            "DELETE FROM listener_affiliations WHERE user_id=? AND kind=? AND target=?",
+          !Number.isSafeInteger(u) ||
+          !Number.isSafeInteger(target) ||
+          typeof kind !== "string" ||
+          !one("SELECT 1 FROM users WHERE id=? AND status='active'", u) ||
+          !one(
+            "SELECT 1 FROM identity_directory WHERE kind=? AND id=?",
+            kind,
+            target,
+          )
+        )
+          fail("账号或条目无效");
+        const key = kind + ":" + target;
+        if (seen.has(key)) fail("请勿重复选择");
+        seen.add(key);
+        if (action === "reject") {
+          if (
+            typeof reason !== "string" ||
+            !reason.trim() ||
+            reason.length > 250
+          )
+            fail("请填写驳回理由，最多 250 字");
+          run(
+            "UPDATE identity_requests SET state='rejected',reason=?,proof='' WHERE id=?",
+            reason.trim(),
+            id,
+          );
+        } else if (batch || action === "bind" || action === "approve") {
+          if (
+            batch &&
+            one(
+              "SELECT 1 FROM identity_requests WHERE user_id=? AND kind=? AND target=? AND state='approved'",
+              u,
+              kind,
+              target,
+            )
+          )
+            continue;
+          run(
+            "DELETE FROM identity_requests WHERE user_id=? AND kind=? AND target=?",
             u,
             kind,
             target,
-          ).changes
-        )
-          fail("身份已解除", 409);
-      } else fail("无效操作");
-      audit(req.user.username, "identity:" + action, u, kind + ":" + target);
+          );
+          run(
+            "INSERT INTO identity_requests(user_id,kind,target,proof,state) VALUES(?,?,?,'','approved')",
+            u,
+            kind,
+            target,
+          );
+          run(
+            "INSERT OR IGNORE INTO listener_affiliations VALUES(?,?,?)",
+            u,
+            kind,
+            target,
+          );
+        } else if (action === "unbind") {
+          if (
+            !run(
+              "DELETE FROM listener_affiliations WHERE user_id=? AND kind=? AND target=?",
+              u,
+              kind,
+              target,
+            ).changes
+          )
+            fail("身份已解除", 409);
+        } else fail("无效操作");
+        audit(req.user.username, "identity:" + action, u, kind + ":" + target);
+      }
       return { ok: true };
     }),
   );

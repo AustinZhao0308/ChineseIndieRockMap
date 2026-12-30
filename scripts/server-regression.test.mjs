@@ -895,3 +895,47 @@ test('a members-only label can be managed by two listeners independently', async
   assert.equal(state.platformAdmin,false);
   assert.equal((await request('/admin/app-users?q='+users[1],{token:admin})).users.find(u=>u.id===users[1]).organizations,'独立厂牌');
 });
+
+test('member activity and single-use, revocable admin recovery', async () => {
+  const post=(url,token,body,status=200)=>request(url,{method:'POST',token,body,status});
+  const username='memberRecovery';
+  const {user,token}=await post('/auth/password/register',null,{username,password:randomUUID()},201);
+  for(const source of ['ios','web','ios'])await post('/metrics/view',token,{source,device:randomUUID()});
+  db.prepare("UPDATE users SET display_name='听众' WHERE id=?").run(user.id);
+  const [row]=(await request('/admin/app-users?q=memberRecovery',{token:admin})).users;
+  assert.deepEqual(row.activity,{days:1,ios:2,web:1});
+  assert.ok(row.lastSeen>0);
+  assert.equal(row.password_hash,undefined);
+  const issue=(action='issue',status=200)=>post('/admin/password-reset',admin,{userId:user.id,action},status);
+  const password=randomUUID();
+  const reset=(code,status=400)=>post('/auth/password/reset',null,{code,password},status);
+  await post('/admin/password-reset',token,{userId:user.id,action:'issue'},403);
+  const a=await issue();
+  await issue('cancel');
+  await reset(a.code);
+  const b=await issue(),c=await issue();
+  await reset(b.code);
+  await reset(c.code,200);
+  await reset(c.code);
+  await request('/account/me',{token,status:401});
+  await post('/auth/password/login',null,{username,password});
+  const d=await issue();
+  db.prepare('INSERT INTO platform_roles(user_id) VALUES(?)').run(user.id);
+  await issue('issue',403);
+  await reset(d.code);
+});
+
+test('batch grants cover several bands, labels and venues atomically',async()=>{
+  const userId=db.prepare("INSERT INTO users(display_name) VALUES ('多重身份')").run().lastInsertRowid;
+  const items=['band','venue','label'].flatMap(kind=>db.prepare('SELECT kind,id target FROM identity_directory WHERE kind=? LIMIT 2').all(kind));
+  assert.ok(items.length>=4);
+  const grant=(items,status=200)=>request('/admin/claims',{method:'POST',token:admin,body:{userId,action:'bindMany',items},status});
+  const list=async()=> (await request('/admin/claims?user='+userId,{token:admin})).bound.filter(i=>i.managed);
+  await grant([...items,{kind:'venue',target:-42}],400);
+  assert.equal((await list()).length,0);
+  await grant(items.slice(0,1));
+  await grant(items);
+  assert.equal((await list()).length,items.length);
+  await request('/admin/claims',{method:'POST',token:admin,body:{userId,action:'unbind',...items[0]}});
+  assert.equal((await list()).length,items.length-1);
+});

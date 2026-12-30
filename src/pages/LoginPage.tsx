@@ -1,3 +1,4 @@
+import { RecoverPassword } from "../components/PasswordRecovery";
 import PhoneForm from "./PhoneForm";
 import { changeSession, useSession } from "../hooks/useSession";
 import { FormEvent, useEffect, useRef, useState } from "react";
@@ -119,6 +120,8 @@ export default function LoginPage() {
     }
   };
 
+  const reset = new URLSearchParams(location.hash.slice(1)).get("reset");
+  if(reset) return <RecoverPassword key={reset} code={reset}/>;
   return (
     <div className="relative min-h-[100dvh] overflow-hidden bg-[#0a0502] pt-[calc(4.25rem+env(safe-area-inset-top))] font-sans text-white md:pt-20">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_10%,rgba(255,78,0,0.13),transparent_26%),linear-gradient(180deg,#100b08_0%,#070504_68%,#050403_100%)]" />

@@ -134,7 +134,7 @@ export function Claims({
   changed?: () => void;
   admin?: boolean;
 }) {
-  const session=useSession();
+  const session = useSession();
   const api = admin ? "/api/admin/claims" : "/api/account/claims";
   const {
     value: d,
@@ -167,8 +167,10 @@ export function Claims({
       start(undefined);
       say(url === api ? "操作成功" : "已保存到地图");
       retry();
+      return true;
     } catch (e) {
       say((e as Error).message);
+      return false;
     } finally {
       wait(false);
     }
@@ -231,8 +233,19 @@ export function Claims({
             </div>
           </div>
         ))}
-      {!admin && (session.user?.isPlatformAdmin ? <a className={primary} href="/admin">平台管理员 · 进入管理后台 ↗</a> :
-        <details><summary className="cursor-pointer py-2 text-stone-400">关联已有管理员账号</summary><PlatformAccess link/></details>)}
+      {!admin &&
+        (session.user?.isPlatformAdmin ? (
+          <a className={primary} href="/admin">
+            平台管理员 · 进入管理后台 ↗
+          </a>
+        ) : (
+          <details>
+            <summary className="cursor-pointer py-2 text-stone-400">
+              关联已有管理员账号
+            </summary>
+            <PlatformAccess link />
+          </details>
+        ))}
       {edit ? (
         <Manager
           {...edit}
@@ -339,31 +352,16 @@ export function Claims({
               </button>
             </div>
           ))}
-          {(!admin || user) && (
+          {admin ? (
+            user && (
+              <BatchBindings data={d} busy={busy} user={user} send={send} />
+            )
+          ) : (
             <Selector
-              admin={admin}
               data={d}
               busy={busy}
               bind={(i, proof) => {
-                if (
-                  !admin ||
-                  confirm(
-                    "确认授权 " +
-                      user?.nickname +
-                      " #" +
-                      user?.id +
-                      " 管理 " +
-                      title(i) +
-                      "？",
-                  )
-                )
-                  send({
-                    action: admin ? "bind" : "apply",
-                    kind: i.kind,
-                    target: i.id,
-                    userId: user?.id,
-                    proof,
-                  });
+                send({ action: "apply", kind: i.kind, target: i.id, proof });
               }}
             />
           )}
@@ -501,5 +499,121 @@ function Manager({
         </button>
       </div>
     </form>
+  );
+}
+
+function BatchBindings({
+  data,
+  busy,
+  user,
+  send,
+}: {
+  data: Data;
+  busy: boolean;
+  user: { id: number; nickname: string };
+  send: (body: object) => Promise<boolean>;
+}) {
+  const [chosen, choose] = useState<Identity[]>([]),
+    [kind, setKind] = useState<Kind>("band"),
+    [q, search] = useState("");
+  const key = (i: Identity) => i.kind + ":" + i.id;
+  const selected = new Set(chosen.map(key)),
+    bound = new Set(data.bound.filter((i) => i.managed).map(key));
+  const matches = data.options.filter(
+    (i) =>
+      i.kind === kind &&
+      !bound.has(key(i)) &&
+      title(i).toLowerCase().includes(q.trim().toLowerCase()),
+  );
+  const remove = (i: Identity) =>
+    choose(chosen.filter((j) => key(i) !== key(j)));
+  return (
+    <fieldset
+      disabled={busy}
+      className="grid min-w-0 gap-3 rounded-xl border border-white/10 p-3"
+    >
+      <legend className="px-1 font-semibold">新增管理身份</legend>
+      <div className="flex flex-wrap gap-2">
+        {(Object.keys(kinds) as Kind[]).map((k) => (
+          <button
+            key={k}
+            aria-pressed={k === kind}
+            className={k === kind ? primary : button}
+            onClick={() => {
+              setKind(k);
+              search("");
+            }}
+          >
+            {kinds[k]}
+          </button>
+        ))}
+        <input
+          type="search"
+          className={field + " flex-1 basis-44"}
+          placeholder={"搜索" + kinds[kind] + "名称或城市"}
+          value={q}
+          onChange={(e) => search(e.target.value)}
+        />
+      </div>
+      <div
+        className="grid max-h-44 overflow-y-auto overscroll-contain @lg:grid-cols-2"
+        key={kind + q}
+      >
+        {matches.map((i) => (
+          <label
+            className="flex cursor-pointer items-center gap-2 rounded-md p-2 hover:bg-white/5 wrap-anywhere"
+            key={key(i)}
+          >
+            <input
+              type="checkbox"
+              className="accent-orange-500"
+              checked={selected.has(key(i))}
+              disabled={chosen.length >= 30 && !selected.has(key(i))}
+              onChange={(e) =>
+                e.target.checked ? choose([...chosen, i]) : remove(i)
+              }
+            />
+            {i.name}{" "}
+            <span className="text-xs text-stone-400">
+              {i.city} #{i.id}
+            </span>
+          </label>
+        ))}
+        {!matches.length && (
+          <p className="p-2 text-stone-400">没有可添加的{kinds[kind]}</p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+        {chosen.map((i) => (
+          <button className={button} key={key(i)} onClick={() => remove(i)}>
+            {title(i)} ×
+          </button>
+        ))}
+        <button
+          disabled={!chosen.length}
+          className={primary + " ml-auto"}
+          onClick={async () => {
+            if (
+              confirm(
+                "确认授权 " +
+                  user.nickname +
+                  " #" +
+                  user.id +
+                  " 管理以下条目？\n" +
+                  chosen.map((i) => title(i) + " #" + i.id).join("\n"),
+              ) &&
+              (await send({
+                action: "bindMany",
+                userId: user.id,
+                items: chosen.map((i) => ({ kind: i.kind, target: i.id })),
+              }))
+            )
+              choose([]);
+          }}
+        >
+          绑定并授权 · {chosen.length}
+        </button>
+      </div>
+    </fieldset>
   );
 }
