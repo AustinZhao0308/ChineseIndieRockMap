@@ -246,6 +246,158 @@ test('direct replies resolve to the parent and the original thread remains manda
   assert.equal((await list(3,'item',reply.id)).length,0);
 });
 
+test('only current thread managers can replace or remove the one public pin',async t=>{
+  const {publish,list,act,db}=await fixture(t);
+  const {id}=await publish(1,{identity:{kind:'label',id:1}});
+  const a=await publish(3,{parent:id});
+  const b=await publish(2,{parent:id});
+  const pending=await publish(3,{parent:id,text:'https://example.test'});
+  const canPin=async u=>(await list(u,'item',id))[0].canPin;
+  const pins=async ()=>(await list(0,'comments',id,'?sort=relevant')).filter(r=>r.pinned).map(r=>r.id);
+  assert.equal(await canPin(0),false);
+  assert.equal(await canPin(1),true);
+  assert.equal(await canPin(2),true);
+  assert.equal(await canPin(3),false);
+  await act(1,'pin',id,true,400);
+  await act(1,'pin',pending.id,true,404);
+  await act(0,'pin',a.id,true,403);
+  await act(3,'pin',a.id,true,403);
+  await act(1,'pin',a.id);
+  assert.deepEqual(await pins(),[a.id]);
+  db.exec("DELETE FROM listener_affiliations WHERE user_id=1");
+  assert.equal(await canPin(1),false);
+  await act(1,'pin',a.id,false,403);
+  await act(2,'pin',b.id);
+  await act(2,'pin',a.id,false);
+  assert.deepEqual(await pins(),[b.id]);
+  await act(2,'pin',b.id,false);
+  assert.deepEqual(await pins(),[]);
+  await act(2,'pin',a.id);
+  await act(3,'delete',a.id);
+  assert.deepEqual(await pins(),[]);
+});
+
+test('relevance uses visible likes and direct replies, chronological views and focus retain their order',async t=>{
+  const {publish,act,list,call}=await fixture(t);
+  const {id}=await publish(1);
+  const a=await publish(2,{parent:id});
+  const b=await publish(1,{parent:id});
+  const c=await publish(3,{parent:id,replyTo:a.id});
+  const d=await publish(3,{parent:id,replyTo:c.id});
+  await publish(2,{parent:id,replyTo:a.id,text:'https://example.test'});
+  await act(3,'like',a.id);
+  await act(2,'pin',b.id,true,403);
+  await act(1,'pin',b.id);
+  const read=(suffix='',u=0)=>list(u,'comments',id,suffix);
+  const relevant=await read('?sort=relevant');
+  assert.deepEqual(relevant.map(r=>r.id),[b.id,a.id,c.id,d.id]);
+  assert.deepEqual(relevant.map(r=>r.directReplies),[0,1,1,0]);
+  assert.deepEqual((await read()).map(r=>r.id),[d.id,c.id,b.id,a.id]);
+  assert.deepEqual(await read('?sort=latest'),await read());
+  assert.deepEqual((await read('?sort=oldest')).map(r=>r.id),[a.id,b.id,c.id,d.id]);
+  assert.deepEqual((await read('?sort=relevant&focus='+c.id)).map(r=>r.id),[c.id,b.id,a.id]);
+  await call(0,'community/list/comments/'+id+'/0?sort=unknown',null,400);
+  await act(1,'block',3);
+  const filtered=await read('?sort=relevant',1);
+  assert.deepEqual(filtered.map(r=>r.id),[b.id,a.id]);
+  assert.deepEqual([filtered[1].likes,filtered[1].directReplies],[0,0]);
+  await act(1,'pin',c.id,true,404);
+  await act(2,'block',1);
+  await act(1,'pin',a.id,true,404);
+});
+
+test('all reply orders paginate across score ties without repeating the pin or depending on the cursor row',async t=>{
+  const {publish,db,act,call}=await fixture(t);
+  const {id}=await publish(1);
+  const insert=db.prepare("INSERT INTO conversations(user_id,parent,text) VALUES(2,?,'回复')");
+  const ids=Array.from({length:67},()=>insert.run(id).lastInsertRowid);
+  const like=db.prepare("INSERT INTO community_actions VALUES(3,'like',?)");
+  for (const item of ids.slice(0,35)) like.run(item);
+  const pin=ids[40];
+  await act(1,'pin',pin);
+  const page=(sort,cursor=0)=>call(1,'community/list/comments/'+id+'/'+cursor+'?sort='+sort);
+  for(const sort of ['latest','oldest','relevant']) {
+    const first=await page(sort);
+    assert.equal(first.items.length,30);
+    assert.ok(Number.isSafeInteger(first.next) && first.next>0);
+    if(sort==='relevant') {
+      assert.ok(first.next>2**32);
+      await act(2,'delete',first.items.at(-1).id);
+    }
+    const second=await page(sort,first.next);
+    const last=await page(sort,second.next);
+    assert.equal(last.next,null);
+    const result=[...first.items,...second.items,...last.items].map(r=>r.id);
+    const expected=sort==='relevant'
+      ? [pin,...ids.slice(0,35).reverse(),...ids.slice(35).reverse().filter(i=>i!==pin)]
+      : sort==='oldest' ? ids : [...ids].reverse();
+    assert.deepEqual(result,expected);
+  }
+});
+
+test('reply photos keep their text, visibility, maximum count and parent cleanup rules',async t=>{
+  const {publish,act,list,base,dir,db,options,cleanup}=await fixture(t);
+  const {id}=await publish(1);
+  const image=(await sharp({create:{width:48,height:48,channels:3,background:'green'}}).jpeg().toBuffer()).toString('base64');
+  const post={parent:id,images:[{image}],nonce:randomUUID()};
+  await publish(2,{...post,text:' '},400);
+  await publish(2,{...post,images:[{image},{image}]},400);
+  await publish(2,{...post,images:[{image:'invalid'}]},422);
+  await publish(2,{...post,topic:'非法关联'},400);
+  const reply=await publish(2,post);
+  assert.equal(reply.state,'public');
+  assert.deepEqual(await publish(2,post),reply);
+  await publish(2,{...post,images:[]},409);
+  const [row]=await list(3,'comments',id);
+  assert.equal(row.images.length,1);
+  const media=async (user,thumb=false)=>{
+    const url=thumb ? row.images[0].replace('.jpg','-thumb.jpg') : row.images[0];
+    return (await fetch(base+url,{headers:{user:String(user)}})).status;
+  };
+  assert.equal(await media(0),200);
+  assert.equal(await media(3,true),200);
+  await act(3,'block',2);
+  assert.equal(await media(3),404);
+  await act(3,'block',2,false);
+  await act(1,'block',3);
+  assert.equal(await media(3,true),404);
+  assert.equal(await media(0),200);
+  assert.equal(readdirSync(dir).length,2);
+  const other=await publish(1);
+  const otherReply=await publish(2,{parent:other.id,images:[{image}]});
+  const pending=await publish(2,{parent:id,text:'https://example.test',images:[{image}]});
+  assert.equal(pending.state,'pending');
+  options.risk='high';
+  const returned=await publish(2,{parent:id,images:[{image}]});
+  assert.equal(returned.state,'returned');
+  const names=id=>db.prepare('SELECT name FROM community_media WHERE item=?').all(id).map(m=>m.name);
+  const keep=[otherReply,pending,returned].flatMap(item=>names(item.id)).sort();
+  assert.equal(keep.length,6);
+  await act(1,'delete',id);
+  cleanup();
+  assert.equal(await media(0),404);
+  assert.deepEqual(names(reply.id),[]);
+  assert.deepEqual(readdirSync(dir).sort(),keep);
+  assert.equal((await list(0,'comments',other.id))[0].images.length,1);
+});
+
+test('restorable article archives hide public reply media without erasing it',async t=>{
+  const {db,publish,list,cleanup,base,dir}=await fixture(t);
+  db.exec("INSERT INTO posts(id,content_type,status,title) VALUES(1,'article','published','文章')");
+  const [{id}]=await list(0,'article',1);
+  const image=(await sharp({create:{width:16,height:16,channels:3,background:'cyan'}}).jpeg().toBuffer()).toString('base64');
+  await publish(2,{parent:id,images:[{image}]});
+  const [reply]=await list(0,'comments',id);
+  const media=async()=> (await fetch(base+reply.images[0])).status;
+  assert.equal(await media(),200);
+  db.exec("UPDATE posts SET status='archived'; UPDATE conversations SET state='removed' WHERE article=1");
+  cleanup();
+  assert.equal(await media(),404);
+  assert.equal(readdirSync(dir).length,2);
+  db.exec("UPDATE conversations SET state='public' WHERE article=1; UPDATE posts SET status='published'");
+  assert.equal(await media(),200);
+});
+
 test('a pending withdrawal must not silently delete a post approved in the meantime',async t=>{
   const {publish,list,call}=await fixture(t);
   const pending=await publish(1,{text:'https://example.test'});

@@ -36,7 +36,7 @@ export async function act(
 }
 
 // Keep a single, immutable request id across disconnects, including a reload of this tab.
-type Draft = { text: string; nonce: string; uncertain?: boolean; conflict?: string; sent?: string; omitImages?: boolean };
+type Draft = { text: string; nonce: string; image?: string; uncertain?: boolean; conflict?: string; sent?: string; omitImages?: boolean };
 export function readDraft(key: string): Draft {
   try {
     const draft = JSON.parse(sessionStorage.getItem(key) || "null");
@@ -48,7 +48,8 @@ export function writeDraft(key: string, draft?: Draft) {
   try {
     if (draft) sessionStorage.setItem(key, JSON.stringify(draft));
     else sessionStorage.removeItem(key);
-  } catch {}
+    return true;
+  } catch { return false; }
 }
 
 export async function publish(
@@ -145,23 +146,28 @@ function ReportDialog({ busy, error, close, send }: {
 export function More({
   item: i,
   refresh,
+  canPin,
 }: {
   item: Item;
   refresh: () => void;
+  canPin?: boolean;
 }) {
   const { appToken, user } = useSession();
   const [busy, setBusy] = useState(false),
     [notice, setNotice] = useState("");
   const menu = useRef<HTMLDetailsElement>(null);
+  const [above, openAbove] = useState(false);
   const [outdated, setOutdated] = useState(false);
   const [reporting, showReport] = useState(false);
   const { mode, value } = useParams();
   const navigate = useNavigate();
   const mine = !!(i.ownSignature || (user && user.id === i.userId));
-  if (!appToken || !user?.id || (mine && i.article)) return null;
-  async function run(kind: "block" | "report" | "delete", reason = "") {
+  const canAct = appToken && user?.id && !(mine && i.article);
+  const inThread = mode === "item" && !i.state;
+  if (!canAct && !inThread) return null;
+  async function run(kind: "block" | "report" | "delete" | "pin", reason = "") {
     menu.current?.removeAttribute("open");
-    if (kind !== "report" && !confirm(
+    if ((kind === "block" || kind === "delete") && !confirm(
             kind === "delete"
               ? "确认删除这条内容？删除后无法恢复。"
               : "屏蔽后会取消相互关注，并隐藏对方的内容。继续吗？",
@@ -174,7 +180,7 @@ export function More({
         appToken!,
         kind,
         kind === "block" ? i.userId! : i.id,
-        true,
+        kind !== "pin" || !i.pinned,
         reason,
         kind === "delete" ? i.state ?? "public" : undefined,
       );
@@ -197,6 +203,13 @@ export function More({
       <details
         ref={menu}
         className="relative text-sm"
+        onToggle={({currentTarget: el}) => {
+          if (!el.open) return;
+          const space = el.getBoundingClientRect();
+          const below = window.innerHeight - space.bottom - (inThread ? 92 : 0);
+          const height = el.lastElementChild?.clientHeight ?? 0;
+          openAbove(below < height && space.top > below);
+        }}
         onBlur={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node))
             e.currentTarget.open = false;
@@ -207,15 +220,26 @@ export function More({
       >
         <summary
           aria-label="更多操作"
-          className="list-none cursor-pointer px-2 py-1 text-white/60"
+          className={"list-none cursor-pointer text-white/60 hover:text-white [&::-webkit-details-marker]:hidden " +
+            (inThread ? "-my-2 grid size-10 place-items-center" : "px-2 py-1")}
         >
           <Ellipsis size={18} />
         </summary>
         <div
-          className="absolute top-full right-0 z-10 min-w-32 overflow-hidden rounded-xl bg-[#2e2926] shadow-xl [&_button]:block [&_button]:w-full [&_button]:p-3 [&_button:hover]:bg-white/10"
+          className={"absolute right-0 z-30 max-h-[55dvh] min-w-32 overflow-y-auto rounded-xl bg-[#2e2926] shadow-xl [&_button]:block [&_button]:w-full [&_button]:p-3 [&_button:hover]:bg-white/10 " + (above ? "bottom-full" : "top-full")}
           onMouseDown={(e) => e.preventDefault()}
         >
-          {mine ? (
+          {inThread && (
+            <Link className="block p-3 text-center hover:bg-white/10" to={"/community/likes/" + i.id}>
+              赞过的人
+            </Link>
+          )}
+          {canAct && canPin && i.parent && (
+            <button disabled={busy} onClick={() => run("pin")}>
+              {i.pinned ? "取消置顶" : "置顶回复"}
+            </button>
+          )}
+          {!canAct ? null : mine ? (
             <button
               disabled={busy}
               className="text-red-300"
@@ -246,7 +270,7 @@ export function More({
       {!reporting && notice && (
         <span role="status" className="text-sm text-orange-200">
           {notice}
-          {outdated && <button onClick={refresh} className="ml-2 underline">刷新</button>}
+          {outdated && <button onClick={() => refresh()} className="ml-2 underline">刷新</button>}
         </span>
       )}
     </>
@@ -296,7 +320,7 @@ function Preview({ url, token }: { url: string; token: string }) {
     <small>{error ? "图片暂不可用" : "加载配图…"}</small>
   );
 }
-async function base64(blob: Blob) {
+export async function base64(blob: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result).split(",")[1]);

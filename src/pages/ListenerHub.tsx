@@ -1,3 +1,4 @@
+import { ProfileCaps, ProfileWallet } from "../components/CapWallet";
 import { viewArtwork } from "../components/ArtworkViewer";
 import { ProfileCredits } from "../components/ProfileCredits";
 import { lazy, Suspense } from "react";
@@ -417,6 +418,8 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
           </button>
         )}
       </div>
+      {self && appToken && <ProfileWallet key={appToken} token={appToken} />}
+      <ProfileCaps id={p.id} token={appToken} />
       {!!p.bands.length && (
         <details>
           <summary>喜欢的乐队</summary>

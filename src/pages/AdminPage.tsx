@@ -8,7 +8,7 @@ import { compressImageForUpload, formatBytes, uploadLimitBytes } from "../lib/im
 import { useSession, changeSession, SessionStatus } from '../hooks/useSession';
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
-import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, Shield, ShieldCheck, ClipboardCheck, Newspaper, ChartColumn, MessageSquare, ContactRound } from 'lucide-react';
+import { KeyRound, Plus, Trash2, Edit2, Music, MapPin, X, Calendar, Mic2, Coffee, Search, Upload, Image as ImageIcon, HardDrive, Link as LinkIcon, Users, Languages, Disc3, LibraryBig, ArrowUpRight, ChevronDown, Shield, ShieldCheck, ClipboardCheck, Newspaper, ChartColumn, MessageSquare, ContactRound, ShoppingBag, PackageCheck, Coins, ChartNoAxesCombined } from 'lucide-react';
 import { loadPage } from '../components/loadPage';
 import ProgressiveRows from '../components/ProgressiveRows';
 import ImageAssetPicker from '../components/ImageAssetPicker';
@@ -43,6 +43,7 @@ const MapSubmissionReviewPanel = adminPanel(() => import('./MapSubmissionPage').
 const SafetyPanel = adminPanel(() => import('./SafetyPanel'));
 const AdminSessions = adminPanel(() => import('./AdminSessions'));
 const AdminMetrics = adminPanel(() => import("./AdminMetrics"));
+const AdminShop = adminPanel(() => import('./AdminShop'));
 const AdminAppUsers = adminPanel(() => import('./AdminAppUsers'));
 
 type EventTicketForm = {
@@ -290,8 +291,10 @@ const cleanQrCodesForSave = (qrCodes: EventQrCodeForm[]) => {
     .filter(qrCode => qrCode.title || qrCode.image_url);
 };
 
-const adminTabs = ['bands', 'venues', 'events', 'rehearsal_rooms', 'spots', 'releases', 'players', 'posts', 'review', 'community', 'accounts', 'app-users', 'traffic','sms','safety','sessions','assets', 'settings'] as const;
+const shopTabs = ['shop', 'shop-orders', 'shop-caps', 'shop-stats'] as const;
+const adminTabs = [...shopTabs, 'bands', 'venues', 'events', 'rehearsal_rooms', 'spots', 'releases', 'players', 'posts', 'review', 'community', 'accounts', 'app-users', 'traffic','sms','safety','sessions','assets', 'settings'] as const;
 type AdminTab = typeof adminTabs[number];
+const isShopTab = (tab: AdminTab): tab is typeof shopTabs[number] => shopTabs.some(item => item === tab);
 const labelEditorTabs: AdminTab[] = ['bands', 'events'];
 
 const adminNavGroups = [
@@ -310,6 +313,12 @@ const adminNavGroups = [
     { tab: 'posts', label: 'contentFeed', icon: Newspaper },
     { tab: 'review', label: 'mapReview', icon: ClipboardCheck },
     { tab: 'community', label: 'communityReview', icon: ShieldCheck },
+  ] },
+  { label: 'shopGroup', items: [
+    { tab: 'shop', label: 'shopItems', icon: ShoppingBag },
+    { tab: 'shop-orders', label: 'shopOrders', icon: PackageCheck },
+    { tab: 'shop-caps', label: 'shopCaps', icon: Coins },
+    { tab: 'shop-stats', label: 'shopStats', icon: ChartNoAxesCombined },
   ] },
   { label: 'permissions', items: [
     { tab: 'app-users', label: 'appUsers', icon: ContactRound },
@@ -456,6 +465,7 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     imageCompressed: '图片已压缩至',
     unsupportedImageType: '暂不支持 SVG 或 GIF，请上传 JPG、PNG 或 WebP',
     adminConsole: '管理后台',
+    shopGroup: '福利与商店', shopItems: '商品管理', shopOrders: '兑换订单', shopCaps: '瓶盖管理', shopStats: '福利数据',
     labelWorkspace: '厂牌工作台',
     mapRecords: '地图资料',
     musicContent: '音乐内容',
@@ -611,6 +621,7 @@ const adminCopy: Record<AdminLanguage, Record<string, string>> = {
     imageCompressed: 'Image compressed to',
     unsupportedImageType: 'SVG and GIF uploads are not supported. Please upload JPG, PNG, or WebP',
     adminConsole: 'Admin Console',
+    shopGroup: 'Rewards & shop', shopItems: 'Products', shopOrders: 'Redemptions', shopCaps: 'Bottle caps', shopStats: 'Reward insights',
     labelWorkspace: 'Label Workspace',
     mapRecords: 'Map Records',
     musicContent: 'Music',
@@ -934,7 +945,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   const fetchData = async () => {
     if (visibleTab.current !== activeTab) return;
     pendingList.current?.abort();
-    if (['players', 'releases', 'review', 'community', 'posts', 'app-users','traffic','sms','safety','sessions', 'settings'].includes(activeTab)) {
+    if ([...shopTabs, 'players', 'releases', 'review', 'community', 'posts', 'app-users','traffic','sms','safety','sessions', 'settings'].includes(activeTab)) {
       setLoading(false);
       return;
     }
@@ -1712,6 +1723,7 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
   };
   const entityName = (tab: AdminTab = activeTab) => {
     const keys: Record<AdminTab, string> = {
+      shop: 'shopItems', 'shop-orders': 'shopOrders', 'shop-caps': 'shopCaps', 'shop-stats': 'shopStats',
       bands: 'band',
       venues: 'venueEntity',
       events: 'eventEntity',
@@ -1837,7 +1849,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
           </aside>
 
           <section key={activeTab} className="@container relative min-h-0 min-w-0 min-[960px]:h-full min-[960px]:overflow-y-auto min-[960px]:overscroll-contain min-[960px]:[scrollbar-width:thin]" aria-label={activeNavItem ? t(activeNavItem.label) : consoleTitle}>
-        {activeTab === 'community' && isAdmin ? (
+        {isAdmin && isShopTab(activeTab) ? (
+          <AdminShop token={token || ''} tab={activeTab} />
+        ) : activeTab === 'community' && isAdmin ? (
           <CommunityReviewPanel token={token || ''} />
         ) : activeTab === 'review' && isAdmin ? (
           <MapSubmissionReviewPanel />

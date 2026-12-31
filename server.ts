@@ -1,3 +1,4 @@
+import {caps} from './server/caps';
 import {passwordReset} from './server/passwordReset';
 import {accountAccess} from './server/access';
 import {createSessions} from './server/sessions';
@@ -131,7 +132,8 @@ app.use((req, res, next) => {
         || /^\/assets\/[\w.-]+\.(js|css|svg)$/.test(req.path))) return compress(req, res, next);
   next();
 });
-app.use('/api/community/publish', express.json({limit:'2mb'}));
+// Lost-response recovery verifies the same payload, including compressed photos.
+app.use(['/api/community/publish', '/api/community/submission'], express.json({limit:'2mb'}));
 app.use('/api/account/management', express.json({limit:'512kb'}));
 app.use('/api/account/avatar', express.json({limit:'280kb'}));
 app.use(express.json());
@@ -879,6 +881,15 @@ const collectImageReferences = () => {
     });
   });
 
+  for (const row of db.prepare(`
+    SELECT id,name,image,'猫啤商店' AS type FROM cap_products
+    UNION ALL SELECT id,name,image,'限定瓶盖' FROM cap_badges
+    UNION ALL SELECT min(id),name,image,'兑换记录' FROM cap_orders WHERE image != '' GROUP BY image
+    UNION ALL SELECT min(id),name,json_extract(show,'$.image'),'赠票场次' FROM cap_orders WHERE kind='ticket' GROUP BY json_extract(show,'$.image')
+  `).all() as any[]) {
+    addImageReference(refs,row.image,{type:row.type, id:row.id, title:row.name,field:'image'});
+  }
+
   const accounts = db.prepare('SELECT id, display_name AS title, username, logo_url FROM accounts').all() as any[];
   accounts.forEach(account => {
     addImageReference(refs, account.logo_url, {
@@ -1466,6 +1477,7 @@ app.delete('/api/account', requireAppUser, (req, res) => {
   if(access.owner((req as any).appUser.userId)) return res.status(403).json({error:'请先移交平台管理权'});
   const appUser = (req as any).appUser as AppUserToken;
   db.transaction(() => {
+    capShop.closeAccount(appUser.userId);
     db.prepare('DELETE FROM map_receipts WHERE owner=?').run(appUser.userId);
     sessions.revokeAll(sessions.principal(appUser));
     db.prepare('DELETE FROM identity_requests WHERE user_id=?').run(appUser.userId);
@@ -1789,6 +1801,11 @@ const mapRegions: Region[] = JSON.parse(fs.readFileSync(new URL('./public/provin
 claims(app, db, mapRegions, requireAppUser, [authenticateToken, requireAdmin], requireRecent, rateLimit(30, 60 * 1000, undefined, true), uploadsDir, submissionImageType);
 
 passwordReset(app,db,sessions,[authenticateToken,requireAdmin,requireRecent,rateLimit(20,600000)],rateLimit(10,600000));
+const capShop = caps(app,db,{login:requireAppUser,optional:optionalAppUser,admin:[authenticateToken,requireAdmin],
+  recent:requireRecent,limit:rateLimit(40,60000,undefined,true)});
+setInterval(() => {
+  try { capShop.refresh(); } catch { console.error("Shop refresh failed; will retry"); }
+},60000).unref();
 
 const adminAppUsersPageSize = 50;
 const listAdminAppUsers = db.prepare(`
@@ -2590,6 +2607,7 @@ const writeEvent = db.transaction((req: express.Request, id?: string) => {
     if (!result.changes) return null;
   }
   if (active) db.prepare('UPDATE featured_events SET is_active = 0 WHERE is_active = 1 AND id != ?').run(id);
+  capShop.refresh();
   return Number(id);
 });
 
@@ -2610,7 +2628,10 @@ app.delete('/api/featured_events/:id', authenticateToken, (req, res) => {
   try {
     ensureLabelResourceAccess(req, 'featured_events', req.params.id);
     const event = db.prepare('SELECT image_url, qr_codes, stops FROM featured_events WHERE id = ?').get(req.params.id) as any;
-    db.prepare('DELETE FROM featured_events WHERE id = ?').run(req.params.id);
+    db.transaction(() => {
+      db.prepare('DELETE FROM featured_events WHERE id = ?').run(req.params.id);
+      capShop.refresh();
+    }).immediate();
     const remainingReferences = collectImageReferences();
     if (event && event.image_url) {
       deleteLocalImage(event.image_url, remainingReferences);

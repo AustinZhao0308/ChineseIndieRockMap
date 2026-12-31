@@ -81,6 +81,15 @@ AND EXISTS(SELECT 1 FROM community_media WHERE item=NEW.id)
 BEGIN
   INSERT OR IGNORE INTO community_media_cleanup VALUES(NEW.id);
 END;
+-- Article archives can be restored. Only collect public reply photos when a
+-- standalone post is permanently removed, retaining private review attachments.
+CREATE TRIGGER IF NOT EXISTS queue_removed_thread_media AFTER UPDATE OF state ON conversations
+WHEN NEW.state='removed' AND OLD.state!='removed' AND NEW.article IS NULL AND NEW.parent IS NULL
+BEGIN
+  INSERT OR IGNORE INTO community_media_cleanup
+    SELECT id FROM conversations c WHERE parent=NEW.id AND state='public'
+      AND EXISTS(SELECT 1 FROM community_media m WHERE m.item=c.id);
+END;
 CREATE TABLE IF NOT EXISTS returned_media(item INTEGER PRIMARY KEY REFERENCES conversations ON DELETE CASCADE, expires TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS returned_expiry ON returned_media(expires);
 CREATE TRIGGER IF NOT EXISTS forget_returned_media AFTER UPDATE OF state ON conversations
@@ -118,6 +127,10 @@ CREATE TABLE IF NOT EXISTS listener_profiles(user_id INTEGER PRIMARY KEY REFEREN
 CREATE TABLE IF NOT EXISTS thread_links(item INTEGER PRIMARY KEY REFERENCES conversations ON DELETE CASCADE,event INTEGER,record INTEGER,replyTo INTEGER,mention INTEGER);
 CREATE INDEX IF NOT EXISTS linked_event ON thread_links(event,item);
 CREATE INDEX IF NOT EXISTS linked_record ON thread_links(record,item);
+CREATE INDEX IF NOT EXISTS linked_reply ON thread_links(replyTo,item) WHERE replyTo IS NOT NULL;
+CREATE TABLE IF NOT EXISTS pinned_comments(
+  parent INTEGER PRIMARY KEY REFERENCES conversations ON DELETE CASCADE,
+  item INTEGER NOT NULL UNIQUE REFERENCES conversations ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY,recipient INTEGER NOT NULL,actor INTEGER,kind TEXT,item INTEGER,seen INTEGER DEFAULT 0,created TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS inbox_action ON inbox(actor,kind,item);
 CREATE INDEX IF NOT EXISTS inbox_owner ON inbox(recipient,id);
@@ -272,7 +285,9 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       WHERE expires<=CURRENT_TIMESTAMP AND EXISTS(SELECT 1 FROM community_media m WHERE m.item=r.item) LIMIT 25`);
     for (const {item} of all("SELECT item FROM community_media_cleanup LIMIT 25")) {
       if (!one(`SELECT 1 FROM conversations WHERE id=? AND article IS NULL AND
-          (state='removed' OR (state='returned' AND id IN (SELECT item FROM returned_media WHERE expires<=CURRENT_TIMESTAMP)))`,item)) {
+          (state='removed' OR (state='returned' AND id IN (SELECT item FROM returned_media WHERE expires<=CURRENT_TIMESTAMP))
+           OR (state='public' AND EXISTS(SELECT 1 FROM conversations root
+             WHERE root.id=conversations.parent AND root.article IS NULL AND root.state='removed')))`,item)) {
         run("DELETE FROM community_media_cleanup WHERE item=?",item);
         continue;
       }
@@ -324,6 +339,19 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
     `(SELECT count(*) FROM community_actions a JOIN users person ON person.id=a.user_id
       WHERE a.kind='${kind}' AND a.target=${item} AND person.status='active' AND ${visibleToViewer("a")})` +
     (kind === "repost" ? ` + (SELECT count(*) FROM public_threads q WHERE q.quote=${item} AND ${visibleToViewer("q")})` : "");
+  const pinned = "EXISTS(SELECT 1 FROM pinned_comments WHERE parent=c.parent AND item=c.id)";
+  // Start with the indexed links to this one reply. An unconstrained JOIN
+  // makes SQLite rescan the whole conversation for every candidate.
+  const directReplies = `(SELECT count(*) FROM thread_links link
+    CROSS JOIN public_threads child
+    WHERE link.replyTo=c.id AND child.id=link.item AND child.parent=c.parent AND ${visibleToViewer("child")})`;
+  // Keep an opaque numeric keyset cursor across web and iOS. Reserve 36 bits
+  // for the unique id and 17 for engagement, with the top tier for the pin.
+  // Do not use an offset, as a new reply can move the page boundary.
+  const stride = 2 ** 36;
+  const pinTier = Math.floor(Number.MAX_SAFE_INTEGER / stride);
+  const byRelevance = `(CASE WHEN ${pinned} THEN ${pinTier}
+    ELSE min(${pinTier-1},${reactionCount("like","c.id")} + ${directReplies}) END * ${stride} + c.id)`;
   function pageItems(
     filter: string,
     mine: boolean,
@@ -334,8 +362,11 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       value: string;
       cursor: number;
     },
+    sort: "latest" | "oldest" | "relevant" = "latest",
   ) {
+    const order = sort === "oldest" ? "ASC" : "DESC";
     const rank = ({
+      comments: sort === "relevant" ? byRelevance : "c.id",
       shares: `coalesce((SELECT seq FROM feed_sequence WHERE actor=@v AND kind='repost' AND item=c.id),
         (SELECT seq FROM feed_sequence WHERE actor=0 AND kind='post' AND item=c.id))`,
       saved: "coalesce((SELECT seq FROM feed_sequence WHERE actor=@u AND kind='article' AND item=c.article),(SELECT seq FROM feed_sequence WHERE actor=@u AND kind='save' AND item=c.id))",
@@ -347,8 +378,8 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       `
       WITH page AS MATERIALIZED (
         SELECT c.*, ${mine ? "(SELECT name FROM bands WHERE id=c.band) bandName," : ""} ${rank} AS feedRank FROM ${mine ? "conversations" : "public_threads"} c
-        WHERE ${filter} AND feedRank<@cursor AND ${mine ? "1" : visibleToViewer("c")}
-        ORDER BY feedRank DESC LIMIT 31
+        WHERE ${filter} AND feedRank${sort === "oldest" ? ">" : "<"}@cursor AND ${mine ? "1" : visibleToViewer("c")}
+        ORDER BY feedRank ${order} LIMIT 31
       )
       SELECT c.*,
         EXISTS(SELECT 1 FROM writers WHERE user_id=c.user_id) writer,
@@ -367,6 +398,8 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
         (SELECT slug FROM releases WHERE id=l.record AND status='published') recordSlug,
         (SELECT json_object('id',m.id,'name',m.display_name) FROM users m WHERE id=l.mention AND status='active' AND NOT EXISTS(SELECT 1 FROM community_actions WHERE kind='block' AND ((user_id=@u AND target=m.id) OR (target=@u AND user_id=m.id)))) mentionData,
         (SELECT author FROM public_threads r WHERE r.id=l.replyTo AND ${visibleToViewer("r")}) replyName,
+        CASE WHEN c.parent IS NOT NULL THEN ${pinned} END pinned,
+        CASE WHEN c.parent IS NOT NULL THEN ${directReplies} END directReplies,
         (SELECT '/api/avatars/'||version FROM user_avatars WHERE user_id=c.user_id) avatarUrl,
         (SELECT json_group_array(name ORDER BY rowid) FROM community_media WHERE item=c.id AND thumb=0) media,
         ${reactionCount("like","c.id")} likes,
@@ -379,7 +412,7 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
           ELSE EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='save' AND target=c.id) END saved,
         (SELECT q.author||' · '||substr(coalesce(q.title,q.text),1,120) FROM public_threads q
           WHERE q.id=c.quote AND q.parent IS NULL AND ${visibleToViewer("q")}) excerpt
-      FROM page c LEFT JOIN org_signatures o ON o.item=c.id LEFT JOIN thread_links l ON l.item=c.id ORDER BY c.feedRank DESC`,
+      FROM page c LEFT JOIN org_signatures o ON o.item=c.id LEFT JOIN thread_links l ON l.item=c.id ORDER BY c.feedRank ${order}`,
       params,
     );
     const items = rows
@@ -397,6 +430,8 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
           following,
           reposted,
           manager,
+          pinned,
+          directReplies,
           mentionData,
           ...safe
         }) => ({
@@ -407,6 +442,9 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
           saved: !!saved,
           following: !!following,
           reposted: !!reposted,
+          ...(safe.parent
+            ? { pinned: !!pinned, directReplies }
+            : { canPin: state === "public" && !!params.u && (safe.orgKind ? !!manager : user_id === params.u) }),
           images: JSON.parse(media).map(
             (name: string) => "/api/community/image/" + name,
           ),
@@ -861,10 +899,18 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       )
         fail("用户不可见", 404);
       let pageCursor = Number(cursor) || Number.MAX_SAFE_INTEGER;
+      let sort: "latest" | "oldest" | "relevant" = "latest";
       if (mode === "comments") {
         const p = publicItem(v);
         if (!p || hidden(u, p.user_id)) fail("内容不可见", 404);
-        if (!Number(cursor) && req.query.focus != null) {
+        if (!Number.isSafeInteger(Number(cursor)) || Number(cursor) < 0) fail("无效的回复分页");
+        // Notification/share links must open on the requested reply even
+        // when a different order was selected in the original conversation.
+        if (req.query.focus == null) {
+          if (req.query.sort === "oldest" || req.query.sort === "relevant") sort = req.query.sort;
+          else if (req.query.sort != null && req.query.sort !== "latest") fail("未知的回复排序");
+          if (sort === "oldest") pageCursor = Number(cursor);
+        } else if (!Number(cursor)) {
           const focus = Number(req.query.focus);
           if (!Number.isSafeInteger(focus) ||
             !one(`SELECT 1 FROM public_threads r WHERE r.parent=@v AND r.id=@focus AND ${visibleToViewer("r")}`,{u,v,focus}))
@@ -889,7 +935,7 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
                   ? clean(req.query.q).slice(0, 60)
                   : value,
               cursor: pageCursor,
-            })),
+            }, sort)),
         canPost: !!u && phone(u),
         writer: !!u && writer(u),
         topics: mode === "comments" || mode === "mine" ? [] : recentTopics(u),
@@ -898,12 +944,17 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
   );
   app.get("/api/community/image/:name", g.optional, (req, res) => {
     const name = req.params.name;
-    const m = one("SELECT item FROM community_media WHERE name=?", name);
-    if (!m || (!publicItem(m.item) && !one(
-      `SELECT 1 FROM conversations c WHERE c.id=@id AND c.state IN ('pending','returned')
-       AND ${canManage("c")} AND NOT EXISTS(SELECT 1 FROM returned_media WHERE item=c.id AND expires<=CURRENT_TIMESTAMP)`,
-      {id:m.item,u:uid(req)},
-    ))) return res.sendStatus(404);
+    res.set("Cache-Control",uid(req) ? "private, no-store" : "private, no-cache").vary("Authorization");
+    const allowed = one(
+      `SELECT 1 FROM community_media m WHERE m.name=@name AND (
+       EXISTS(SELECT 1 FROM public_threads c WHERE c.id=m.item AND ${visibleToViewer("c")}
+          AND (c.parent IS NULL OR EXISTS(SELECT 1 FROM public_threads root
+            WHERE root.id=c.parent AND root.parent IS NULL AND ${visibleToViewer("root")})))
+       OR EXISTS(SELECT 1 FROM conversations c WHERE c.id=m.item AND c.state IN ('pending','returned')
+          AND ${canManage("c")} AND NOT EXISTS(SELECT 1 FROM returned_media WHERE item=c.id AND expires<=CURRENT_TIMESTAMP)))`,
+      {name,u:uid(req)},
+    );
+    if (!allowed) return res.sendStatus(404);
     res.sendFile(path.join(root, name));
   });
   app.get("/api/moderation/image/:name", ...g.admin, (req, res) => {
@@ -1069,7 +1120,7 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       if (
         !text ||
         !Array.isArray(images) ||
-        images.length > 4 ||
+        images.length > (parent ? 1 : 4) ||
         !/^[a-zA-Z0-9-]{8,64}$/.test(clean(nonce))
       )
         fail("请检查正文、话题和图片数量");
@@ -1078,7 +1129,7 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
           (x) => x != null && (!Number.isSafeInteger(x) || x <= 0),
         ) ||
         (parent &&
-          (quote || band || event || record || venue || images.length || topic)) ||
+          (quote || band || event || record || venue || topic)) ||
         (replyTo && !parent)
       )
         fail("无效关联");
@@ -1314,6 +1365,17 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
         const parent = p?.parent ? publicItem(p.parent) : null;
         if (!p || hidden(u, p.user_id) || (p.parent && (!parent || hidden(u,parent.user_id))))
           fail("内容不可见", 404);
+        if (kind === "pin") {
+          if (!parent) fail("仅可置顶回复");
+          if (!one("SELECT 1 FROM community_recipients WHERE item=? AND user_id=?", parent.id, u))
+            fail("仅主帖作者可置顶回复", 403);
+          // The parent is resolved from the public reply. A stale unpin must
+          // never clear a different reply selected by another manager.
+          run(enabled
+            ? "INSERT INTO pinned_comments(parent,item) VALUES(?,?) ON CONFLICT(parent) DO UPDATE SET item=excluded.item"
+            : "DELETE FROM pinned_comments WHERE parent=? AND item=?", parent.id, target);
+          return res.json({ ok: true });
+        }
         if (kind === "save" && p.article) {
           run(
             enabled

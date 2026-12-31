@@ -152,6 +152,13 @@ test("Private media expires after scan, thumbnails and repeated images are not b
   );
   assert.deepEqual(f.calls, ["text", "image", "text", "image"]);
   assert.equal((await f.usage()).units, 130);
+  // A valid text reply with an unsafe attachment cannot become public.
+  const reply = await f.pub({ parent: first.id, images: [await image("green")] });
+  assert.equal(reply.state, "returned");
+  assert.deepEqual(f.calls.slice(-2), ["text", "image"]);
+  assert.equal((await f.usage()).units, 195);
+  const page = await fetch(f.base + "/api/community/list/comments/" + first.id + "/0?sort=relevant");
+  assert.deepEqual((await page.json()).items, []);
 });
 test("Monthly ceiling is reserved before concurrent calls, daily post caps apply", async (t) => {
   const f = await fixture(t);

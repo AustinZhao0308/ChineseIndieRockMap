@@ -1,4 +1,5 @@
 
+import { loadPage } from "../components/loadPage";
 import { useSession } from "../hooks/useSession";
 import { useState } from "react";
 import { useResource } from "../hooks/useResource";
@@ -6,6 +7,8 @@ import { compressImageForUpload } from "../lib/imageCompression";
 import { adminFetch } from "../lib/adminFetch";
 import { Fields, useRegions } from "./MapSubmissionPage";
 import type { SubmissionFields } from "../lib/mapSubmissions";
+
+const LabelShop = loadPage(() => import("./AdminShop"));
 
 const kinds = { band: "乐队", venue: "场地", label: "厂牌" };
 type Kind = keyof typeof kinds;
@@ -147,6 +150,7 @@ export function Claims({
   } = useResource<Data>(api + (user ? "?user=" + user.id : ""), token);
   const [msg, say] = useState(""),
     [busy, wait] = useState(false);
+  const [shopLabel, setShopLabel] = useState<number>();
   const [edit, start] = useState<{
     identity: Identity;
     action: string;
@@ -180,6 +184,7 @@ export function Claims({
       wait(false);
     }
   }
+  const shop = !admin && d?.bound.find(i => i.kind === "label" && i.managed && i.id === shopLabel);
   if (!d)
     return error ? (
       <button onClick={retry}>{error} · 重试</button>
@@ -188,13 +193,13 @@ export function Claims({
     );
   return (
     <section className="grid min-w-0 gap-4 border-y border-white/10 py-4 text-sm">
-      <div className="flex items-center justify-between gap-3 font-semibold">
+      {!shop && <div className="flex items-center justify-between gap-3 font-semibold">
         {admin ? "身份认领 · 待审 " + d.pending.length : "身份与管理"}
         <button className={button} onClick={retry}>
           刷新
         </button>
-      </div>
-      {msg && (
+      </div>}
+      {msg && !shop && (
         <p role="status" className="text-orange-200">
           {msg}
         </p>
@@ -238,7 +243,7 @@ export function Claims({
             </div>
           </div>
         ))}
-      {!admin &&
+      {!admin && !shop &&
         (session.user?.isPlatformAdmin ? (
           <a className={primary} href="/admin">
             平台管理员 · 进入管理后台 ↗
@@ -246,7 +251,15 @@ export function Claims({
         ) : (
           null
         ))}
-      {edit ? (
+      {shop ? (
+        <div className="@container min-w-0 space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" className={button} onClick={() => setShopLabel(undefined)}>← 返回</button>
+            <strong>{shop.name} · 赠票管理</strong>
+          </div>
+          <LabelShop key={shop.id} token={token} labelId={shop.id}/>
+        </div>
+      ) : edit ? (
         <Manager
           {...edit}
           token={token}
@@ -302,6 +315,9 @@ export function Claims({
                       }
                     >
                       新增主办演出
+                    </button>
+                    <button type="button" className={primary} onClick={()=>setShopLabel(i.id)}>
+                      管理赠票
                     </button>
                     <details className="basis-full space-y-2">
                       <summary className="cursor-pointer py-1">主办演出 · {d.events?.filter(e=>e.labelId===i.id).length || 0}</summary>

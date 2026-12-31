@@ -1,3 +1,5 @@
+import { useState, useRef, useEffect } from "react";
+import { Interactions } from "./CommunityInteractions";
 import {recordView} from "../lib/recordView";
 import { viewArtwork, viewInlineArtwork } from "../components/ArtworkViewer";
 import {
@@ -6,7 +8,6 @@ import {
   Blocked,
   People,
   ProfileHeader,
-  ShareButton,
 } from "./ListenerHub";
 import { Avatar } from "../components/AccountAvatar";
 import {
@@ -18,10 +19,10 @@ import {
   useNavigate,
 } from "react-router-dom";
 import {
-  Bookmark,
-  Heart,
-  MessageCircle,
-  Repeat2,
+  Bell,
+  BadgeCheck,
+  Pin,
+  ChevronDown,
   ArrowLeft,
   AudioLines,
   Disc3,
@@ -33,11 +34,6 @@ import { useResource } from "../hooks/useResource";
 import {
   More,
   ReviewStatus,
-  publish,
-  act,
-  readDraft,
-  writeDraft,
-  lengthOf,
 } from "./CommunityActions";
 export type Item = {
   venue?: number;
@@ -47,6 +43,9 @@ export type Item = {
   mediaExpiresAt?: string;
   ownSignature?: boolean;
   replyTo?: number;
+  pinned?: boolean;
+  canPin?: boolean;
+  directReplies?: number;
   id: number;
   userId: number | null;
   writer: number;
@@ -127,297 +126,14 @@ function displayTime(raw: string) {
   const date = new Date(raw.includes("T") ? raw : raw.replace(" ", "T") + "Z");
   return Number.isFinite(date.getTime()) ? clock.format(date) : raw;
 }
-type ComposeMode = "reply" | "repost";
-type ActionKind = "like" | "save" | "repost";
-
-const compactCount = new Intl.NumberFormat("zh-CN", {
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
-function actionCount(n: number) {
-  return n > 0 ? compactCount.format(n) : null;
-}
-
-function Interactions({
-  item,
-  detail,
-  onReply,
-}: {
-  item: Item;
-  detail: boolean;
-  onReply?: () => void;
-}) {
-  const { appToken, user } = useSession();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const [i, setItem] = useState(item);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [mode, setMode] = useState<ComposeMode | null>(null);
-  const [text, setText] = useState("");
-  const nonce = useRef("");
-  const draftKey = (m: ComposeMode) =>
-    "cb-compose:" + user?.id + ":" + item.id + ":" + m;
-  const [locked, lock] = useState(false);
-  const [conflict, setConflict] = useState("");
-  const dialog = useRef<HTMLDialogElement>(null);
-  const reply = mode === "reply";
-  const plain = !reply && !text.trim();
-  const limit = reply ? 300 : 500;
-  const count = lengthOf(text);
-  const title = reply
-    ? "回复"
-    : plain
-      ? i.reposted
-        ? "取消转发"
-        : "转发"
-      : "发布引用";
-  function signedIn() {
-    if (appToken && user?.id) return true;
-    if (appToken) {
-      setMessage("正在核对账号，请稍后重试");
-      return false;
-    }
-    navigate(
-      "/login?next=" + encodeURIComponent(location.pathname + location.search),
-    );
-    return false;
-  }
-  function open(next: ComposeMode) {
-    if (!signedIn()) return;
-    setMode(next);
-    setMessage("");
-    const draft = readDraft(draftKey(next));
-    setText(draft.text);
-    lock(!!draft.uncertain);
-    setConflict(draft.conflict ?? "");
-    if (draft.uncertain && !draft.conflict) setMessage("发送结果待确认，请重试原稿");
-    nonce.current = draft.nonce;
-  }
-  useEffect(() => {
-    if (mode) {
-      dialog.current?.showModal();
-      dialog.current?.querySelector("textarea")?.focus();
-    }
-  }, [mode]);
-  async function submit(kind?: ActionKind) {
-    if (busy || (mode && conflict) || !signedIn()) return;
-    setBusy(true);
-    setMessage("");
-    const enabled =
-      kind === "like" ? !i.liked : kind === "save" ? !i.saved : !i.reposted;
-    try {
-      const data = kind
-        ? await act(appToken!, kind, i.id, enabled)
-        : await publish(
-            appToken!,
-            {
-              text: text.trim(),
-              nonce: nonce.current,
-              ...(reply
-                ? {
-                    parent: i.parent ?? i.id,
-                    replyTo: i.parent ? i.id : undefined,
-                  }
-                : { quote: i.id }),
-            },
-            (uncertain, conflict) => {
-              lock(uncertain);
-              setConflict(conflict ?? "");
-              writeDraft(draftKey(mode!), {
-                text,
-                nonce: nonce.current,
-                uncertain,
-                conflict,
-              });
-            },
-          );
-      if (mode) writeDraft(draftKey(mode));
-      dialog.current?.close();
-      if (kind === "like") setItem({ ...i, liked: enabled, likes: data.count });
-      else if (kind === "save") {
-        setItem({ ...i, saved: enabled });
-        if (!enabled && location.pathname === "/community/saved") onReply?.();
-      } else if (kind === "repost")
-        setItem({ ...i, reposted: enabled, reposts: data.count });
-      else if (data.state !== "public")
-        setMessage(data.state === "pending" ? "内容审核中" : "内容未通过审核");
-      else if (onReply) onReply();
-      else setMessage(reply ? "已回复" : "已发布引用");
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : "操作失败，请重试");
-    } finally {
-      setBusy(false);
-    }
-  }
-  const note = message && (
-    <p role="status" className="text-sm text-orange-200">
-      {message}
-      {message.includes("审核") && (
-        <Link to="/community/mine" className="ml-2 underline">
-          查看审核记录
-        </Link>
-      )}
-    </p>
-  );
-  return (
-    <>
-      <div
-        className={
-          "flex items-center gap-1 sm:gap-2 text-stone-400 text-xs tabular-nums [&_button]:inline-flex [&_button]:min-h-11 [&_button]:min-w-10 [&_button]:items-center [&_button]:gap-1.5 [&_button:hover]:text-orange-200 [&_svg]:size-[18px] " +
-          (i.parent ? "" : "mt-2")
-        }
-      >
-        <button
-          disabled={busy}
-          aria-label={i.liked ? "取消赞" : "点赞"}
-          aria-pressed={i.liked}
-          className={i.liked ? "text-red-400" : ""}
-          onClick={() => submit("like")}
-        >
-          <Heart fill={i.liked ? "currentColor" : "none"} />
-          {actionCount(i.likes)}
-        </button>
-        <button disabled={busy} aria-label="回复" onClick={() => open("reply")}>
-          <MessageCircle />
-          {!i.parent && actionCount(i.comments)}
-        </button>
-        {!i.parent && (
-          <>
-            <button
-              disabled={busy}
-              aria-label="转发"
-              aria-pressed={i.reposted}
-              className={i.reposted ? "text-orange-400" : ""}
-              onClick={() => open("repost")}
-            >
-              <Repeat2 />
-              {actionCount(i.reposts)}
-            </button>
-            <ShareButton compact path={"/community/item/" + i.id} />
-            <button
-              disabled={busy}
-              className={
-                "ml-auto justify-end " + (i.saved ? "text-orange-400" : "")
-              }
-              aria-label={i.saved ? "取消收藏" : "收藏"}
-              aria-pressed={i.saved}
-              onClick={() => submit("save")}
-            >
-              <Bookmark fill={i.saved ? "currentColor" : "none"} />
-            </button>
-          </>
-        )}
-      </div>
-      {detail && i.likes > 0 && (
-        <Link
-          className="text-xs text-stone-400"
-          to={"/community/likes/" + i.id}
-        >
-          {i.likes} 人赞过 ›
-        </Link>
-      )}
-      {!mode && note}
-      {detail && (
-        <button
-          className="mt-3 flex w-full items-center gap-3 rounded-full bg-white/[.055] py-2 px-3 text-sm text-stone-400"
-          onClick={() => open("reply")}
-        >
-          <span className="grid place-items-center bg-orange-300/10 text-orange-200 size-7 shrink-0 overflow-hidden rounded-full">
-            <Avatar name={user?.displayName || "我"} url={user?.avatarUrl} />
-          </span>
-          <span className="truncate">
-            {appToken ? "回复 " + i.author + "…" : "登录后回复…"}
-          </span>
-        </button>
-      )}
-      {mode && (
-        <dialog
-          ref={dialog}
-          onClose={() => setMode(null)}
-          aria-label={reply ? "回复" : "转发"}
-          onCancel={(e) => {
-            if (busy) e.preventDefault();
-          }}
-          className="m-auto max-h-[90dvh] w-[min(94vw,32rem)] rounded-3xl bg-[#201e1c] p-5 text-white shadow-xl backdrop:bg-black/65"
-        >
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (count <= limit && (plain || text.trim()))
-                submit(plain ? "repost" : undefined);
-            }}
-          >
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                disabled={busy}
-                className="text-sm text-stone-400"
-                onClick={() => dialog.current?.close()}
-              >
-                取消
-              </button>
-              <strong>{reply ? "写回复" : "转发"}</strong>
-              <button
-                disabled={busy || !!conflict || count > limit || (!plain && !text.trim())}
-                className="rounded-full bg-orange-500 px-4 py-2 text-sm font-semibold disabled:opacity-40"
-              >
-                {busy ? "提交中" : locked && !conflict ? "重试原稿" : title}
-              </button>
-            </div>
-            <textarea
-              className="my-4 block w-full resize-none bg-transparent text-base outline-none"
-              rows={4}
-              disabled={busy || locked}
-              aria-label={reply ? "回复内容" : "转发附言"}
-              placeholder={
-                reply
-                  ? "回复 " + i.author + "…"
-                  : i.reposted
-                    ? "写下想法来引用，或取消转发"
-                    : "写下想法，留空直接转发"
-              }
-              value={text}
-              onChange={(e) => {
-                setText(e.target.value);
-                writeDraft(draftKey(mode), {
-                  text: e.target.value,
-                  nonce: nonce.current,
-                });
-              }}
-            />
-            {conflict && <div className="mb-3 break-words text-sm text-orange-200">
-              <p>{conflict}</p>
-              <button type="button" className="mt-2 underline" onClick={() => {
-                nonce.current = crypto.randomUUID();
-                writeDraft(draftKey(mode), { nonce: nonce.current, text });
-                setConflict("");
-                lock(false);
-                setMessage("已另存新稿，确认后再发送");
-              }}>保留当前文字，另存新稿</button>
-            </div>}
-            <div className="rounded-2xl border border-white/15 p-4 text-sm">
-              <div className="flex items-center gap-2 font-semibold">
-                <span className="grid place-items-center bg-orange-300/10 text-orange-200 size-6 overflow-hidden rounded-full">
-                  <Avatar name={i.author} url={i.avatarUrl} />
-                </span>
-                {i.author}
-              </div>
-              <p className="mt-2 line-clamp-3 text-stone-300">
-                {i.title || i.text}
-              </p>
-            </div>
-            <div className="mt-3 flex justify-end gap-3 text-xs text-stone-400">
-              {note}
-              <span className={count > limit ? "text-red-400" : ""}>
-                {count} / {limit}
-              </span>
-            </div>
-          </form>
-        </dialog>
-      )}
-    </>
-  );
+function relativeTime(raw: string) {
+  const date = new Date(raw.includes("T") ? raw : raw.replace(" ", "T") + "Z");
+  const minutes = Math.floor((Date.now() - date.getTime()) / 60000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return minutes + " 分钟";
+  if (minutes < 1440) return Math.floor(minutes / 60) + " 小时";
+  if (minutes < 10080) return Math.floor(minutes / 1440) + " 天";
+  return displayTime(raw).split(" ")[0];
 }
 
 function Entry({
@@ -425,21 +141,30 @@ function Entry({
   refresh,
   item: i,
   detail = false,
-  comment = false,
+  root,
+  jump,
+  localHighlight,
 }: {
   item: Item;
+  jump?: (id: number) => void;
+  localHighlight?: number;
   detail?: boolean;
-  comment?: boolean;
+  root?: Item;
   refresh: () => void;
-
-  onReply?: () => void;
+  onReply?: (publishedId?: number) => void;
 }) {
+  const comment = !!root;
+  const thread = comment || detail;
+  const isAuthor = root && (root.orgKind
+    ? i.orgKind === root.orgKind && root.orgId === i.orgId
+    : !!root.userId && root.userId === i.userId);
   const { user, adminToken, appToken } = useSession();
   const [searchParams] = useSearchParams();
-  const highlighted = comment && Number(searchParams.get("focus")) === i.id;
+  const location = useLocation();
+  const highlighted = comment && (localHighlight ?? Number(searchParams.get("focus") || location.state?.publishedReply)) === i.id;
   const row = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (highlighted) row.current?.scrollIntoView({ block: "center" });
+    if (highlighted && !localHighlight) row.current?.scrollIntoView({ block: "center" });
   }, [highlighted]);
   const avatarUrl =
     !adminToken && user?.id && user.id === i.userId
@@ -455,10 +180,19 @@ function Entry({
       ? "/community/profile/" + i.userId
       : null;
   const name = <b className="font-semibold">{author}</b>;
+  const topic = i.topic && (
+    <Link className="inline-flex max-w-full items-center gap-1 text-sm text-orange-300 hover:text-orange-200"
+      to={"/community/topic/" + encodeURIComponent(i.topic)}>
+      {detail ? "#" : "›"} {i.topic}{detail && <ChevronRight size={14} />}
+    </Link>
+  );
   const content = (
     <>
       {i.title && <h2 className="mt-2 text-xl font-bold">{i.title}</h2>}
-      <p className="mt-1.5 whitespace-pre-wrap leading-7 text-stone-100">
+      <p className={"whitespace-pre-wrap text-stone-100 " + (
+        comment ? "mt-0.5 text-[15px] leading-[1.55]" :
+        detail ? "mt-2.5 text-[17px] leading-[1.65]" : "mt-1.5 leading-7"
+      )}>
         {i.text || i.summary}
       </p>
     </>
@@ -466,13 +200,20 @@ function Entry({
   return (
     <article
       ref={row}
+      id={comment ? "reply-" + i.id : undefined}
       className={
         (highlighted ? "bg-orange-400/10 " : "") +
-        "flex gap-3 border-b border-white/[.09] [overflow-wrap:anywhere] " +
-        (comment ? "pt-4 pb-1" : "pt-5 pb-3 sm:gap-4")
+        "grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 border-b border-white/[.09] [overflow-wrap:anywhere] " +
+        (comment ? "pt-3.5 pb-0.5" : detail ? "pt-3 pb-1.5" : "pt-5 pb-3 sm:gap-x-4")
       }
     >
-      <span className="grid size-10 shrink-0 place-items-center rounded-full bg-orange-300/10 text-orange-200">
+      {comment && i.pinned && (
+        <div className="col-span-2 mb-2 flex items-center gap-2 pl-3.5 text-[13px] text-stone-400">
+          <Pin size={14} className="rotate-45" />已置顶
+        </div>
+      )}
+      <span className={"grid place-items-center rounded-full bg-orange-300/10 text-orange-200 " +
+        (comment ? "row-span-2 size-8 text-sm" : detail ? "size-11" : "row-span-2 size-10")}>
         {href ? (
           <Link
             className="grid size-full place-items-center"
@@ -491,26 +232,26 @@ function Entry({
             {i.repostBy || i.sharedBy} 转发
           </small>
         )}
-        <div className="flex flex-wrap items-baseline gap-x-2">
-          {href ? <Link to={href}>{name}</Link> : name}
-          {!!i.writer && (
-            <small className="rounded bg-orange-400/10 px-1.5 py-0.5 text-[11px] text-orange-200">
-              作者
-            </small>
+        <div className={"flex flex-wrap items-center " + (thread ? "gap-x-1.5" : "gap-x-2") +
+          (comment ? " min-h-6 text-[15px]" : detail ? " min-h-11" : "")}>
+          {href ? <Link className="hover:underline" to={href}>{name}</Link> : name}
+          {detail && !!i.writer && <BadgeCheck aria-label="认证作者" size={15} className="fill-orange-400 text-[#171412]" />}
+          {isAuthor ? (
+            <small className="text-xs font-medium text-orange-300">楼主</small>
+          ) : !thread && !!i.writer && (
+            <small className="rounded bg-orange-400/10 px-1.5 py-0.5 text-[11px] text-orange-200">作者</small>
           )}
-          {i.topic && (
-            <Link
-              className="text-sm text-orange-300"
-              to={"/community/topic/" + encodeURIComponent(i.topic)}
-            >
-              › {i.topic}
-            </Link>
-          )}
-          <time className="ml-auto text-xs tabular-nums text-stone-400">
-            {displayTime(i.created)}
+          {!detail && topic}
+          <time className={(thread ? "text-[13px]" : "ml-auto text-xs") + " tabular-nums text-stone-400"}
+            title={displayTime(i.created)}>
+            {thread ? relativeTime(i.created) : displayTime(i.created)}
           </time>
-          <More item={i} refresh={refresh} />
+          {!detail && <div className={thread ? "ml-auto -mr-2" : ""}>
+            <More item={i} refresh={refresh} canPin={root?.canPin} />
+          </div>}
         </div>
+      </div>
+      <div className={detail ? "col-span-2 min-w-0" : "col-start-2 min-w-0"}>
         {!comment && i.parent && i.parentPreview && (
           <Link
             className="block text-sm text-stone-400 my-2 pl-3 border-l-2 border-white/15"
@@ -520,7 +261,12 @@ function Entry({
             {i.parentPreview}
           </Link>
         )}
-        {i.replyName && <small>回复 @{i.replyName} </small>}
+        {i.replyName && (comment && i.replyTo ? (
+          <button className="inline-flex max-w-full items-center text-[13px] text-stone-400 hover:text-orange-200"
+            onClick={() => jump?.(i.replyTo!)}>
+            <span className="truncate">回复 @{i.replyName}</span><ChevronRight size={13} />
+          </button>
+        ) : <small>回复 @{i.replyName} </small>)}
         {i.mention && (
           <Link
             className="text-orange-200"
@@ -572,7 +318,7 @@ function Entry({
                 type="button"
                 key={url}
                 aria-label={"查看配图 " + (index + 1)}
-                className="min-w-0 cursor-zoom-in"
+                className={comment ? "min-w-0 max-w-[min(100%,26rem)] cursor-zoom-in" : "min-w-0 cursor-zoom-in"}
                 onClick={() => viewArtwork(i.images, index, "动态配图")}
               >
                 <img
@@ -585,7 +331,7 @@ function Entry({
                         ? "max-h-[76dvh] max-w-full object-contain"
                         : "max-h-[min(54dvh,30rem)] max-w-full object-contain")
                   }
-                  src={detail ? url : url.replace(".jpg", "-thumb.jpg")}
+                  src={thread ? url : url.replace(".jpg", "-thumb.jpg")}
                   alt="动态配图"
                 />
               </button>
@@ -647,6 +393,7 @@ function Entry({
             onReply={onReply ?? refresh}
           />
         )}
+        {detail && topic && <div className="mt-1 border-t border-white/[.08] pt-2 pb-1">{topic}</div>}
       </div>
     </article>
   );
@@ -656,6 +403,52 @@ function fullThread(search: string) {
   query.delete("focus");
   query.delete("before");
   return { search: query.toString() };
+}
+
+const sorts = { relevant: "最相关", latest: "最新", oldest: "最早" } as const;
+type ReplyOrder = keyof typeof sorts;
+
+function ThreadReplies({ root, focus, cursor, onReply }: {
+  root: Item;
+  focus: number;
+  cursor: number;
+  onReply: (publishedId?: number) => void;
+}) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const requested = new URLSearchParams(location.search).get("sort");
+  // Older links use chronological comment ids. Never send those as a ranked cursor.
+  const order: ReplyOrder = focus || cursor ? "latest"
+    : requested === "latest" || requested === "oldest" ? requested : "relevant";
+  function changeOrder(order: string) {
+    const params = new URLSearchParams(fullThread(location.search).search);
+    if (order === "relevant") params.delete("sort");
+    else params.set("sort", order);
+    navigate({ search: params.toString() }, { replace: true, state: { ...location.state, publishedReply: undefined } });
+  }
+  return (
+    <>
+      {(root.comments > 0 || !!focus || !!cursor) && <div className="flex min-h-12 items-center justify-between gap-3 border-b border-white/10">
+        {focus || cursor ? (
+          <Link className="py-3 text-sm font-semibold text-orange-200" replace
+            state={location.state} to={fullThread(location.search)}>
+            查看全部回复
+          </Link>
+        ) : (
+          <label className="relative inline-flex min-h-11 items-center gap-1 text-[15px] font-semibold focus-within:text-orange-200 hover:text-orange-200">
+            {sorts[order]} <ChevronDown size={16} className="text-stone-400"/>
+            <select aria-label="回复排序" className="absolute inset-0 w-full cursor-pointer opacity-0"
+              value={order} onChange={event => changeOrder(event.target.value)}>
+              {Object.entries(sorts).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>
+        )}
+        <h2 className="text-[13px] tabular-nums text-stone-400">{root.comments} 条回复</h2>
+      </div>}
+      <Pages onReply={onReply} focus={focus} key={[root.id, order, focus, cursor].join(":")}
+        mode="comments" id={root.id} initial={cursor} order={order} root={root}/>
+    </>
+  );
 }
 
 export default function Community() {
@@ -715,8 +508,13 @@ export default function Community() {
     <Navigate replace state={location.state}
       to={"/community/item/" + target.parent + "?focus=" + target.id} />
   );
-  function reload() {
-    if (focus || (detail && cursor)) navigate(fullThread(location.search), { replace: true, state: location.state });
+  function reload(publishedId?: number) {
+    if (detail && typeof publishedId === "number") {
+      // Bring the new reply into view even on a large or ranked thread.
+      const params = new URLSearchParams(fullThread(location.search).search);
+      params.set("sort", "latest");
+      navigate({search: params.toString()}, {replace: true, state: {...location.state, publishedReply: publishedId}});
+    } else if (focus || (detail && cursor)) navigate(fullThread(location.search), { replace: true, state: location.state });
     if (mode === "mine") feed.refresh();
     else feed.retry();
   }
@@ -741,10 +539,12 @@ export default function Community() {
       {feed.value && !feed.value.topics.length && "暂无话题"}
     </div>
   );
-  const sideTopics = mode !== "topics" && !!feed.value?.topics.length;
+  const sideTopics = !detail && mode !== "topics" && !!feed.value?.topics.length;
   const download = import.meta.env.VITE_CATBEER_APP_URL;
   return (
-    <main className="min-h-dvh bg-[#0e0c0b] pb-16 pt-[calc(4rem+env(safe-area-inset-top))] sm:pt-20 text-white">
+    <main className={"min-h-dvh bg-[#0e0c0b] text-white " + (detail
+      ? "pb-[calc(6rem+env(safe-area-inset-bottom))] pt-[calc(3.25rem+env(safe-area-inset-top))] sm:pt-20"
+      : "pb-16 pt-[calc(4rem+env(safe-area-inset-top))] sm:pt-20")}>
       <div
         className={
           "mx-auto grid items-start gap-10 px-4 " +
@@ -754,7 +554,7 @@ export default function Community() {
         }
       >
         <section className="min-w-0">
-          <header className="flex items-center justify-between gap-4 pb-2 sm:pb-4">
+          {!detail && <header className="flex items-center justify-between gap-4 pb-2 sm:pb-4">
             <h1 className="hidden sm:flex items-center gap-2.5 text-2xl font-semibold">
               <AudioLines className="text-orange-400" size={26} />
               社区
@@ -762,8 +562,8 @@ export default function Community() {
             <div className="min-w-0 flex-1 sm:max-w-[25rem]">
               <HubBar />
             </div>
-          </header>
-          <div className="sm:rounded-2xl sm:border sm:border-white/10 sm:bg-[#171412] sm:px-6">
+          </header>}
+          <div className={"sm:rounded-2xl sm:border sm:border-white/10 sm:bg-[#171412] sm:px-6" + (detail ? " sm:pb-6" : "")}>
             {tabs.some(([k]) => k === mode) ? (
               <nav className="flex gap-8 border-b border-white/10 sm:gap-10">
                 {tabs.map(([key, label]) => (
@@ -782,13 +582,25 @@ export default function Community() {
                   </Link>
                 ))}
               </nav>
-            ) : detail && location.state?.fromFeed ? (
-              <button
-                className="flex items-center gap-2 py-3"
-                onClick={() => navigate(-1)}
-              >
-                <ArrowLeft size={17} /> 返回
-              </button>
+            ) : detail ? (
+              <header className="grid h-12 grid-cols-[1fr_auto_1fr] items-center sm:h-14">
+                {location.state?.fromFeed ? (
+                  <button aria-label="返回" className="flex size-11 items-center" onClick={() => navigate(-1)}>
+                    <ArrowLeft size={21}/>
+                  </button>
+                ) : (
+                  <Link aria-label="返回社区" className="flex size-11 items-center" to="/community">
+                    <ArrowLeft size={21}/>
+                  </Link>
+                )}
+                <h1 className="font-semibold">{target?.article ? "文章" : "讨论"}</h1>
+                <div className="-mr-2.5 flex items-center justify-self-end">
+                  {appToken && <Link className="grid size-11 place-items-center" to="/community/inbox" aria-label="消息">
+                    <Bell size={20} />
+                  </Link>}
+                  {target && <More key={target.id} item={target} refresh={reload} />}
+                </div>
+              </header>
             ) : (
               <Link className="flex items-center gap-2 py-3" to="/community">
                 <ArrowLeft size={17} />
@@ -841,7 +653,7 @@ export default function Community() {
                 topics
               ) : feed.value?.items.length ? (
                 feed.value.items.map((i) => (
-                  <Entry key={i.id} item={i} detail={detail} refresh={reload} />
+                  <Entry key={i.id} item={i} detail={detail} refresh={reload} onReply={reload} />
                 ))
               ) : (
                 <p className="py-16 text-center text-stone-400">
@@ -857,25 +669,8 @@ export default function Community() {
                 </p>
               ))
             )}
-            {detail && !!feed.value?.items.length && (
-              <>
-                <h3 className="border-b border-white/10 py-3 text-sm font-semibold">
-                  回复{" "}
-                  <span className="ml-1 tabular-nums text-stone-400">
-                    {feed.value.items[0].comments}
-                  </span>
-                </h3>
-                <Pages
-                  onReply={reload}
-                  focus={focus}
-                  key={
-                    focus + ":" + value + ":" + cursor + ":" + (appToken ?? "")
-                  }
-                  mode="comments"
-                  id={Number(value)}
-                  initial={cursor}
-                />
-              </>
+            {target && (
+              <ThreadReplies key={appToken} root={target} focus={focus} cursor={cursor} onReply={reload} />
             )}
             {next && (
               <Link className="block py-5 text-center" to={"?before=" + next}>
@@ -907,7 +702,6 @@ export default function Community() {
     </main>
   );
 }
-import { useState, useRef, useEffect } from "react";
 type Org = {
   kind: string;
   id: number;
@@ -1033,22 +827,27 @@ function Pages({
   id,
   initial = 0,
   focus = 0,
+  root, order,
   onReply,
 }: {
   mode: string;
   id: number;
   initial?: number;
   focus?: number;
-  onReply?: () => void;
+  root?: Item;
+  order?: ReplyOrder;
+  onReply?: (publishedId?: number) => void;
 }) {
   const { appToken } = useSession();
   const [cursor, move] = useState(initial);
   const [before, keep] = useState<Item[]>([]);
+  const [localHighlight, highlight] = useState<number>();
+  const navigate = useNavigate();
   const location = useLocation();
   const nextQuery = new URLSearchParams(location.search);
   const { value, loading, error, retry } = useResource<Feed>(
     `/api/community/list/${mode}/${id}/${cursor}` +
-      (!cursor && focus ? "?focus=" + focus : ""),
+      (!cursor && focus ? "?focus=" + focus : order ? "?sort=" + order : ""),
     appToken,
   );
   if (value?.next) nextQuery.set("sectionBefore", String(value.next));
@@ -1057,18 +856,19 @@ function Pages({
       [...before, ...(value?.items ?? [])].map((i) => [i.id, i]),
     ).values(),
   ];
+  function jump(target: number) {
+    if (items.some(item => item.id === target)) {
+      highlight(target);
+      document.getElementById("reply-" + target)?.scrollIntoView({ block: "center" });
+    } else {
+      const query = new URLSearchParams(location.search);
+      query.delete("before");
+      query.set("focus", String(target));
+      navigate({ search: query.toString() }, { replace: true, state: location.state });
+    }
+  }
   return (
     <>
-      {focus > 0 && (
-        <Link
-          className="block py-3 text-sm text-orange-200"
-          replace
-          state={location.state}
-          to={fullThread(location.search)}
-        >
-          查看全部回复
-        </Link>
-      )}
       {items.map((i) => (
         <Entry
           key={i.id}
@@ -1081,7 +881,9 @@ function Pages({
               retry();
             })
           }
-          comment={mode === "comments"}
+          root={root}
+          jump={jump}
+          localHighlight={localHighlight}
           onReply={onReply}
         />
       ))}
@@ -1090,7 +892,7 @@ function Pages({
       ) : error ? (
         <button onClick={retry}>{error} · 重试</button>
       ) : !items.length ? (
-        <p className="py-4 opacity-60">
+        <p className="py-12 text-center text-sm text-stone-400">
           {mode === "comments" ? "还没有回复" : "暂无内容"}
         </p>
       ) : value?.next && mode !== "comments" ? (

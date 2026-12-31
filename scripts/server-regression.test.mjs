@@ -5,7 +5,7 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -98,8 +98,9 @@ after(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-async function request(url, { method = 'GET', token, body, status = 200 } = {}) {
+async function request(url, { method = 'GET', token, body, status = 200, clientIp } = {}) {
   const headers = {};
+  if (clientIp) headers['X-Forwarded-For'] = clientIp;
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body != null && !(body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
@@ -760,6 +761,27 @@ test('community gates writes, moderates images, preserves author isolation and p
   assert.deepEqual((await request(memberRoute)).identities,[]);
   await mod('revoke',a.id);
   await request(route,{token:a.token,status:403});
+});
+
+test('lost-response recovery accepts a compressed reply photo beyond the default JSON limit',async()=>{
+  const id=db.prepare('INSERT INTO users(display_name) VALUES (?)').run('摄影师').lastInsertRowid;
+  const token=jwt.sign({role:'user',userId:id},userKey);
+  const parent=db.prepare("INSERT INTO conversations(user_id,text) VALUES(1,'活动照片')").run().lastInsertRowid;
+  const sharp=(await import('sharp')).default;
+  const image=(await sharp(randomBytes(400*400*3),{raw:{width:400,height:400,channels:3}})
+    .jpeg({quality:90}).toBuffer()).toString('base64');
+  assert.ok(image.length>100*1024);
+  const body={parent,text:'这是现场',images:[{image}],nonce:randomUUID()};
+  // The local fixture shares a single process and mutation quota across tests.
+  // Give this photographer an independent test client through the loopback proxy.
+  const clientIp='192.0.2.100';
+  const post=path=>request('/community/'+path,{method:'POST',token,body,clientIp});
+  const result=await post('publish');
+  assert.equal(result.state,'pending');
+  assert.deepEqual(await post('submission/'+body.nonce),result);
+  assert.deepEqual(await post('publish'),result);
+  assert.equal(db.prepare('SELECT count(*) n FROM conversations WHERE parent=?').get(parent).n,1);
+  await request('/community/action',{method:'POST',token,clientIp,body:{kind:'delete',target:result.id,enabled:true}});
 });
 
 test('community paging, compact responses and viewer-specific visibility',async()=>{

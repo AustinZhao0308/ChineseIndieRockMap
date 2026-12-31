@@ -15,6 +15,7 @@ import { SessionProvider, SessionStatus, useSession } from "./hooks/useSession";
 
 const IdentityPanel = loadPage(async()=>({default:(await import("./pages/Claims")).Claims}));
 const AccountSettings = loadPage(() => import("./pages/AccountSettings"));
+const Shop = loadPage(() => import("./pages/Shop"));
 const Community = loadPage(() => import("./pages/Community"));
 const Workspace = loadPage(() => import("./pages/CommunityWorkspace"));
 const GenresPage = loadPage(() => import("./pages/GenresPage"));
@@ -121,6 +122,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/" element={<MapRoute />} />
       <Route path="/account" element={<AccountSettings />} />
+      <Route path="/shop/:section?" element={<Shop key={appToken} />} />
       <Route path="/community/:mode?/:value?" element={<Community />} />
       <Route path="/studio" element={<Workspace />} />
       <Route path="/studio/new" element={<Workspace><ContentEditorPage studio /></Workspace>} />
