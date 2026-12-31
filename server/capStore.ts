@@ -75,7 +75,7 @@ export function dateInput(raw: unknown) {
   );
   return iso(Date.parse(raw));
 }
-const address = (input: any, pickup: string): CapAddress => {
+export const address = (input: any, pickup: string): CapAddress => {
   const phone = field(input?.phone, "收货手机号", 11, 11);
   check(/^1[3-9]\d{9}$/.test(phone), "请填写中国大陆手机号");
   if (pickup) check(input.address === pickup, "自提信息已变更，请刷新后重新选择", 409);
@@ -112,6 +112,12 @@ export function capSchema(db: Database.Database) {
   CREATE INDEX IF NOT EXISTS cap_event ON cap_products(event_id,stop);
   CREATE TABLE IF NOT EXISTS cap_stock(product_id INTEGER NOT NULL REFERENCES cap_products, name TEXT NOT NULL, stock INTEGER NOT NULL CHECK(stock>=0),
     PRIMARY KEY(product_id,name));
+  CREATE TABLE IF NOT EXISTS cap_addresses(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    name TEXT NOT NULL, phone TEXT NOT NULL, address TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(user_id,name,phone,address));
+  CREATE TRIGGER IF NOT EXISTS cap_clear_addresses AFTER UPDATE OF status ON users WHEN NEW.status='deleted'
+    BEGIN DELETE FROM cap_addresses WHERE user_id=NEW.id; END;
   CREATE TABLE IF NOT EXISTS cap_orders(
     id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, user_id INTEGER NOT NULL REFERENCES users,
     request_id TEXT NOT NULL,product_id INTEGER NOT NULL REFERENCES cap_products, variant TEXT NOT NULL,price INTEGER NOT NULL,

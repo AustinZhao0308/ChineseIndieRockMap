@@ -7,6 +7,38 @@ const canvasBlob = (canvas: HTMLCanvasElement, type: string, quality: number) =>
 
 const outputName = (name: string, mime: string) => `${name.replace(/\.[^.]+$/, "") || "image"}.${mime === "image/jpeg" ? "jpg" : "webp"}`;
 
+// WebKit can add a new EXIF block even to a JPEG drawn from a plain PNG.
+// Only strip APP1 from our own canvas output, where orientation is already
+// baked into the pixels. Never scan compressed data beyond the first SOS.
+async function canvasFile(name: string, blob: Blob) {
+  const type = blob.type;
+  const filename = outputName(name, type);
+  if (type !== "image/jpeg") return new File([blob], filename, { type });
+
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const parts: Blob[] = [];
+  let keep = 0;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let i = 2;
+    while (i + 4 <= bytes.length && bytes[i] === 0xff) {
+      const marker = bytes[i + 1];
+      if (marker === 0xda) {
+        parts.push(blob.slice(keep));
+        return new File(parts, filename, { type });
+      }
+      const size = bytes[i + 2] * 256 + bytes[i + 3];
+      const end = i + 2 + size;
+      if (size < 2 || end > bytes.length) break;
+      if (marker === 0xe1) {
+        parts.push(blob.slice(keep, i));
+        keep = end;
+      }
+      i = end;
+    }
+  }
+  throw new Error("无法处理这张图片，请重新选择。");
+}
+
 export const compressImageForUpload = async (file: File, targetBytes = 260 * 1024, limit = uploadLimitBytes, edge = maxDimension, forceEncode: boolean | "jpeg" = false) => {
   if (!file.type.startsWith("image/")) throw new Error("请选择图片文件。");
   if (["image/gif", "image/svg+xml"].includes(file.type)) throw new Error("请上传 JPG、PNG、WebP 或 HEIC 图片。");
@@ -45,7 +77,7 @@ export const compressImageForUpload = async (file: File, targetBytes = 260 * 102
         if (!blob || blob.type !== mime) continue;
         if (!smallest || blob.size < smallest.size) smallest = blob;
         if (blob.size <= targetBytes) {
-          return new File([blob], outputName(file.name, mime), { type: mime, lastModified: Date.now() });
+          return canvasFile(file.name, blob);
         }
       }
 
@@ -56,7 +88,7 @@ export const compressImageForUpload = async (file: File, targetBytes = 260 * 102
     }
 
     if (!smallest || smallest.size > limit) throw new Error(`图片压缩后仍超过 ${limit/1024}KB，请换一张更简单或更小的图片。`);
-    return new File([smallest], outputName(file.name, mime), { type: mime, lastModified: Date.now() });
+    return canvasFile(file.name, smallest);
   } finally {
     bitmap.close();
     canvas.width = 0;

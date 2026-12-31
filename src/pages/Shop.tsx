@@ -1,3 +1,4 @@
+import ShopAddresses from "./ShopAddresses";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Bell, Check, ChevronRight, Gift, ReceiptText, Store } from "lucide-react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -10,7 +11,7 @@ import { ShopPicture, shopDate } from "./ShopParts";
 import ShopHistory, { Retry } from "./ShopHistory";
 import ShopRedemption from "./ShopRedemption";
 
-const sections = { ledger: "瓶盖明细", orders: "我的兑换", alerts: "赠票提醒", badges: "限定瓶盖" };
+const sections = { addresses: "收货地址", ledger: "瓶盖明细", orders: "我的兑换", alerts: "赠票提醒", badges: "限定瓶盖" };
 
 export default function Shop() {
   const { appToken, user } = useSession();
@@ -27,19 +28,24 @@ export default function Shop() {
         <ArrowLeft size={16} aria-hidden /> {section ? "猫啤商店" : "我的主页"}
       </Link>
       {section && <h1 className="my-5 text-2xl font-bold">{sections[section]}</h1>}
-      {history ? <ShopHistory key={user.id + "/" + section} token={appToken} orders={section === "orders"} /> :
+      {section === "addresses" ? <ShopAddresses key={user.id} token={appToken} /> : history ? <ShopHistory key={user.id + "/" + section} token={appToken} orders={section === "orders"} /> :
         <Catalog key={user.id} token={appToken} userId={user.id} section={section} />}
     </div>
   </main>;
 }
 
 function Catalog({ token, userId, section }: { token: string; userId: number; section?: string }) {
-  const { value: shop, error, refreshError, refresh, loading } = useCapResource<CapShop>("", token);
+  const { value: catalog, error, refreshError, refresh, loading } = useCapResource<CapShop>("", token);
   const [filter, setFilter] = useState("全部");
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
   const id = Number(params.get("product"));
+  // Refresh stock and balance in the background, but keep the shop still
+  // behind a pending order or receipt, even when the last item sells out.
+  const [pinned, setPinned] = useState<{ id: number; shop: CapShop }>();
+  const shop = catalog && pinned?.id === id ? pinned.shop : catalog;
+  useEffect(() => { setPinned(undefined); }, [id]);
   useEffect(() => {
     if (!shop) return;
     const now = Date.now();
@@ -93,8 +99,10 @@ function Catalog({ token, userId, section }: { token: string; userId: number; se
         {products?.length === 0 && <div className="grid justify-items-center gap-3 py-16 text-sm text-white/60">
           <Store size={30} aria-hidden />目前没有上架的{filter === "全部" ? "商品" : filter}
         </div>}
-        {id > 0 && <ShopRedemption key={id} product={product} summary={shop} token={token} userId={userId}
-          refresh={refresh} close={() => location.state?.fromShop ? navigate(-1) : setParams({}, {replace:true})} />}
+        {id > 0 && (product ? <ShopRedemption key={id} product={product} summary={shop} token={token} userId={userId}
+          pin={locked => setPinned(locked ? { id, shop } : undefined)}
+          refresh={refresh} close={() => location.state?.fromShop ? navigate(-1) : setParams({}, {replace:true})} /> :
+          <p role="status" className="my-5 text-orange-200">这件商品已下架</p>)}
       </>)}
   </>;
 }
@@ -150,6 +158,7 @@ function Balance({ shop, token, refresh }: { shop: CapShop; token: string; refre
     </div>
     <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-orange-100/10 pt-2 text-xs text-orange-100/75">
       <Link to="/shop/ledger" className="inline-flex min-h-8 items-center gap-1 hover:text-white">瓶盖明细 <ChevronRight size={13} /></Link>
+      <Link to="/shop/addresses" className="inline-flex min-h-8 items-center gap-1 hover:text-white">收货地址 <ChevronRight size={13} /></Link>
       <Link to="/shop/badges" className="inline-flex min-h-8 items-center gap-1 hover:text-white">限定瓶盖 {shop.badges.length || ""} <ChevronRight size={13} /></Link>
       <details className="ml-auto open:ml-0 open:w-full">
         <summary className="flex w-fit cursor-pointer list-none items-center gap-1 py-2">签到规则 <ChevronRight size={13} /></summary>

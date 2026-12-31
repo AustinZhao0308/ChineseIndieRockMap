@@ -1,6 +1,6 @@
 import type { Express, RequestHandler, Request } from "express";
 import type Database from "better-sqlite3";
-import { CapStore, CapError, orderQuery, check, numberIn, field, picture, iso } from "./capStore";
+import { CapStore, CapError, address, orderQuery, check, numberIn, field, picture, iso } from "./capStore";
 import { changeOrder, saveProduct, settle, manageUser, stats } from "./capAdmin";
 
 type Guards = {
@@ -65,6 +65,36 @@ export function caps(app: Express, db: Database.Database, g: Guards) {
       return { badges: s.badges(id) };
     }),
   );
+  const addresses = (id: number) => ({
+    items: s.rows("SELECT id,name,phone,address,version FROM cap_addresses WHERE user_id=? ORDER BY id DESC", id),
+  });
+  read("/addresses", r => addresses(uid(r)));
+  post("/addresses", r => {
+    const owner = uid(r);
+    const body = jsonBody(r);
+    const { action } = body;
+    check(["create", "update", "delete"].includes(action), "未知地址操作");
+    const id = action === "create" ? 0 : numberIn(body.id);
+    if (id) {
+      check(s.row("SELECT 1 FROM cap_addresses WHERE user_id=? AND id=? AND version=?", owner, id, numberIn(body.version)),
+        "地址已变更，请重新打开地址簿", 409);
+    }
+    if (action === "delete") {
+      s.run("DELETE FROM cap_addresses WHERE user_id=? AND id=?", owner, id);
+    } else {
+      const entry = address(body, "");
+      const fields = [entry.name, entry.phone, entry.address];
+      check(!s.row("SELECT 1 FROM cap_addresses WHERE name=? AND phone=? AND address=? AND user_id=? AND id<>?", ...fields, owner, id),
+        "该地址已经保存", 409);
+      if (id) {
+        s.run("UPDATE cap_addresses SET name=?,phone=?,address=?,version=version+1 WHERE user_id=? AND id=?", ...fields, owner, id);
+      } else {
+        check(addresses(owner).items.length < 5, "最多保存 5 个收货地址", 409);
+        s.run("INSERT INTO cap_addresses(name,phone,address,user_id) VALUES(?,?,?,?)", ...fields, owner);
+      }
+    }
+    return addresses(owner);
+  });
   read("/summary", (r) => s.summary(uid(r)));
   read("", (r) => ({
     ...s.summary(uid(r)),

@@ -12,7 +12,7 @@ const status = {
 
 export function TicketCode({ code, embedded = false }: { code: string; embedded?: boolean }) {
   const [notice, setNotice] = useState("");
-  return <div className={embedded ? "px-5 py-4 [&_svg]:text-[#ff8454]" : "rounded-xl bg-[#ffb05e]/10 p-4 text-center"}>
+  return <div className={embedded ? "px-4 py-3 [&_svg]:text-[#ffa153]" : "rounded-xl bg-[#ffb05e]/10 p-4 text-center"}>
     <div className="text-xs text-orange-200">兑换码</div>
     <button className="mt-1 inline-flex min-h-10 max-w-full items-center gap-2 font-mono text-base font-bold tracking-[.08em] min-[390px]:text-lg wrap-anywhere"
       onClick={async () => setNotice(await copyText(code) ? "兑换码已复制" : "请长按兑换码复制")}>

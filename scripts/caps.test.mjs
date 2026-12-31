@@ -432,3 +432,29 @@ test("postponement clears legacy cancellation promises and historical cleanup is
   assert.equal((await user("/summary")).balance, 525);
   assert.equal((await user("/orders")).items[0].status, "fulfilled");
 });
+
+test("address book is private, versioned, bounded and cleared on account closure", async t => {
+  const { user, db } = await setup(t);
+  const book = (body, who = 1, status = 200) => user("/addresses", body, who, status);
+  const create = { action: "create", ...shipping };
+  await book(undefined, 0, 401);
+  await book({...create,phone:"123"}, 1, 400);
+  const [first] = (await book(create)).items;
+  await book(create, 1, 409);
+  assert.deepEqual((await book(undefined, 2)).items, []);
+  const edit = { ...first, action:"update", name:"新名字" };
+  await book(edit, 2, 409);
+  await book({...first, action:"delete"}, 2, 409);
+  const [updated] = (await book(edit)).items;
+  assert.equal(updated.name, edit.name);
+  await book({...first,action:"delete"},1,409);
+  const attempts = await Promise.all(Array.from({length:6},(_,n)=>book({...create,name:"测试"+n},1,0)));
+  assert.equal(attempts.filter(x=>x===200).length,4);
+  assert.equal((await book()).items.length,5);
+  assert.equal((await book({...updated,action:"delete"})).items.length,4);
+  await book(create);
+  await book(create,2);
+  db.exec("UPDATE users SET status='deleted' WHERE id=1");
+  assert.equal((await book()).items.length,0);
+  assert.equal((await book(undefined,2)).items.length,1);
+});
