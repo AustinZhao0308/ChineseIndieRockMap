@@ -156,7 +156,7 @@ const userFields = `u.id userId, u.display_name name,coalesce(a.balance,0) balan
  (SELECT count(*) FROM cap_days WHERE user_id=u.id) days,
  coalesce((SELECT max(day) FROM cap_days WHERE user_id=u.id),'') lastDay`;
 export const orderQuery = `SELECT o.id,o.code,o.product_id productId,o.name,o.image,o.kind,o.price,o.variant,o.show,o.status,
- o.created_at createdAt,o.updated_at updatedAt,o.cutoff cancelUntil,o.shipping,o.pickup,o.carrier,o.tracking,o.note,o.label,
+ o.created_at createdAt,o.updated_at updatedAt,o.shipping,o.pickup,o.carrier,o.tracking,o.note,o.label,
  o.user_id userId,CASE u.status WHEN 'active' THEN u.display_name ELSE '已注销' END userName
  FROM cap_orders o JOIN users u ON o.user_id=u.id JOIN cap_products p ON p.id=o.product_id`;
 export class CapStore {
@@ -396,7 +396,7 @@ export class CapStore {
       // Compare the exact terms shown at confirmation, independently of unrelated stock reductions.
       const offer = createHash("sha256")
         .update(
-          JSON.stringify([p.id, p.name, p.price, p.description, p.image, p.label_id, p.pickup, p.cutoff, show]),
+          JSON.stringify([p.id, p.name, p.price, p.description, p.image, p.label_id, p.pickup, show]),
         )
         .digest("hex");
       return {
@@ -414,7 +414,7 @@ export class CapStore {
         show,
         startsAt: p.starts,
         endsAt: p.ends,
-        cancelUntil: p.cutoff,
+        cancelUntil: "", // Required by iOS Build 21.
         limit: p.max_each,
         active: !!p.active,
         available: !reason,
@@ -423,13 +423,18 @@ export class CapStore {
       };
     });
   }
-  order(r: any): CapOrder {
+  order(r: any): CapOrder & { cancelUntil: ""; canCancel: false } {
     check(r, "兑换记录不存在", 404);
     return {
       ...r,
       shipping: JSON.parse(r.shipping ?? "null"),
       show: JSON.parse(r.show ?? "null"),
-      canCancel: r.status === "pending" && r.kind === "ticket" && (!r.cancelUntil || r.cancelUntil > iso()),
+      // Old postponed tickets may still carry the previous cancellation policy.
+      note: r.status === "pending" && r.note === "演出延期，可取消兑换并退回瓶盖"
+        ? "演出延期，请联系管理员确认新时间" : r.note,
+      // Required, non-optional fields in iOS Build 21.
+      cancelUntil: "",
+      canCancel: false,
     };
   }
   getOrder(id: number, uid?: number) {
@@ -439,11 +444,13 @@ export class CapStore {
         : this.row(orderQuery + " WHERE o.id=?", id),
     );
   }
-  redeem(uid: number, body: any) {
+  redeem(uid: number, body: any, browser: boolean) {
     const request = receipt(body.requestId);
     const existing = this.row("SELECT id FROM cap_orders WHERE user_id=? AND request_id=?", uid, request);
     if (existing) return this.getOrder(existing.id, uid);
     check(body.productId !== undefined, "未找到该次兑换", 404);
+    // A stale browser tab can refresh its offer while still showing the old policy.
+    check(!browser || body.nonRefundable === true, "兑换规则已更新，请刷新页面后重新确认", 409);
     this.eligible(uid);
     const p = this.products(uid, "p.id=?", numberIn(body.productId))[0];
     check(p?.active, "商品未上架", 404);
@@ -460,8 +467,7 @@ export class CapStore {
       409,
     );
     this.run("UPDATE cap_products SET version=version+1 WHERE id=?", p.id);
-    const now = iso(),
-      cutoff = p.show && p.cancelUntil && p.cancelUntil < p.show.date ? p.cancelUntil : p.show?.date || "";
+    const now = iso();
     const code = randomBytes(8).toString("hex").toUpperCase();
     const id = Number(
       this.run(
@@ -482,27 +488,10 @@ export class CapStore {
         pickup,
         now,
         now,
-        cutoff,
+        p.show?.date || "",
       ).lastInsertRowid,
     );
     this.credit(uid, -p.price, "兑换 · " + p.name, "order:" + id);
     return this.getOrder(id);
-  }
-  refund(o: CapOrder, note: string, actor: string) {
-    check(
-      this.run(
-        "UPDATE cap_orders SET status='refunded',updated_at=?,note=? WHERE id=? AND status=?",
-        iso(),
-        note,
-        o.id,
-        o.status,
-      ).changes,
-      "兑换状态已更新",
-      409,
-    );
-    this.run("UPDATE cap_stock SET stock=stock+1 WHERE product_id=? AND name=?", o.productId, o.variant);
-    this.run("UPDATE cap_products SET version=version+1 WHERE id=?", o.productId);
-    this.credit(o.userId, o.price, "退回 · " + o.name, "refund:" + o.id);
-    this.audit(actor, "refund", o.id, note);
   }
 }

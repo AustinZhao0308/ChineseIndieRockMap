@@ -84,10 +84,10 @@ async function setup(t) {
     server.close();
     db.close();
   });
-  const call = async (url, who, body, expected = 200) => {
+  const call = async (url, who, body, expected = 200, headers = {}) => {
     const r = await fetch("http://127.0.0.1:" + server.address().port + url, {
       method: body ? "POST" : "GET",
-      headers: { "content-type": "application/json", who: String(who) },
+      headers: { "content-type": "application/json", who: String(who), ...headers },
       body: JSON.stringify(body),
     });
     const str = await r.text();
@@ -175,7 +175,10 @@ test("atomic last unit, retries, wrong price, required shipping, stale stock, pe
   assert.deepEqual(result.order.shipping, shipping);
   assert.equal((await user("/redeem", req, winner)).order.code, result.order.code);
   assert.equal((await user("/orders", undefined, loser)).items.length, 0);
-  await user("/orders/1/cancel", {}, loser, 404);
+  await user("/orders/1/cancel", {}, loser, 410);
+  await owner("/orders/1", { action: "refund", note: "待发货" }, 409);
+  assert.equal((await user("/summary", undefined, winner)).balance, 550);
+  assert.equal((await user("")).products[0].variants[0].stock, 0);
   await user("/redeem", { requestId: req.requestId }, loser, 404);
   assert.equal((await call(staff + "/orders", 2)).items.length, 0);
   await owner("/products", p, 409);
@@ -215,17 +218,44 @@ test("ticket tied to exact stop, followed band notices and manual handover with 
   await call(staff + "/orders/1", 2, { action: "fulfill", code: "wrong" }, 400);
   await call(staff + "/orders/1", 2, { action: "fulfill", code: order.code });
   await call(staff + "/orders/1", 2, { action: "fulfill", code: order.code }, 409);
-  await user("/orders/1/cancel", {}, 1, 409);
+  await user("/orders/1/cancel", {}, 1, 410);
   assert.equal((await user("/summary")).balance, 520);
   db.exec("DELETE FROM community_managers");
   await call(staff + "/orders", 2, undefined, 403);
   db.exec("UPDATE featured_events SET status='cancelled'");
-  assert.equal((await user("/summary")).balance, 700);
-  assert.equal((await user("/orders")).items[0].status, "refunded");
+  assert.equal((await user("/summary")).balance, 520);
+  const delivered = (await user("/orders")).items[0];
+  assert.equal(delivered.status, "fulfilled");
+  assert.equal(delivered.note, "演出已取消");
+  await owner("/orders/1", { action: "refund", note: "演出已取消" }, 409);
+  assert.equal(db.prepare("SELECT stock FROM cap_stock WHERE product_id=4").get().stock, 2);
   assert.equal((await user("")).products.length, 0);
 });
 
-test("ticket cancellation restores inventory once; cutoff, scheduled listing and deletion respected", async (t) => {
+test("stale browsers must reconfirm before redeeming, but receipt recovery and iOS Build 21 still work", async (t) => {
+  const { user, owner, call, credit } = await setup(t);
+  await credit();
+  await credit(2);
+  await owner("/products", ticket);
+  const { offer } = (await user("")).products[0];
+  const headers = { Origin: "https://example.invalid" };
+  const submit = (body, status = 200) => call(customer + "/redeem", 1, body, status, headers);
+  const stale = { ...book(), offer };
+  assert.match(await submit(stale, 409), /刷新页面/);
+  await submit({ ...stale, nonRefundable: false }, 409);
+  assert.equal((await user("/summary")).balance, 700);
+  assert.equal((await user("")).products[0].variants[0].stock, 3);
+  const paid = await submit({ ...stale, nonRefundable: true });
+  assert.equal((await submit(stale)).order.id, paid.order.id);
+  assert.equal((await submit({ requestId: stale.requestId })).order.id, paid.order.id);
+  await submit({ requestId: randomUUID() }, 404);
+  assert.equal((await user("/summary")).balance, 520);
+  const native = await call(customer + "/redeem", 2, { ...book(), offer }, 200, { ...headers, "X-Catbeer-Client": "ios" });
+  assert.equal(native.order.canCancel, false);
+  assert.equal(native.order.cancelUntil, "");
+});
+
+test("scheduled tickets are final, including legacy cancellation and admin requests and deleted shows", async (t) => {
   const { user, owner, credit, db, shop } = await setup(t);
   await credit();
   await owner("/products", { ...ticket, startsAt: iso(Date.now() + 3600000) });
@@ -233,17 +263,67 @@ test("ticket cancellation restores inventory once; cutoff, scheduled listing and
   db.exec("UPDATE cap_products SET starts='' WHERE id=4");
   shop.refresh();
   assert.equal((await user("")).unread, 1);
-  await user("/redeem", book());
-  await user("/orders/1/cancel", {});
-  await user("/orders/1/cancel", {}, 1, 409);
-  assert.equal((await user("")).products[0].variants[0].stock, 3);
-  await owner("/products", { ...ticket, cancelUntil: iso(Date.now() - 3600000) });
-  const { order } = await user("/redeem", book(5));
+  const { order } = await user("/redeem", book());
   assert.equal(order.canCancel, false);
-  await user("/orders/2/cancel", {}, 1, 409);
+  assert.equal(order.cancelUntil, "");
+  assert.match(await user("/orders/1/cancel", {}, 1, 410), /不支持退款/);
+  await owner("/orders/1", { action: "refund", note: "待领票" }, 409);
+  assert.equal((await user("/orders")).items[0].status, "pending");
+  assert.equal((await user("")).products[0].variants[0].stock, 2);
   db.exec("DELETE FROM featured_events");
-  assert.equal((await user("/summary")).balance, 700);
-  assert.equal((await owner("")).stats.spent, 0);
+  const expired = (await user("/orders")).items[0];
+  assert.equal(expired.status, "expired");
+  assert.equal(expired.note, "场次已移除");
+  await owner("/orders/1", { action: "refund", note: "场次已移除" }, 409);
+  await owner("/orders/1", { action: "fulfill", code: order.code }, 409);
+  assert.equal((await user("/summary")).balance, 520);
+  assert.equal((await owner("")).stats.spent, 180);
+  assert.equal(db.prepare("SELECT stock FROM cap_stock WHERE product_id=4").get().stock, 2);
+  assert.equal((await user("/ledger")).items.length, 2);
+  assert.equal(db.prepare("SELECT count(*) n FROM cap_audit WHERE action='refund'").get().n, 0);
+});
+
+test("postponed and cancelled tickets are not counted as attended shows and never release stock", async (t) => {
+  const { user, owner, credit, db } = await setup(t);
+  await credit();
+  await owner("/products", ticket);
+  await user("/redeem", book());
+  db.exec("UPDATE featured_events SET stops=replace(stops,'2099-05','2020-05'), status='postponed'");
+  assert.equal((await user("/orders")).items[0].status, "pending");
+  assert.equal((await owner("")).stats.dueTickets, 0);
+  db.exec("UPDATE featured_events SET status='cancelled'");
+  const invalid = (await user("/orders")).items[0];
+  assert.equal(invalid.status, "expired");
+  assert.equal(invalid.note, "演出已取消");
+  assert.equal((await owner("")).stats.dueTickets, 0);
+  assert.equal((await user("/summary")).balance, 520);
+  assert.equal(db.prepare("SELECT stock FROM cap_stock WHERE product_id=4").get().stock, 2);
+});
+
+test("historical refunds remain visible but cannot be applied twice or counted as new redemptions", async (t) => {
+  const { user, owner, credit, db } = await setup(t);
+  await credit();
+  await owner("/products", ticket);
+  await user("/redeem", book());
+  db.exec(`
+    UPDATE cap_orders SET status='refunded',note='历史退款';
+    UPDATE cap_stock SET stock=3 WHERE product_id=4;
+    UPDATE cap_accounts SET balance=700 WHERE user_id=1;
+    INSERT INTO cap_ledger(user_id,delta,balance,reason,source,created_at)
+      VALUES(1,180,700,'历史退款','refund:1',CURRENT_TIMESTAMP);
+    UPDATE featured_events SET status='cancelled';
+  `);
+  await owner("/orders/1", { action: "refund", note: "重复处理" }, 409);
+  const history = (await user("/orders")).items[0];
+  assert.equal(history.status, "refunded");
+  assert.equal(history.note, "历史退款");
+  assert.equal(history.canCancel, false);
+  assert.equal((await user("/ledger")).items[0].delta, 180);
+  const { stats } = await owner("");
+  assert.equal(stats.spent, 0);
+  assert.equal(stats.issued, 700);
+  assert.equal(stats.outstanding, 700);
+  assert.equal(db.prepare("SELECT stock FROM cap_stock WHERE product_id=4").get().stock, 3);
 });
 
 test("special grants, attendance, stats, badges, profile visibility and account closure", async (t) => {
@@ -275,7 +355,9 @@ test("special grants, attendance, stats, badges, profile visibility and account 
     db.exec("UPDATE users SET status='deleted' WHERE id=1");
   })();
   assert.equal(db.prepare("SELECT shipping FROM cap_orders").get().shipping, null);
-  assert.equal(db.prepare("SELECT stock FROM cap_stock WHERE product_id=4").get().stock, 1);
+  assert.equal(db.prepare("SELECT status FROM cap_orders").get().status, "expired");
+  assert.equal(db.prepare("SELECT stock FROM cap_stock WHERE product_id=4").get().stock, 0);
+  assert.equal(db.prepare("SELECT balance FROM cap_accounts WHERE user_id=1").get().balance, 256);
   assert.equal(db.prepare("SELECT count(*) n FROM cap_earned").get().n, 0);
 });
 
@@ -320,20 +402,26 @@ test("change of show at the same price invalidates a quote and retargets fan not
   assert.equal(actual.order.show.date, "2099-05-02T11:00:00.000Z");
 });
 
-test("postponement reopens cancellation, orders retain terms on unrelated edits and historical cleanup is neutral", async (t) => {
+test("postponement clears legacy cancellation promises and historical cleanup is neutral", async (t) => {
   const { user, owner, credit, db } = await setup(t);
   await credit();
   await owner("/products", { ...ticket, cancelUntil: "2080-01-01T00:00:00Z" });
   const { order } = await user("/redeem", book());
+  db.exec("UPDATE cap_products SET cutoff='2080-01-01T00:00:00Z'; UPDATE cap_orders SET cutoff='',note='演出延期，可取消兑换并退回瓶盖'");
+  assert.equal((await user("")).products[0].cancelUntil, "");
+  assert.equal((await user("/orders")).items[0].note, "演出延期，请联系管理员确认新时间");
   const p = (await owner("")).products[0];
+  assert.equal(p.cancelUntil, "");
   await owner("/products", { ...p, eventId: 1, stop: "sh", cancelUntil: "2030-01-01T00:00:00Z" });
   db.exec("UPDATE featured_events SET title='巡演新标题'");
   assert.equal((await user("/orders")).items[0].cancelUntil, order.cancelUntil);
   db.exec("UPDATE featured_events SET status='postponed'");
   const postponed = (await user("/orders")).items[0];
   assert.equal(postponed.cancelUntil, "");
-  assert.equal(postponed.canCancel, true);
+  assert.equal(postponed.canCancel, false);
   assert.match(postponed.note, /延期/);
+  assert.doesNotMatch(postponed.note, /取消兑换|退回/);
+  await user("/orders/1/cancel", {}, 1, 410);
   await owner("/orders/1", { action: "fulfill", code: order.code }, 409);
   db.exec("UPDATE featured_events SET status='upcoming'");
   await owner("/orders/1", { action: "fulfill", code: order.code });

@@ -1,4 +1,4 @@
-import { CapStore, check, numberIn, dateInput, iso, day, field, picture, receipt, orderQuery } from "./capStore";
+import { CapStore, check, numberIn, dateInput, iso, day, field, picture, receipt } from "./capStore";
 import type { CapStats, CapVariant } from "../src/lib/caps";
 
 export function saveProduct(store: CapStore, b: any, actor: string, scope: number | null) {
@@ -11,8 +11,7 @@ export function saveProduct(store: CapStore, b: any, actor: string, scope: numbe
   check(!scope || (!b.id && kind === "ticket"), "厂牌仅可提交旗下演出赠票，由管理员审核上架", 403);
   const active = !scope && b.active;
   const start = dateInput(b.startsAt),
-    end = dateInput(b.endsAt),
-    cutoff = kind === "ticket" ? dateInput(b.cancelUntil) : "";
+    end = dateInput(b.endsAt);
   check(!end || !start || end > start, "兑换结束时间须晚于开始时间");
   let label = b.labelId == null ? null : numberIn(b.labelId),
     eventId = null,
@@ -28,10 +27,8 @@ export function saveProduct(store: CapStore, b: any, actor: string, scope: numbe
       if (active || scope) {
         check(info.status === "open" && info.show.date > iso(), "请选择未开始的有效场次");
         check(
-          (!start || start < info.show.date) &&
-            (!end || end <= info.show.date) &&
-            (!cutoff || cutoff <= info.show.date),
-          "兑换和退票时间不能晚于开演时间",
+          (!start || start < info.show.date) && (!end || end <= info.show.date),
+          "兑换时间不能晚于开演时间",
         );
       }
     } else check(!active && !scope, "上架前请绑定具体场次");
@@ -60,7 +57,6 @@ export function saveProduct(store: CapStore, b: any, actor: string, scope: numbe
     stop,
     start,
     end,
-    cutoff,
     kind === "ticket" ? 1 : numberIn(b.limit, 1, 100),
     active ? 1 : 0,
     kind === "physical" ? field(b.pickup, "自提信息", 200, 0) : "",
@@ -81,7 +77,7 @@ export function saveProduct(store: CapStore, b: any, actor: string, scope: numbe
     }
     store.run(
       `UPDATE cap_products SET name=?,kind=?,price=?,description=?,image=?,label_id=?,event_id=?,stop=?,starts=?,ends=?,
-      cutoff=?,max_each=?,active=?,pickup=?,version=version+1 WHERE id=?`,
+      max_each=?,active=?,pickup=?,version=version+1 WHERE id=?`,
       ...args,
       id,
     );
@@ -93,8 +89,8 @@ export function saveProduct(store: CapStore, b: any, actor: string, scope: numbe
   } else {
     id = Number(
       store.run(
-        `INSERT INTO cap_products(name,kind,price,description,image,label_id,event_id,stop,starts,ends,cutoff,max_each,active,pickup)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO cap_products(name,kind,price,description,image,label_id,event_id,stop,starts,ends,max_each,active,pickup)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         ...args,
       ).lastInsertRowid,
     );
@@ -137,9 +133,7 @@ function notifyFollowers(store: CapStore, productId: number) {
   store.run("UPDATE cap_products SET notified=1 WHERE id=?", productId);
 }
 
-// Reconcile even when the server was offline at opening time. Never award
-// attendance merely for claiming a ticket. An explicitly cancelled show also
-// refunds tickets that have already been handed out by staff.
+// Event changes can invalidate unused tickets but never change balances or stock.
 export function settle(store: CapStore) {
   const now = iso();
   store.run("DELETE FROM cap_repeats WHERE day<?", day(Date.now() - 30 * 86400000));
@@ -148,40 +142,28 @@ export function settle(store: CapStore) {
       const info = store.show(e.event_id, p.stop);
       if (!info || info.status === "cancelled" || info.show.labelId !== p.label_id) {
         const reason = !info ? "场次已移除" : info.status === "cancelled" ? "演出已取消" : "主办厂牌变更";
-        for (const r of store.rows(
-          orderQuery + " WHERE o.product_id=? AND o.status IN ('pending','fulfilled','expired')",
+        store.run(
+          `UPDATE cap_orders SET status=CASE WHEN status='pending' THEN 'expired' ELSE status END,
+          cutoff='',updated_at=?,note=? WHERE product_id=? AND (status='pending' OR
+            (status IN ('fulfilled','expired') AND (? OR json_extract(show,'$.date')>?)))`,
+          now,
+          reason,
           p.id,
-        )) {
-          const order = store.order(r);
-          // Removing old archive entries must not refund tickets already used.
-          if (
-            info?.status === "cancelled" ||
-            (order.status !== "expired" && (order.status === "pending" || order.show!.date > now))
-          ) {
-            store.refund(order, reason, "system");
-          }
-        }
+          +(info?.status === "cancelled"),
+          now,
+        );
         store.run("UPDATE cap_products SET active=0,version=version+1 WHERE id=?", p.id);
         store.run("DELETE FROM cap_alerts WHERE product_id=?", p.id);
       } else {
         const show = info.show;
         const paused = info.status === "postponed";
-        // Keep the policy agreed to at checkout. A later edit to the product
-        // must not silently shorten an existing customer's cancellation window.
+        // A blank cutoff keeps a postponed ticket from expiring on its old date.
         store.run(
-          `UPDATE cap_orders SET show=?,
-          cutoff=CASE WHEN ? THEN ''
-            WHEN cutoff='' OR cutoff=json_extract(show,'$.date') THEN ?
-            ELSE min(cutoff,?) END,
-          note=CASE WHEN ? AND status='pending' THEN '演出延期，可取消兑换并退回瓶盖'
-            WHEN ? THEN '演出延期，请联系管理员确认新时间' ELSE '' END
+          `UPDATE cap_orders SET show=?,cutoff=?,note=?
           WHERE product_id=? AND status IN ('pending','fulfilled')`,
           JSON.stringify(show),
-          +paused,
-          show.date,
-          show.date,
-          +paused,
-          +paused,
+          paused ? "" : show.date,
+          paused ? "演出延期，请联系管理员确认新时间" : "",
           p.id,
         );
         store.run(
@@ -223,41 +205,36 @@ export function changeOrder(store: CapStore, id: number, actor: string, scope: n
     "无权处理该订单",
     403,
   );
-  if (b.action === "refund") {
-    check(["pending", "expired"].includes(o.status), "该订单当前不可退款", 409);
-    store.refund(o, field(b.note, "退款原因", 200), actor);
+  let status: string,
+    carrier = o.carrier,
+    tracking = o.tracking;
+  if (b.action === "fulfill") {
+    check(o.kind === "ticket" && o.status === "pending", "赠票已处理或失效", 409);
+    check(field(b.code, "兑换码", 32).replace(/[\s-]/g, "").toUpperCase() === o.code, "兑换码不匹配");
+    const info = store.show(o.show!.eventId, o.show!.stop);
+    check(info?.status === "open", "该场次暂不可领取", 409);
+    status = "fulfilled";
+  } else if (b.action === "pickup") {
+    check(o.kind === "physical" && o.status === "pending" && o.pickup && o.shipping, "此订单不可自提", 409);
+    status = "completed";
+  } else if (b.action === "ship") {
+    check(o.kind === "physical" && o.status === "pending" && o.shipping && !o.pickup, "该订单不可发货", 409);
+    carrier = field(b.carrier, "快递公司", 40);
+    tracking = field(b.tracking, "运单号", 80);
+    status = "shipped";
   } else {
-    let status: string,
-      carrier = o.carrier,
-      tracking = o.tracking;
-    if (b.action === "fulfill") {
-      check(o.kind === "ticket" && o.status === "pending", "赠票已处理或失效", 409);
-      check(field(b.code, "兑换码", 32).replace(/[\s-]/g, "").toUpperCase() === o.code, "兑换码不匹配");
-      const info = store.show(o.show!.eventId, o.show!.stop);
-      check(info?.status === "open", "该场次暂不可领取", 409);
-      status = "fulfilled";
-    } else if (b.action === "pickup") {
-      check(o.kind === "physical" && o.status === "pending" && o.pickup && o.shipping, "此订单不可自提", 409);
-      status = "completed";
-    } else if (b.action === "ship") {
-      check(o.kind === "physical" && o.status === "pending" && o.shipping && !o.pickup, "该订单不可发货", 409);
-      carrier = field(b.carrier, "快递公司", 40);
-      tracking = field(b.tracking, "运单号", 80);
-      status = "shipped";
-    } else {
-      check(b.action === "complete" && o.status === "shipped", "请检查订单状态", 409);
-      status = "completed";
-    }
-    store.run(
-      "UPDATE cap_orders SET status=?,updated_at=?,carrier=?,tracking=? WHERE id=?",
-      status,
-      iso(),
-      carrier,
-      tracking,
-      id,
-    );
-    store.audit(actor, b.action, id);
+    check(b.action === "complete" && o.status === "shipped", "请检查订单状态", 409);
+    status = "completed";
   }
+  store.run(
+    "UPDATE cap_orders SET status=?,updated_at=?,carrier=?,tracking=? WHERE id=?",
+    status,
+    iso(),
+    carrier,
+    tracking,
+    id,
+  );
+  store.audit(actor, b.action, id);
   return { order: store.getOrder(id) };
 }
 
@@ -351,7 +328,7 @@ export function stats(store: CapStore): CapStats {
     ...store.row(
       `SELECT count(*) dueTickets,count(l.id) attended FROM cap_orders o JOIN cap_products p ON p.id=o.product_id
       LEFT JOIN cap_ledger l ON l.user_id=o.user_id AND l.source='attendance:'||p.event_id||':'||p.stop
-      WHERE o.kind='ticket' AND o.status!='refunded' AND json_extract(o.show,'$.date')<=?`,
+      WHERE o.kind='ticket' AND o.status!='refunded' AND o.cutoff!='' AND json_extract(o.show,'$.date')<=?`,
       iso(),
     ),
     signedToday: sign.get(day()) ?? 0,

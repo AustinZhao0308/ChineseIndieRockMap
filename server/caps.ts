@@ -1,6 +1,6 @@
 import type { Express, RequestHandler, Request } from "express";
 import type Database from "better-sqlite3";
-import { CapStore, CapError, orderQuery, check, numberIn, field, picture } from "./capStore";
+import { CapStore, CapError, orderQuery, check, numberIn, field, picture, iso } from "./capStore";
 import { changeOrder, saveProduct, settle, manageUser, stats } from "./capAdmin";
 
 type Guards = {
@@ -99,12 +99,13 @@ export function caps(app: Express, db: Database.Database, g: Guards) {
     if (seen || reminders === false) s.run("UPDATE cap_alerts SET seen=1 WHERE user_id=?", uid(r));
     return s.summary(uid(r));
   });
-  post("/redeem", (r) => ({ order: s.redeem(uid(r), jsonBody(r)), summary: s.summary(uid(r)) }));
-  post("/orders/:id/cancel", (r) => {
-    const order = s.getOrder(numberIn(+r.params.id), uid(r));
-    check(order.canCancel, "该订单已处理或超过退票时间", 409);
-    s.refund(order, "用户取消", "user:" + uid(r));
-    return { order: s.getOrder(order.id), summary: s.summary(uid(r)) };
+  post("/redeem", (r) => {
+    const browser = !!r.get("Origin") && r.get("X-Catbeer-Client") !== "ios";
+    return { order: s.redeem(uid(r), jsonBody(r), browser), summary: s.summary(uid(r)) };
+  });
+  // A stale checkout must not look like a network failure or touch any order.
+  app.post("/api/caps/orders/:id/cancel", g.login, g.limit, (_req, res) => {
+    res.set("Cache-Control", "private, no-store").status(410).json({ error: "兑换成功后不支持退款" });
   });
 
   const base = "/api/admin/caps";
@@ -255,8 +256,11 @@ export function caps(app: Express, db: Database.Database, g: Guards) {
   return {
     refresh: () => refresh.immediate(),
     closeAccount: (user: number) => {
-      for (const row of s.rows(orderQuery + " WHERE o.user_id=? AND o.status='pending'", user))
-        s.refund(s.order(row), "账号已注销", "system");
+      s.run(
+        "UPDATE cap_orders SET status='expired',cutoff='',updated_at=?,note='账号已注销' WHERE user_id=? AND status='pending'",
+        iso(),
+        user,
+      );
     },
   };
 }

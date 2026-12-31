@@ -25,7 +25,7 @@ const statusText = {
   shipped: "已发货",
   completed: "已完成",
   refunded: "已退回",
-  expired: "已过期",
+  expired: "已失效",
 };
 function status(o: CapOrder) {
   if (o.pickup && o.status === "completed") return "已自提";
@@ -118,7 +118,7 @@ export function Orders({ access, data, saved }: SectionProps) {
           {Object.entries(statusText).map(([key, label]) => {
             if (
               (kind === "ticket" && ["shipped", "completed"].includes(key)) ||
-              (kind === "physical" && ["expired", "fulfilled"].includes(key))
+              (kind === "physical" && key === "fulfilled")
             )
               return null;
             return (
@@ -231,20 +231,11 @@ function OrderDetail({
   close: () => void;
   saved: (message: string) => void;
 }) {
-  const [refund, refundMode] = useState(false);
   const action = useAction();
   const ticket = o.kind === "ticket";
-  const canRefund = !access.staff && (o.status === "pending" || o.status === "expired");
   const delivery = ticket ? "fulfill" : o.pickup ? "pickup" : "ship";
-  const operation = refund
-    ? "refund"
-    : o.status === "pending"
-      ? delivery
-      : o.status === "shipped"
-        ? "complete"
-        : null;
+  const operation = o.status === "pending" ? delivery : o.status === "shipped" ? "complete" : null;
   const label = {
-    refund: "退回 " + o.price + " 瓶盖",
     fulfill: "确认交票",
     ship: "确认发货",
     pickup: "确认自提完成",
@@ -257,26 +248,11 @@ function OrderDetail({
       close={close}
       {...action}
       actions={
-        <>
-          {canRefund && (
-            <button
-              type="button"
-              className={button + " mr-auto"}
-              disabled={action.busy}
-              onClick={() => {
-                action.clearError();
-                refundMode(!refund);
-              }}
-            >
-              {refund ? "取消退回" : "退回瓶盖"}
-            </button>
-          )}
-          {operation && (
-            <button type="submit" className={primary} form="order-action" disabled={action.busy}>
-              {label[operation]}
-            </button>
-          )}
-        </>
+        operation && (
+          <button type="submit" className={primary} form="order-action" disabled={action.busy}>
+            {label[operation]}
+          </button>
+        )
       }
     >
       <div className="grid gap-4 wrap-anywhere">
@@ -333,21 +309,13 @@ function OrderDetail({
                       pickup: "已自提",
                       ship: "已发货",
                       complete: "已完成",
-                      refund: "瓶盖已退回",
                     }[operation],
                 );
               });
             }}
           >
             <fieldset disabled={action.busy} className="grid min-w-0 gap-3 border-t border-white/10 pt-4">
-              {operation === "refund" ? (
-                <>
-                  <p className="text-orange-200">这笔订单将失效，{o.price} 个瓶盖将退回用户账户。</p>
-                  <Field label="退回原因（用户可见）">
-                    <textarea required className={input} name="note" rows={3} maxLength={200} />
-                  </Field>
-                </>
-              ) : operation === "fulfill" ? (
+              {operation === "fulfill" ? (
                 <>
                   <Field label="用户出示的兑换码">
                     <input

@@ -9,7 +9,8 @@ export async function copyText(text: string): Promise<boolean> {
     field.value = text;
     field.readOnly = true;
     field.style.cssText = "position:fixed;left:-9999px;top:0";
-    document.body.appendChild(field);
+    // Content outside an open modal is inert and cannot receive selection.
+    (focused?.closest("dialog[open]") ?? document.body).appendChild(field);
     try {
       field.focus({ preventScroll: true });
       field.select();

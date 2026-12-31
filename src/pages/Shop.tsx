@@ -93,8 +93,7 @@ function Catalog({ token, userId, section }: { token: string; userId: number; se
         {products?.length === 0 && <div className="grid justify-items-center gap-3 py-16 text-sm text-white/60">
           <Store size={30} aria-hidden />目前没有上架的{filter === "全部" ? "商品" : filter}
         </div>}
-        {id > 0 && !product && <p role="status" className="my-5 text-orange-200">这件商品已下架</p>}
-        {product && <ShopRedemption key={product.id} product={product} summary={shop} token={token} userId={userId}
+        {id > 0 && <ShopRedemption key={id} product={product} summary={shop} token={token} userId={userId}
           refresh={refresh} close={() => location.state?.fromShop ? navigate(-1) : setParams({}, {replace:true})} />}
       </>)}
   </>;

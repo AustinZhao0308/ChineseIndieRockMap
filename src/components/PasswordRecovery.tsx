@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { adminFetch } from "../lib/adminFetch";
 
@@ -10,15 +10,30 @@ export function ResetLink({
   token,
   id,
   name,
+  disabled,
 }: {
   token: string;
   id: number;
   name: string;
+  disabled: boolean;
 }) {
-  const [link, setLink] = useState(""),
+  const [link, setLink] = useState<{ url: string; expires: number }>(),
+    [manualCopy, setManualCopy] = useState(false),
     [message, say] = useState(""),
     [busy, setBusy] = useState(false);
+  function expire() {
+    setLink(undefined);
+    setManualCopy(false);
+    say("链接已过期，请重新生成。");
+  }
+  useEffect(() => {
+    if (!link) return;
+    const timer = window.setTimeout(expire, Math.max(0, link.expires - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [link]);
+
   async function change(action: "issue" | "cancel") {
+    if (busy || disabled) return;
     if (
       action === "issue" &&
       !confirm(
@@ -31,6 +46,7 @@ export function ResetLink({
     )
       return;
     setBusy(true);
+    setManualCopy(false);
     say("");
     try {
       const r = await adminFetch("/api/admin/password-reset", {
@@ -43,9 +59,10 @@ export function ResetLink({
       });
       const result = await r.json();
       if (!r.ok) throw Error(result.error || "操作失败");
-      setLink(
-        result.code ? location.origin + "/login#reset=" + result.code : "",
-      );
+      setLink(result.code ? {
+        url: location.origin + "/login#reset=" + result.code,
+        expires: result.expires,
+      } : undefined);
       say(
         result.code
           ? "15 分钟内有效，仅限一次。修改成功后所有设备需重新登录。"
@@ -58,36 +75,52 @@ export function ResetLink({
     }
   }
   return (
-    <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
-      <button disabled={busy} className={btn} onClick={() => change("issue")}>
-        {link ? "重新生成" : "生成密码重置链接"}
+    <div className="flex flex-wrap items-center gap-2">
+      {!link && (
+        <p className="w-full text-xs leading-5 text-stone-400">
+          核实身份后，将一次性链接私发给本人，由本人在 15 分钟内设置新密码。
+        </p>
+      )}
+      <button type="button" disabled={busy || disabled} className={btn} onClick={() => change("issue")}>
+        {busy ? "处理中…" : link ? "重新生成" : "生成密码重置链接"}
       </button>
       {link && (
         <>
-          <input
-            aria-label="一次性重置链接"
-            readOnly
-            className={input + " min-w-0 flex-1"}
-            value={link}
-            onFocus={(e) => e.currentTarget.select()}
-          />
           <button
+            type="button"
+            disabled={busy || disabled}
             className={btn + " text-orange-200"}
             onClick={async () => {
+              if (Date.now() >= link.expires) return expire();
               try {
-                await navigator.clipboard.writeText(link);
-                say("已复制，请仅私发给本人。链接有效期 15 分钟。");
+                await navigator.clipboard.writeText(link.url);
+                setManualCopy(false);
+                say("已复制，请仅私发给本人。");
               } catch {
+                setManualCopy(true);
                 say("请选中链接手动复制");
               }
             }}
           >
-            复制
+            复制重置链接
           </button>
+          <span className="text-xs tabular-nums text-orange-200">
+            {new Date(link.expires).toLocaleTimeString("zh-CN", { hour12: false })} 失效
+          </span>
+          {manualCopy && (
+            <input
+              aria-label="一次性重置链接"
+              readOnly
+              className={input}
+              value={link.url}
+              onFocus={(e) => e.currentTarget.select()}
+            />
+          )}
         </>
       )}
       <button
-        disabled={busy}
+        type="button"
+        disabled={busy || disabled}
         className="text-xs text-stone-400 hover:text-white"
         onClick={() => change("cancel")}
       >

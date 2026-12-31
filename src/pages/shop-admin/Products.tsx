@@ -205,7 +205,6 @@ function Editor({
               stop: show?.stop,
               startsAt,
               endsAt,
-              cancelUntil: fromLocal(text("cancelUntil")),
               active,
             });
             saved(
@@ -374,20 +373,10 @@ function Editor({
                 defaultValue={localTime(p?.endsAt)}
               />
             </Field>
-            {ticket && (
-              <Field label="用户退票截止（北京时间）">
-                <input
-                  className={input}
-                  type="datetime-local"
-                  name="cancelUntil"
-                  defaultValue={localTime(p?.cancelUntil)}
-                />
-              </Field>
-            )}
           </div>
           <p className={muted}>
             {ticket
-              ? "留空则上架后立即开放，开演时停止兑换与退票。"
+              ? "留空则上架后立即开放，开演时停止兑换。"
               : "时间留空则上架后立即开放，持续至下架或售罄。实体商品兑换时须填写收货信息。"}
           </p>
           {!access.staff && (

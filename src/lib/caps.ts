@@ -26,7 +26,6 @@ export type CapProduct = {
   show: CapShow | null;
   startsAt: string;
   endsAt: string;
-  cancelUntil: string;
   limit: number;
   active: boolean;
   available: boolean;
@@ -48,8 +47,6 @@ export type CapOrder = {
   status: "pending" | "fulfilled" | "shipped" | "refunded" | "completed" | "expired";
   createdAt: string;
   updatedAt: string;
-  cancelUntil: string;
-  canCancel: boolean;
   shipping: CapAddress | null;
   carrier: string;
   tracking: string;

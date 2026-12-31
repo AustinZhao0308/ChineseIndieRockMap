@@ -4,7 +4,7 @@ import { adminFetch } from "../lib/adminFetch";
 import { useSession } from "../hooks/useSession";
 import { useEffect, useState } from "react";
 import { Claims } from "./Claims";
-import { Search } from "lucide-react";
+import { KeyRound, Search } from "lucide-react";
 
 type AppUser = {
   id: number;
@@ -36,6 +36,10 @@ const copy = {
     timezone: "北京时间",
     methods: "登录方式",
     password: "密码",
+    reset: "重置密码",
+    adminReset: "管理员请在本人的「账号与登录」中修改密码。",
+    noPassword: "此账号未设置密码，无法重置。新增管理员需先设置个人账号密码。",
+    noResetAccess: "当前账号无权生成重置链接。请使用平台所有者或原平台管理员账号操作。",
     apple: "Apple 登录",
     loading: "正在加载用户…",
     error: "暂时无法加载 用户。",
@@ -54,6 +58,10 @@ const copy = {
     timezone: "UTC+8",
     methods: "Sign-in methods",
     password: "Password",
+    reset: "Reset password",
+    adminReset: "Admins can change their own password in Account settings.",
+    noPassword: "No password to reset. An account password is required for admin access.",
+    noResetAccess: "Contact the platform owner to issue a password reset link.",
     apple: "Apple",
     loading: "Loading users…",
     error: "Users could not be loaded.",
@@ -134,6 +142,21 @@ export default function AdminAppUsers({
   const [saving, save] = useState(false);
   const [notice, say] = useState("");
   const refresh = () => setAttempt((n) => n + 1);
+  function resetRestriction(user: AppUser) {
+    if (user.isPlatformAdmin || user.isOwner) return t.adminReset;
+    if (!user.hasPassword) return t.noPassword;
+    if (actor?.role !== "admin" || actor.personalAdmin) return t.noResetAccess;
+    return "";
+  }
+  function openAccount(user: AppUser, reset = false) {
+    say("");
+    select(user);
+    requestAnimationFrame(() => {
+      const target = document.getElementById(reset ? "admin-reset-" + user.id : "admin-claims");
+      target?.scrollIntoView({ block: reset ? "center" : "start" });
+      if (reset) target?.focus({ preventScroll: true });
+    });
+  }
   async function update(person: AppUser, platform: boolean) {
     const revoke = platform ? person.isPlatformAdmin : !!person.writer;
     const role = platform ? "平台管理员" : "作者";
@@ -185,6 +208,10 @@ export default function AdminAppUsers({
   }
   const data = result === "error" ? null : result;
   const person = data?.users.find((row) => row.id === selected?.id);
+  const resetNote = person && resetRestriction(person);
+  const accountName = person?.username && person.username !== person.nickname
+    ? `${person.nickname} (@${person.username})`
+    : person?.nickname ?? "";
   return (
     <section
       className="overflow-hidden rounded-xl border border-white/10 bg-[#181513]"
@@ -228,7 +255,7 @@ export default function AdminAppUsers({
           <div className="my-4 space-y-3 rounded-xl bg-white/[.035] p-4 text-sm">
             <div className="flex items-center justify-between gap-3">
               <b className="wrap-anywhere">
-                {person.nickname} · #{person.id}
+                {accountName} · #{person.id}
               </b>
               <button className={buttonClass} onClick={() => select(undefined)}>
                 收起
@@ -256,21 +283,28 @@ export default function AdminAppUsers({
                 </button>
               )}
             </div>
-            {!person.hasPassword && !person.isPlatformAdmin && (
-              <p className="text-xs text-stone-400">
-                新增管理员需先设置个人账号密码。
-              </p>
-            )}
-            {!actor?.personalAdmin &&
-              person.hasPassword &&
-              !person.isPlatformAdmin && (
+            <div
+              id={"admin-reset-" + person.id}
+              role="group"
+              aria-label={t.reset + " · " + accountName + " #" + person.id}
+              tabIndex={-1}
+              className="space-y-2 border-t border-white/10 pt-3 focus:rounded-lg focus:outline-2 focus:outline-offset-4 focus:outline-orange-300/50"
+            >
+              <h3 className="flex items-center gap-1.5 font-medium">
+                <KeyRound size={15} aria-hidden />{t.reset}
+              </h3>
+              {resetNote ? (
+                <p className="text-xs text-stone-400">{resetNote}</p>
+              ) : (
                 <ResetLink
                   key={person.id}
                   id={person.id}
-                  name={person.nickname}
+                  name={accountName}
                   token={token}
+                  disabled={saving || pending}
                 />
               )}
+            </div>
             {notice && (
               <p role="status" className="text-orange-200">
                 {notice}
@@ -384,15 +418,8 @@ export default function AdminAppUsers({
                     <button
                       type="button"
                       className="mt-1 block text-xs text-orange-200"
-                      onClick={() => {
-                        say("");
-                        select(user);
-                        requestAnimationFrame(() =>
-                          document
-                            .getElementById("admin-claims")
-                            ?.scrollIntoView({ block: "start" }),
-                        );
-                      }}
+                      disabled={pending || saving}
+                      onClick={() => openAccount(user)}
                     >
                       管理账号 · #{user.id}
                     </button>
@@ -440,6 +467,17 @@ export default function AdminAppUsers({
                           <span className="text-white/60">—</span>
                         )}
                     </span>
+                    {!resetRestriction(user) && (
+                      <button
+                        type="button"
+                        className="mt-1 inline-flex min-h-8 items-center gap-1 text-xs text-orange-200 hover:underline focus-visible:outline-orange-400 disabled:opacity-50"
+                        disabled={pending || saving}
+                        onClick={() => openAccount(user, true)}
+                      >
+                        <KeyRound className="hidden sm:block" size={13} aria-hidden />
+                        {t.reset}<span className="sr-only"> · {user.nickname} #{user.id}</span>
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
