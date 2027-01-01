@@ -1,7 +1,7 @@
 import { ProfileCaps, ProfileWallet } from "../components/CapWallet";
 import { viewArtwork } from "../components/ArtworkViewer";
 import { ProfileCredits } from "../components/ProfileCredits";
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import {
   Link,
   useNavigate,
@@ -112,9 +112,7 @@ export function HubBar() {
       </form>
       {user && appToken && !adminToken && (
         <>
-          <Link to="/community/inbox" aria-label="消息">
-            <Bell size={19} />
-          </Link>
+          {location.pathname !== "/community/inbox" && <Link to="/community/inbox" aria-label="消息"><InboxBell /></Link>}
           {!own && (
             <Link className="text-sm" to={"/community/profile/" + user.id}>
               我的主页
@@ -577,9 +575,38 @@ export function Blocked() {
     </section>
   );
 }
+const categories = [["all","全部"],["reply","评论"],["follow","关注"],["social","互动"],["system","系统"]] as const;
+
+function useUnread() {
+  const { appToken } = useSession();
+  const { value, refresh } = useResource<{counts: Record<string,number>}>(appToken ? "/api/community/unread" : null, appToken);
+  useEffect(() => {
+    if (!appToken) return;
+    const update = () => { if (!document.hidden) refresh(); };
+    const timer = window.setInterval(update, 30000);
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("inbox-read", update);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("inbox-read", update);
+    };
+  }, [appToken,refresh]);
+  return value?.counts ?? {};
+}
+
+export function InboxBell() {
+  const unread = Object.values(useUnread()).some(n => n > 0);
+  return <span className="relative"><Bell size={20} />
+    {unread && <span className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-red-500" title="有未读消息"/>}
+  </span>;
+}
+
 export function Inbox() {
   const { appToken } = useSession();
   const [params] = useSearchParams();
+  const category = categories.find(([id])=>id===params.get("category"))?.[0] ?? "all";
+  const counts = useUnread();
   const before = Number(params.get("before")) || 0;
   const r = useResource<{
     next?: number;
@@ -593,18 +620,24 @@ export function Inbox() {
       excerpt: string;
       seen: number;
     }[];
-  }>("/api/community/inbox?before=" + before, appToken);
+  }>(`/api/community/inbox?category=${category}&before=${before}`, appToken);
   const list = r.value?.items || [];
   const [error, set] = useState("");
   return (
     <section>
       <h1 className="my-4 text-xl font-bold">消息</h1>
+      <nav aria-label="消息分类" className="mb-3 flex border-b border-white/10">
+        {categories.map(([id,title])=><Link key={id} to={"?category="+id} aria-current={category===id ? "page" : undefined}
+          className={"flex-1 py-3 text-center text-sm "+(id===category?"font-semibold border-b-2 border-orange-400":"text-stone-400")}>
+          <span className="relative">{title}{counts[id]>0 && <span className="absolute -right-2 top-0 size-1.5 rounded-full bg-red-500" aria-label="未读"/>}</span>
+        </Link>)}
+      </nav>
       {before > 0 && (
-        <Link className={pill} to="/community/inbox">
+        <Link className={pill} to={"?category="+category}>
           最新消息
         </Link>
       )}
-      {list.some((n) => !n.seen) && (
+      {list.length > 0 && (list.some((n) => !n.seen) || (!before && (category === "all" ? Object.values(counts).some(n=>n>0) : counts[category]>0))) && (
         <button
           className={pill}
           onClick={async () => {
@@ -615,16 +648,17 @@ export function Inbox() {
                   Authorization: "Bearer " + appToken,
                   "Content-Type": "application/json",
                 },
-                body: JSON.stringify({ through: list[0].id }),
+                body: JSON.stringify({ through: list[0].id, category }),
               });
               if (!res.ok) throw Error();
+              window.dispatchEvent(new Event("inbox-read"));
               r.retry();
             } catch {
               set("未能标记已读，请重试");
             }
           }}
         >
-          {before ? "本页及更早消息已读" : "全部已读"}
+          {before ? "本页及更早消息已读" : category==="all" ? "全部已读" : "本栏已读"}
         </button>
       )}
       {error || r.error || (!list.length && !r.loading && "暂无消息")}
@@ -649,7 +683,7 @@ export function Inbox() {
                       "Content-Type": "application/json",
                     },
                     body: JSON.stringify({ id: n.id }),
-                  }).catch(() => {});
+                  }).then(res=>{ if(res.ok) window.dispatchEvent(new Event("inbox-read")); }).catch(() => {});
               }}
               to={
                 n.kind === "returned"
@@ -669,7 +703,7 @@ export function Inbox() {
         );
       })}
       {r.value?.next && (
-        <Link className="block py-5" to={"?before=" + r.value.next}>
+        <Link className="block py-5" to={"?category="+category+"&before=" + r.value.next}>
           更早消息
         </Link>
       )}

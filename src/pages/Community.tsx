@@ -6,7 +6,7 @@ import "./community-motion.css";
 import {recordView} from "../lib/recordView";
 import { viewArtwork, viewInlineArtwork } from "../components/ArtworkViewer";
 import {
-  HubBar,
+  HubBar, InboxBell,
   CommunityTabs,
   Inbox,
   Blocked,
@@ -23,7 +23,6 @@ import {
   useNavigate,
 } from "react-router-dom";
 import {
-  Bell,
   BadgeCheck,
   Check,
   Pin,
@@ -51,6 +50,8 @@ export type Item = {
   pinned?: boolean;
   canPin?: boolean;
   directReplies?: number;
+  threadCount?: number;
+  nested?: boolean;
   id: number;
   userId: number | null;
   writer: number;
@@ -583,7 +584,8 @@ export default function Community() {
     if (detail && result?.reply) {
       // Bring the new reply into view even on a large or ranked thread.
       const params = new URLSearchParams(fullThread(location.search).search);
-      params.set("sort", "latest");
+      if (result.nested) params.set("focus", String(result.id));
+      else params.set("sort", "latest");
       navigate({search: params.toString()}, {replace: true, state: {...location.state, publishedReply: result.id}});
     } else if (!result && detail && (focus || cursor)) navigate(fullThread(location.search), { replace: true, state: location.state });
     if (result || mode === "mine") feed.refresh();
@@ -670,7 +672,7 @@ export default function Community() {
                 <h1 className="font-semibold">{target?.article ? "文章" : "讨论"}</h1>
                 <div className="-mr-2.5 flex items-center justify-self-end">
                   {appToken && <Link className="grid size-11 place-items-center" to="/community/inbox" aria-label="消息">
-                    <Bell size={20} />
+                    <InboxBell />
                   </Link>}
                   {target && <More key={target.id} item={target} refresh={reload} />}
                 </div>
@@ -912,6 +914,28 @@ export function OrgHeader({
   );
 }
 
+function ReplyBranch({ item, root, refresh, jump, localHighlight }: {
+  item: Item; root: Item; refresh: (result?: Publication)=>void; jump: (target:number)=>void; localHighlight?: number;
+}) {
+  const {appToken} = useSession();
+  const [cursor, move] = useState<number|null>(null);
+  const [previous, keep] = useState<Item[]>([]);
+  const {value,loading,error,retry} = useResource<Feed>(cursor == null ? null :
+    `/api/community/list/comments/${root.id}/${cursor}?threaded=1&branch=${item.id}&sort=oldest`,appToken);
+  const entries = [...new Map([...previous,...(value?.items ?? [])].map(row=>[row.id,row])).values()];
+  return <div className="ml-9 sm:ml-11">
+    {entries.map(child=><Entry key={child.id} item={child} root={root} jump={jump}
+      localHighlight={localHighlight} refresh={refresh}/>)}
+    <div className="flex min-h-11 items-center gap-4 text-[13px] text-stone-400">
+      <span className="h-px w-6 bg-current opacity-40"/>
+      {cursor == null ? <button className="py-3" onClick={()=>move(0)}>展开 {item.threadCount} 条回复</button>
+        : loading ? "加载中…" : error ? <button onClick={retry}>重试</button>
+        : value?.next ? <button onClick={()=>{keep(entries);move(value.next)}}>查看更多回复</button> : null}
+      {cursor != null && <button className="py-3" onClick={()=>{keep([]);move(null)}}>收起</button>}
+    </div>
+  </div>;
+}
+
 function Pages({
   mode,
   id,
@@ -938,7 +962,7 @@ function Pages({
   const nextQuery = new URLSearchParams(location.search);
   const { value, loading, error, retry } = useResource<Feed>(
     `/api/community/list/${mode}/${id}/${cursor}` +
-      (!cursor && focus ? "?focus=" + focus : order ? "?sort=" + order : ""),
+      (mode === "comments" ? "?threaded=1&" + (!cursor && focus ? "focus=" + focus : "sort=" + order) : ""),
     appToken,
   );
   if (value?.next) nextQuery.set("sectionBefore", String(value.next));
@@ -948,7 +972,7 @@ function Pages({
     ).values(),
   ];
   function jump(target: number) {
-    if (items.some(item => item.id === target)) {
+    if (document.getElementById("reply-" + target)) {
       highlight(target);
       document.getElementById("reply-" + target)?.scrollIntoView({ block: "center" });
     } else {
@@ -962,6 +986,7 @@ function Pages({
     <>
       {notice}
       {items.map((i) => (
+        <div key={i.id} className={i.nested ? "ml-9 sm:ml-11" : "contents"}>
         <Entry
           key={i.id}
           item={i}
@@ -975,6 +1000,9 @@ function Pages({
             retry();
           })}
         />
+        {root && onReply && !focus && !!i.threadCount &&
+          <ReplyBranch key={i.threadCount} item={i} root={root} refresh={onReply} jump={jump} localHighlight={localHighlight}/>}
+        </div>
       ))}
       {loading ? (
         <p role="status">加载中…</p>

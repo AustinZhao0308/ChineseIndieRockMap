@@ -34,7 +34,7 @@ import type { Item } from "./Community";
 
 type ComposeMode = "reply" | "repost";
 type ActionKind = "like" | "save" | "repost";
-export type Publication = { id: number; reply: boolean };
+export type Publication = { id: number; reply: boolean; nested?: boolean };
 
 const compactCount = new Intl.NumberFormat("zh-CN", {
   notation: "compact",
@@ -239,7 +239,7 @@ export function Interactions({
       else if (data.state !== "public")
         setMessage(data.state === "pending" ? "内容审核中" : "内容未通过审核");
       else {
-        const result = { id: data.id, reply };
+        const result = { id: data.id, reply, nested: reply && !!i.parent };
         onReply?.(result);
       }
     } catch (e) {

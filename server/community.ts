@@ -146,6 +146,7 @@ CREATE TABLE IF NOT EXISTS pinned_comments(
   item INTEGER NOT NULL UNIQUE REFERENCES conversations ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY,recipient INTEGER NOT NULL,actor INTEGER,kind TEXT,item INTEGER,seen INTEGER DEFAULT 0,created TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS inbox_action ON inbox(actor,kind,item);
+CREATE INDEX IF NOT EXISTS inbox_unread ON inbox(recipient,id) WHERE seen=0;
 CREATE INDEX IF NOT EXISTS inbox_owner ON inbox(recipient,id);
 CREATE TRIGGER IF NOT EXISTS clear_action AFTER DELETE ON community_actions BEGIN
  DELETE FROM inbox WHERE actor=OLD.user_id AND kind=OLD.kind AND (item=OLD.target OR (OLD.kind='follow' AND recipient=OLD.target));
@@ -375,7 +376,7 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
   // Do not use an offset, as a new reply can move the page boundary.
   const stride = 2 ** 36;
   const pinTier = Math.floor(Number.MAX_SAFE_INTEGER / stride);
-  const byRelevance = `(CASE WHEN ${pinned} THEN ${pinTier}
+  const byRelevance = `(CASE WHEN ${pinned} OR c.id=@pinnedRoot THEN ${pinTier}
     ELSE min(${pinTier-1},${reactionCount("like","c.id")} + ${directReplies}) END * ${stride} + c.id)`;
   function pageItems(
     filter: string,
@@ -386,6 +387,8 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       v: number;
       value: string;
       cursor: number;
+      threadIds?: string;
+      pinnedRoot?: number;
     },
     sort: "latest" | "oldest" | "relevant" = "latest",
   ) {
@@ -841,18 +844,9 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       res.json({ items: items.slice(0, 40), hasMore: items.length > 40 });
     }),
   );
-  app.get(
-    "/api/community/inbox",
-    g.login,
-    handle((req, res) => {
-      const me = uid(req);
-      if (!me) fail("请先登录", 401);
-      const before = Number(req.query.before) || Number.MAX_SAFE_INTEGER;
-      const items = all(
-        `SELECT n.id,n.kind,n.created,n.seen,CASE WHEN c.parent IS NOT NULL THEN c.id END replyId,CASE WHEN o.item IS NULL THEN n.actor END actor,coalesce(o.name,u.display_name) name,coalesce(c.parent,c.id) item,substr(c.text,1,60) excerpt
-      FROM inbox n LEFT JOIN users u ON n.actor=u.id LEFT JOIN conversations c ON n.item=c.id
+  const inboxSource = `FROM inbox n LEFT JOIN users u ON n.actor=u.id LEFT JOIN conversations c ON n.item=c.id
       LEFT JOIN org_signatures o ON o.item=c.id AND n.kind IN ('reply','mention','quote')
-      WHERE recipient=@me AND n.id<@before
+      WHERE recipient=@me
       AND (n.actor IS NULL OR o.item IS NOT NULL OR (${visiblePerson}))
       AND (n.item IS NULL OR n.kind='mention' OR EXISTS (
         SELECT 1 FROM community_recipients r WHERE r.user_id=@me AND r.item=CASE
@@ -861,24 +855,56 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       AND (n.kind NOT IN ('like','repost') OR EXISTS(SELECT 1 FROM public_threads t WHERE t.id=c.id AND ${visibleToViewer("t").replaceAll("@u","@me")}))
       AND (n.item IS NULL OR (c.state='returned' AND n.kind='returned') OR
       (c.state='public' AND EXISTS(SELECT 1 FROM public_threads t WHERE t.id=coalesce(c.parent,c.id) AND ${visibleToViewer("t").replaceAll("@u", "@me")})))
+`;
+  const messageCategory = `CASE WHEN n.kind='follow' THEN 'follow'
+    WHEN n.kind='reply' THEN 'reply' WHEN n.kind IN ('like','mention','repost','quote') THEN 'social'
+    ELSE 'system' END`;
+  function inboxCategory(value: unknown) {
+    if (value == null || value === "all") return "all";
+    if (typeof value !== "string" || !["reply","follow","social","system"].includes(value)) fail("未知消息分类");
+    return value;
+  }
+  app.get("/api/community/unread", g.login, handle((req,res) => {
+    const me = uid(req);
+    if (!me) fail("请先登录",401);
+    const unread = all(`SELECT category,count(*) total,max(id) latest FROM (
+      SELECT n.id,${messageCategory} category
+      ${inboxSource} AND n.seen=0) GROUP BY category`, {me});
+    res.json({counts:Object.fromEntries(unread.map(r=>[r.category,r.total])),
+      lastFollow:unread.find(r=>r.category==="follow")?.latest ?? null});
+  }));
+  app.get(
+    "/api/community/inbox",
+    g.login,
+    handle((req, res) => {
+      const me = uid(req);
+      if (!me) fail("请先登录", 401);
+      const before = Number(req.query.before) || Number.MAX_SAFE_INTEGER;
+      const category = inboxCategory(req.query.category);
+      const items = all(
+        `SELECT n.id,n.kind,n.created,n.seen,CASE WHEN c.parent IS NOT NULL THEN c.id END replyId,CASE WHEN o.item IS NULL THEN n.actor END actor,coalesce(o.name,u.display_name) name,coalesce(c.parent,c.id) item,substr(c.text,1,60) excerpt
+      ${inboxSource} AND n.id<@before
+      AND (@category='all' OR ${messageCategory}=@category)
       ORDER BY n.id DESC LIMIT 101`,
-        { me, before },
+        { me, before, category },
       );
       res.json({ items: items.slice(0,100), next: items.length>100 ? items[99].id : null });
     }),
   );
-  app.post("/api/community/read", ...write, (req, res) => {
+  app.post("/api/community/read", ...write, handle((req, res) => {
     if (Number.isSafeInteger(req.body?.id)) {
       run("UPDATE inbox SET seen=1 WHERE recipient=? AND id=?",uid(req),req.body.id);
       return res.json({ok:true});
     }
+    const category = inboxCategory(req.body?.category);
     run(
-      "UPDATE inbox SET seen=1 WHERE recipient=? AND id<=?",
+      `UPDATE inbox AS n SET seen=1 WHERE recipient=? AND id<=? AND (?='all' OR ${messageCategory}=?)`,
       uid(req),
       Number(req.body?.through) || 0,
+      category, category,
     );
     res.json({ ok: true });
-  });
+  }));
   app.get("/api/community/blocked", g.login, (req, res) =>
     res.json(
       all(
@@ -965,13 +991,46 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
           pageCursor = focus + 1;
         }
       }
+      // Old clients still consume the flat feed. Resolve only visible edges so
+      // a removed or blocked parent never swallows its remaining replies.
+      let threadIds: string | undefined;
+      const totals = new Map<number,number>();
+      let focusRoot: number | undefined;
+      let pinnedRoot = 0;
+      if (mode === "comments" && req.query.threaded === "1") {
+        const branch = Number(req.query.branch || 0);
+        const focus = Number(req.query.focus || 0);
+        if (!Number.isSafeInteger(branch) || branch < 0 || (branch && focus)) fail("无效的回复分组");
+        const roots = new Map<number,number>();
+        const ids: number[] = [];
+        const edges = all(`SELECT c.id,l.replyTo FROM public_threads c LEFT JOIN thread_links l ON l.item=c.id
+          WHERE c.parent=@v AND ${visibleToViewer("c")} ORDER BY c.id`,{u,v});
+        for (const {id,replyTo} of edges) {
+          const root = roots.get(replyTo) ?? id;
+          roots.set(id,root);
+          if (root !== id) totals.set(root,(totals.get(root) ?? 0)+1);
+          if (branch ? root===branch && id!==root : id===root) ids.push(id);
+        }
+        if (!branch && sort === "relevant") {
+          const pin = one("SELECT item FROM pinned_comments WHERE parent=?",v);
+          pinnedRoot = roots.get(pin?.item) ?? 0;
+        }
+        if (branch && roots.get(branch)!==branch) fail("这条评论已不可见",404);
+        if (focus) {
+          focusRoot = roots.get(focus);
+          if (!focusRoot) fail("这条回复已不可见",404);
+          threadIds = JSON.stringify([focusRoot,focus]);
+          pageCursor = 0;
+          sort = "oldest";
+        } else threadIds = JSON.stringify(ids);
+        filters.comments += " AND c.id IN (SELECT value FROM json_each(@threadIds))";
+      }
       const mine = mode === "mine";
       const filter =
         (mine || mode === "comments" || mode === "replies" || mode === "item"
           ? ""
           : "parent IS NULL AND ") + filters[mode];
-      res.json({
-        ...(mode === "topics"
+      const page = mode === "topics"
           ? { items: [], next: null }
           : pageItems(filter, mine, {
               mode,
@@ -981,8 +1040,14 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
                 mode === "search" && req.query.q
                   ? clean(req.query.q).slice(0, 60)
                   : value,
-              cursor: pageCursor,
-            }, sort)),
+              cursor: pageCursor, threadIds, pinnedRoot,
+            }, sort);
+      if (threadIds) for (const item of page.items) {
+        Object.assign(item, { threadCount: totals.get(item.id) ?? 0,
+          nested: !!req.query.branch || (!!focusRoot && item.id !== focusRoot) });
+      }
+      res.json({
+        ...page,
         canPost: !!u && phone(u),
         writer: !!u && writer(u),
         topics: mode === "comments" || mode === "mine" ? [] : recentTopics(u),

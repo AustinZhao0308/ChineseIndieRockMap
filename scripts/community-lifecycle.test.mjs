@@ -523,3 +523,42 @@ test('web restores a broken reply draft and posts it exactly once without random
   assert.equal((await publish(3,payload)).id,result.id);
   assert.equal((await list(1,'comments',root.id)).filter(r=>r.text==='哈哈哈哈' && r.replyTo===comment.id).length,1);
 });
+
+test('inbox categories apply before paging, read receipts and unread badges agree',async t=>{
+  const {publish,act,call}=await fixture(t);
+  const root=await publish(1);
+  await act(2,'follow',1);
+  await publish(3,{parent:root.id});
+  await act(3,'like',root.id);
+  const unread=()=>call(1,'community/unread');
+  const first=await unread();
+  assert.deepEqual(first.counts,{follow:1,reply:1,social:1,system:1});
+  const follow=(await call(1,'community/inbox?category=follow')).items;
+  assert.deepEqual(follow.map(n=>n.id),[first.lastFollow]);
+  await call(1,'community/read',{category:'reply',through:999});
+  assert.deepEqual((await unread()).counts,{follow:1,social:1,system:1});
+  await call(1,'community/read',{category:'bad',through:999},400);
+  await act(1,'block',2);
+  assert.deepEqual((await unread()).counts,{social:1,system:1});
+  await call(1,'community/read',{through:999});
+  assert.deepEqual((await unread()).counts,{});
+});
+
+test('threaded replies preserve descendants, pagination, focus and blocked-parent visibility',async t=>{
+  const {publish,act,call}=await fixture(t);
+  const {id:parent}=await publish(1);
+  const root=await publish(2,{parent});
+  const a=await publish(3,{parent,replyTo:root.id});
+  const b=await publish(1,{parent,replyTo:a.id});
+  const thread=(suffix='',cursor=0)=>call(1,'community/list/comments/'+parent+'/'+cursor+'?threaded=1'+suffix);
+  const roots=await thread('&sort=relevant');
+  assert.deepEqual(roots.items.map(i=>[i.id,i.threadCount]),[[root.id,2]]);
+  assert.deepEqual((await thread('&focus='+b.id)).items.map(i=>[i.id,i.nested]),[[root.id,false],[b.id,true]]);
+  for(let i=0;i<30;i++)await publish(1,{parent,replyTo:a.id});
+  const q='&branch='+root.id+'&sort=oldest';
+  const page=await thread(q);
+  assert.equal(page.items.length,30);
+  assert.equal((await thread(q,page.next)).items.length,2);
+  await act(1,'block',2);
+  assert.deepEqual((await thread()).items.map(i=>[i.id,i.threadCount]),[[a.id,31]]);
+});
