@@ -155,7 +155,7 @@ export default function GenresPage({ resource }: { resource: Resource<BandRow[]>
       <div className="gx-main">
         {current ? <>
           <section className="gx-family" aria-label="风格介绍">
-            <div className="gx-heading"><h1>{current.name}</h1><span>{current.zh}</span></div>
+            <div key={current.slug} className="gx-heading"><h1>{current.name}</h1><span>{current.zh}</span></div>
             <Intro genre={current}/>
           </section>
           {resource.loading ? <p className="gx-empty delayed-status" role="status">正在加载乐队…</p>

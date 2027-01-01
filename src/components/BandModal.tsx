@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { Beer, Heart } from "lucide-react";
+import { CheerIcon } from "./CheerIcon";
 import { AnimatePresence } from "motion/react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { Band } from "../data";
@@ -107,7 +107,6 @@ function BandDetails({ band, onClose, onNext, cheers }: BandModalProps) {
   const { search } = useLocation();
   const embedded = new URLSearchParams(search).get("embed") === "ios";
   const hub = useResource<BandPageData>(!embedded && band?.dbId != null ? `/api/band-hubs/${band.dbId}` : null);
-  const Icon = embedded ? Heart : Beer;
   const hasCheered = Boolean(band?.viewerHasCheered);
   const title = band?.name_zh || band?.name;
 
@@ -128,15 +127,16 @@ function BandDetails({ band, onClose, onNext, cheers }: BandModalProps) {
                 type="button"
                 onClick={() => cheers.toggle(band)}
                 disabled={cheers.pending.has(band.dbId)}
+                aria-busy={cheers.pending.has(band.dbId)}
                 aria-pressed={hasCheered}
                 aria-label={embedded ? `${hasCheered ? "取消喜欢" : "喜欢"}「${title}」` : `${hasCheered ? "取消" : ""}为${title}干杯`}
-                className={`mb-1 inline-flex h-11 shrink-0 items-center gap-2 rounded-full border px-4 text-sm font-medium transition-colors disabled:opacity-60 ${
+                className={`cat-press mb-1 inline-flex h-11 shrink-0 items-center gap-2 rounded-full border px-4 text-sm font-medium transition-colors disabled:opacity-60 ${
                   hasCheered
                     ? 'border-[#ffb400]/60 bg-[#ffb400] text-black'
                     : 'border-white/25 bg-black/35 text-white hover:border-[#ffb400]/70 hover:text-[#ffd470]'
                 }`}
               >
-                <Icon size={17} fill={hasCheered ? 'currentColor' : 'none'} />
+                <CheerIcon key={band.dbId} size={17} embedded={embedded} selected={hasCheered} pending={cheers.pending.has(band.dbId)} />
                 <span>{band.cheerCount || 0}</span>
               </button>
             )}

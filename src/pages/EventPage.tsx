@@ -386,7 +386,7 @@ function EventContent({ event }: { event: EventDetail }) {
                 src={event.image_url}
                 alt={event.title}
                 onLoad={extractPosterColors}
-                className="absolute inset-0 block h-full w-full rounded-[1.35rem] object-contain shadow-[0_30px_100px_rgba(0,0,0,0.65)] border border-white/12 bg-black/30"
+                className="cat-zoom-target absolute inset-0 block h-full w-full rounded-[1.35rem] object-contain shadow-[0_30px_100px_rgba(0,0,0,0.65)] border border-white/12 bg-black/30"
                 referrerPolicy="no-referrer"
               />
             </div>}
@@ -541,7 +541,7 @@ function EventContent({ event }: { event: EventDetail }) {
                           type="button"
                           aria-pressed={isActive}
                           onClick={() => setActiveRecapKey(key)}
-                          className={`min-w-[8.5rem] rounded-2xl border px-4 py-3 text-left transition-colors md:min-w-[10rem] ${
+                          className={`cat-press min-w-[8.5rem] rounded-2xl border px-4 py-3 text-left transition-colors md:min-w-[10rem] ${
                             isActive
                               ? "border-white/25 bg-white/16 text-white"
                               : "border-white/10 bg-white/[0.06] text-white/62 hover:bg-white/[0.1]"
@@ -558,7 +558,7 @@ function EventContent({ event }: { event: EventDetail }) {
                 </div>
 
                 <div className="mt-9">
-                  <div className="mb-5">
+                  <div className="cat-count mb-5" key={activeRecap.key}>
                     <p className="text-sm text-white/50">{activeRecapStop.venue?.name_zh || activeRecapStop.venue?.name}</p>
                     {multiple && <h3 className="mt-1 text-2xl md:text-4xl font-serif">{activeRecapStop.label}回顾</h3>}
                   </div>

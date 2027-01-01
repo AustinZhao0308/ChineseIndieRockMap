@@ -32,14 +32,26 @@ const MapSubmissionPage = loadPage(() => import("./pages/MapSubmissionPage"));
 const BandLandingPage = loadPage(() => import("./pages/MusicPages").then(module => ({ default: module.BandLandingPage })));
 const ReleaseLandingPage = loadPage(() => import("./pages/MusicPages").then(module => ({ default: module.ReleaseLandingPage })));
 
-class RouteBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+class RouteBoundary extends Component<{ children: ReactNode; path: string }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
+  componentDidUpdate(prev: { path: string }, state: { failed: boolean }) {
+    if (state.failed && prev.path !== this.props.path) this.setState({ failed: false });
+  }
   render() {
     return this.state.failed
       ? <div role="alert" className="pt-28 text-center">页面加载失败。<button className="underline" onClick={() => window.location.reload()}>重新加载</button></div>
       : this.props.children;
   }
+}
+
+// Keep tab bars mounted across sibling routes only. A different profile,
+// thread or search still starts with fresh component state.
+function routeScope(path: string) {
+  if (matchPath("/genres/:genre?", path)) return "/genres";
+  if (/^\/community(?:\/(?:latest|following|articles|topics))?\/?$/.test(path)) return "/community";
+  const profile = path.match(/^\/community\/(?:profile|originals|replies|authored|shares)\/(\d+)\/?$/);
+  return profile ? "/community/profile/" + profile[1] : path;
 }
 
 export default function App() {
@@ -67,7 +79,7 @@ function Shell() {
     <SessionProvider verify={!isEmbedded || location.pathname.startsWith("/admin") || location.pathname === "/label-workspace"}>
       {!isEmbedded && !isReleaseShare && <SiteNav />}
       <ArtworkViewer/>
-      <RouteBoundary key={matchPath("/genres/:genre?", location.pathname) ? "/genres" : location.pathname}>
+      <RouteBoundary key={routeScope(location.pathname)} path={location.pathname}>
         <AppRoutes />
       </RouteBoundary>
     </SessionProvider>
@@ -123,7 +135,7 @@ function AppRoutes() {
       <Route path="/" element={<MapRoute />} />
       <Route path="/account" element={<AccountSettings />} />
       <Route path="/shop/:section?" element={<Shop key={appToken} />} />
-      <Route path="/community/:mode?/:value?" element={<Community />} />
+      <Route path="/community/:mode?/:value?" element={<Community key={appToken} />} />
       <Route path="/studio" element={<Workspace />} />
       <Route path="/studio/new" element={<Workspace><ContentEditorPage studio /></Workspace>} />
       <Route path="/studio/:id/edit" element={<Workspace><ContentEditorPage studio /></Workspace>} />

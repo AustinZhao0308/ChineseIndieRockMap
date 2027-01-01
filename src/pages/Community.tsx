@@ -1,9 +1,11 @@
 import { useState, useRef, useEffect } from "react";
-import { Interactions } from "./CommunityInteractions";
+import { Interactions, type Publication } from "./CommunityInteractions";
+import "./community-motion.css";
 import {recordView} from "../lib/recordView";
 import { viewArtwork, viewInlineArtwork } from "../components/ArtworkViewer";
 import {
   HubBar,
+  CommunityTabs,
   Inbox,
   Blocked,
   People,
@@ -151,7 +153,7 @@ function Entry({
   detail?: boolean;
   root?: Item;
   refresh: () => void;
-  onReply?: (publishedId?: number) => void;
+  onReply?: (result?: Publication) => void;
 }) {
   const comment = !!root;
   const thread = comment || detail;
@@ -202,7 +204,7 @@ function Entry({
       ref={row}
       id={comment ? "reply-" + i.id : undefined}
       className={
-        (highlighted ? "bg-orange-400/10 " : "") +
+        (highlighted ? "community-target bg-orange-400/10 " : "") +
         "grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 border-b border-white/[.09] [overflow-wrap:anywhere] " +
         (comment ? "pt-3.5 pb-0.5" : detail ? "pt-3 pb-1.5" : "pt-5 pb-3 sm:gap-x-4")
       }
@@ -412,7 +414,7 @@ function ThreadReplies({ root, focus, cursor, onReply }: {
   root: Item;
   focus: number;
   cursor: number;
-  onReply: (publishedId?: number) => void;
+  onReply: (result?: Publication) => void;
 }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -445,7 +447,7 @@ function ThreadReplies({ root, focus, cursor, onReply }: {
         )}
         <h2 className="text-[13px] tabular-nums text-stone-400">{root.comments} 条回复</h2>
       </div>}
-      <Pages onReply={onReply} focus={focus} key={[root.id, order, focus, cursor].join(":")}
+      <Pages onReply={onReply} focus={focus} key={[root.id, order, focus, cursor, location.state?.publishedReply].join(":")}
         mode="comments" id={root.id} initial={cursor} order={order} root={root}/>
     </>
   );
@@ -508,14 +510,14 @@ export default function Community() {
     <Navigate replace state={location.state}
       to={"/community/item/" + target.parent + "?focus=" + target.id} />
   );
-  function reload(publishedId?: number) {
-    if (detail && typeof publishedId === "number") {
+  function reload(result?: Publication) {
+    if (detail && result?.reply) {
       // Bring the new reply into view even on a large or ranked thread.
       const params = new URLSearchParams(fullThread(location.search).search);
       params.set("sort", "latest");
-      navigate({search: params.toString()}, {replace: true, state: {...location.state, publishedReply: publishedId}});
-    } else if (focus || (detail && cursor)) navigate(fullThread(location.search), { replace: true, state: location.state });
-    if (mode === "mine") feed.refresh();
+      navigate({search: params.toString()}, {replace: true, state: {...location.state, publishedReply: result.id}});
+    } else if (!result && detail && (focus || cursor)) navigate(fullThread(location.search), { replace: true, state: location.state });
+    if (result || mode === "mine") feed.refresh();
     else feed.retry();
   }
   const tabs = [
@@ -539,7 +541,11 @@ export default function Community() {
       {feed.value && !feed.value.topics.length && "暂无话题"}
     </div>
   );
-  const sideTopics = !detail && mode !== "topics" && !!feed.value?.topics.length;
+  const feedTab = tabs.some(([key]) => key === mode);
+  // Reserve the desktop column before data arrives, including the topics
+  // tab. Otherwise the entire header jumps sideways during every switch.
+  const sideColumn = !detail && !special && mode !== "mine";
+  const sideTopics = sideColumn && mode !== "topics" && !!feed.value?.topics.length;
   const download = import.meta.env.VITE_CATBEER_APP_URL;
   return (
     <main className={"min-h-dvh bg-[#0e0c0b] text-white " + (detail
@@ -548,7 +554,7 @@ export default function Community() {
       <div
         className={
           "mx-auto grid items-start gap-10 px-4 " +
-          (sideTopics
+          (sideColumn
             ? "max-w-[724px] lg:max-w-5xl lg:grid-cols-[minmax(0,1fr)_244px]"
             : "max-w-[724px]")
         }
@@ -564,24 +570,21 @@ export default function Community() {
             </div>
           </header>}
           <div className={"sm:rounded-2xl sm:border sm:border-white/10 sm:bg-[#171412] sm:px-6" + (detail ? " sm:pb-6" : "")}>
-            {tabs.some(([k]) => k === mode) ? (
-              <nav className="flex gap-8 border-b border-white/10 sm:gap-10">
-                {tabs.map(([key, label]) => (
+            {feedTab ? (
+              <CommunityTabs label="社区内容" tabs={tabs} active={mode}
+                render={(key, label, selected) => (
                   <Link
-                    aria-current={key === mode ? "page" : undefined}
+                    aria-current={selected ? "page" : undefined}
                     key={key}
                     className={
-                      "border-b-2 py-3.5 text-center font-semibold transition-colors hover:text-white " +
-                      (key === mode
-                        ? "border-orange-400"
-                        : "border-transparent text-white/50")
+                      "py-3.5 text-center font-semibold transition-colors hover:text-white " +
+                      (selected ? "" : "text-white/50")
                     }
                     to={"/community/" + key}
                   >
                     {label}
                   </Link>
-                ))}
-              </nav>
+                )} />
             ) : detail ? (
               <header className="grid h-12 grid-cols-[1fr_auto_1fr] items-center sm:h-14">
                 {location.state?.fromFeed ? (
@@ -637,6 +640,11 @@ export default function Community() {
                   <p role="status" className="text-sm text-orange-200">刷新失败，正在显示上次结果。请稍后重试。</p>}
               </>
             )}
+            {feed.refreshError && mode !== "mine" && (
+              <button type="button" onClick={feed.refresh} className="py-2 text-sm text-orange-200">
+                刷新失败，点击重试
+              </button>
+            )}
             {special ? (
               mode === "blocked" ? (
                 <Blocked />
@@ -646,7 +654,7 @@ export default function Community() {
                 <People key={mode + value} mode={mode} id={value} />
               )
             ) : feed.loading ? (
-              "加载中…"
+              <p role="status" className="delayed-status py-8 text-center text-sm text-stone-400">加载中…</p>
             ) : (
               feed.error ||
               (mode === "topics" ? (
@@ -749,7 +757,7 @@ function OrgHeader({
 }) {
   const { appToken } = useSession();
   const url = "/api/community/organizations/" + kind + "/" + Number(id);
-  const { value: o, error, retry } = useResource<Org>(url, appToken);
+  const { value: o, error, refresh, refreshing, refreshError } = useResource<Org>(url, appToken);
   const [busy, setBusy] = useState(false),
     [problem, setProblem] = useState("");
   if (!o) return <p>{error || "加载中…"}</p>;
@@ -766,7 +774,7 @@ function OrgHeader({
         body: JSON.stringify({ following: !o?.following }),
       });
       if (!r.ok) throw Error();
-      retry();
+      refresh();
     } catch {
       setProblem("关注状态更新失败，请重试");
     } finally {
@@ -786,8 +794,9 @@ function OrgHeader({
         </div>
         {appToken ? (
           <button
-            className="shrink-0 rounded-full border border-orange-300/40 px-5 py-2 text-sm text-orange-200"
-            disabled={busy}
+            className="community-follow shrink-0 rounded-full border border-orange-300/40 px-5 py-2 text-sm text-orange-200"
+            aria-pressed={!!o.following}
+            disabled={busy || refreshing}
             onClick={toggle}
           >
             {o.following ? "已关注" : "关注"}
@@ -799,6 +808,7 @@ function OrgHeader({
         )}
       </div>
       {problem && <p role="alert">{problem}</p>}
+      {refreshError && <button className="text-sm" onClick={refresh}>刷新失败，点击重试</button>}
       {!embedded && (
         <nav className="flex gap-5 mt-5 text-sm">
           <Link
@@ -836,7 +846,7 @@ function Pages({
   focus?: number;
   root?: Item;
   order?: ReplyOrder;
-  onReply?: (publishedId?: number) => void;
+  onReply?: (result?: Publication) => void;
 }) {
   const { appToken } = useSession();
   const [cursor, move] = useState(initial);
@@ -931,24 +941,16 @@ export function OrganizationSections({
   if (!id) return <>{children}</>;
   return (
     <>
-      <nav
-        className="my-4 flex gap-5 border-b border-current/15 text-sm"
-        aria-label="主页内容"
-      >
-        {[
+      <div className="my-4 max-w-md text-sm">
+        <CommunityTabs label="主页内容" active={section} tabs={[
           ["", "资料与演出"],
           ["org" + kind, "官方动态"],
           ...(kind === "band" ? [["band", "乐迷讨论"]] : []),
-        ].map(([mode, label]) => (
+        ]} render={(mode, label, selected) => (
           <button
             key={mode}
-            aria-pressed={section === mode}
-            className={
-              "py-3 border-b-2 " +
-              (section === mode
-                ? "border-orange-500 font-bold"
-                : "opacity-65 border-transparent")
-            }
+            aria-pressed={selected}
+            className={"py-3 transition-opacity " + (selected ? "font-bold" : "opacity-65")}
             onClick={() => {
               const next = new URLSearchParams(params);
               if (mode) next.set("section", mode);
@@ -959,8 +961,8 @@ export function OrganizationSections({
           >
             {label}
           </button>
-        ))}
-      </nav>
+        )} />
+      </div>
       {!section ? (
         children
       ) : (

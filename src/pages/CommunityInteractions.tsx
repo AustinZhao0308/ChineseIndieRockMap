@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Bookmark,
@@ -31,6 +31,7 @@ import type { Item } from "./Community";
 
 type ComposeMode = "reply" | "repost";
 type ActionKind = "like" | "save" | "repost";
+export type Publication = { id: number; reply: boolean };
 
 const compactCount = new Intl.NumberFormat("zh-CN", {
   notation: "compact",
@@ -47,13 +48,24 @@ export function Interactions({
 }: {
   item: Item;
   detail: boolean;
-  onReply?: (publishedId?: number) => void;
+  onReply?: (result?: Publication) => void;
 }) {
   const { appToken, user } = useSession();
   const navigate = useNavigate();
   const location = useLocation();
-  const [i, setItem] = useState(item);
-  const [busy, setBusy] = useState(false);
+  const actions = useRef<HTMLDivElement>(null);
+  // Keep incoming reply counts live even when a row remains mounted during refresh.
+  const [changes, setChanges] = useState<Partial<Pick<Item, "liked" | "likes" | "saved" | "reposted" | "reposts">>>({});
+  const i = { ...item, ...changes };
+  const [pending, setPending] = useState<ActionKind | "publish">();
+  const busy = !!pending;
+  const [confirmed, confirmAction] = useState<ActionKind>();
+  const [posted, setPosted] = useState<Publication>();
+  useEffect(() => {
+    if (!posted) return;
+    const timer = window.setTimeout(() => setPosted(undefined), 3000);
+    return () => window.clearTimeout(timer);
+  }, [posted]);
   const [message, setMessage] = useState("");
   const [mode, setMode] = useState<ComposeMode | null>(null);
   const [text, setText] = useState("");
@@ -93,6 +105,7 @@ export function Interactions({
   }
   function open(next: ComposeMode, shortcut?: "image" | "expand") {
     if (busy || !signedIn()) return;
+    setPosted(undefined);
     setMode(next);
     setMessage("");
     const draft = readDraft(draftKey(next));
@@ -158,7 +171,9 @@ export function Interactions({
   }
   async function submit(kind?: ActionKind) {
     if (busy || compressing || (mode && conflict) || !signedIn()) return;
-    setBusy(true);
+    setPending(kind ?? "publish");
+    confirmAction(undefined);
+    setPosted(undefined);
     setMessage("");
     const enabled =
       kind === "like" ? !i.liked : kind === "save" ? !i.saved : !i.reposted;
@@ -179,6 +194,7 @@ export function Interactions({
                 : { quote: i.id }),
             },
             (uncertain, conflict) => {
+              if (!actions.current) return;
               lock(uncertain);
               setConflict(conflict ?? "");
               writeDraft(draftKey(mode!), {
@@ -190,29 +206,36 @@ export function Interactions({
               });
             },
           );
+      // A browser Back or account change can remove the row during submission.
+      // Do not navigate back to an old thread or overwrite a newer draft.
+      if (!actions.current) return;
       if (mode) {
         writeDraft(draftKey(mode));
         attach(undefined);
       }
       dialog.current?.close();
-      if (kind === "like") setItem({ ...i, liked: enabled, likes: data.count });
+      if (kind && enabled) confirmAction(kind);
+      if (kind === "like") setChanges({ ...changes, liked: enabled, likes: data.count });
       else if (kind === "save") {
-        setItem({ ...i, saved: enabled });
+        setChanges({ ...changes, saved: enabled });
         if (!enabled && location.pathname === "/community/saved") onReply?.();
       } else if (kind === "repost")
-        setItem({ ...i, reposted: enabled, reposts: data.count });
+        setChanges({ ...changes, reposted: enabled, reposts: data.count });
       else if (data.state !== "public")
         setMessage(data.state === "pending" ? "内容审核中" : "内容未通过审核");
-      else if (onReply) onReply(reply ? data.id : undefined);
-      else setMessage(reply ? "已回复" : "已发布引用");
+      else {
+        const result = { id: data.id, reply };
+        if (!reply || !location.pathname.startsWith("/community/item/")) setPosted(result);
+        onReply?.(result);
+      }
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "操作失败，请重试");
     } finally {
-      setBusy(false);
+      setPending(undefined);
     }
   }
   const note = message && (
-    <p role="status" className="text-sm text-orange-200">
+    <p role="status" className="community-notice text-sm text-orange-200">
       {message}
       {message.includes("审核") && (
         <Link to="/community/mine" className="ml-2 underline">
@@ -224,8 +247,9 @@ export function Interactions({
   return (
     <>
       <div
+        ref={actions}
         className={
-          "flex flex-wrap items-center tabular-nums [&_button]:inline-flex [&_button]:min-h-11 [&_button]:min-w-10 [&_button]:items-center [&_button]:gap-1.5 [&_button:hover]:text-orange-200 " +
+          "community-actions flex flex-wrap items-center tabular-nums [&_button]:inline-flex [&_button]:min-h-11 [&_button]:min-w-10 [&_button]:items-center [&_button]:gap-1.5 " +
           (detail
             ? "mt-1 gap-x-3 text-sm text-stone-300 sm:gap-x-4 [&_svg]:size-[21px]"
             : "text-xs text-stone-400 sm:gap-x-2 [&_svg]:size-[18px] " +
@@ -236,6 +260,8 @@ export function Interactions({
           disabled={busy}
           aria-label={i.liked ? "取消赞" : "点赞"}
           aria-pressed={i.liked}
+          aria-busy={pending === "like"}
+          data-confirmed={confirmed === "like"}
           className={i.liked ? "text-red-400" : ""}
           onClick={() => submit("like")}
         >
@@ -257,6 +283,8 @@ export function Interactions({
               disabled={busy}
               aria-label="转发"
               aria-pressed={i.reposted}
+              aria-busy={pending === "repost"}
+              data-confirmed={confirmed === "repost"}
               className={i.reposted ? "text-orange-400" : ""}
               onClick={() => open("repost")}
             >
@@ -272,6 +300,8 @@ export function Interactions({
               }
               aria-label={i.saved ? "取消收藏" : "收藏"}
               aria-pressed={i.saved}
+              aria-busy={pending === "save"}
+              data-confirmed={confirmed === "save"}
               onClick={() => submit("save")}
             >
               <Bookmark fill={i.saved ? "currentColor" : "none"} />
@@ -279,6 +309,11 @@ export function Interactions({
           </>
         )}
       </div>
+      {posted && (
+        <span role="status" className="community-notice pointer-events-none fixed inset-x-0 top-[calc(4.5rem+env(safe-area-inset-top))] z-30 mx-auto w-fit rounded-full border border-orange-300/20 bg-[#302e2d] px-4 py-2 text-sm text-orange-100 shadow-lg">
+          {posted.reply ? "已回复" : "已发布引用"}
+        </span>
+      )}
       {!detail && !mode && note}
       {detail && (
         <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 mx-auto max-w-[44rem] bg-gradient-to-t from-[#0e0c0b] via-[#0e0c0b]/90 to-transparent px-3 pt-6 pb-[calc(env(safe-area-inset-bottom)+0.875rem)] sm:px-6 sm:pb-6">
@@ -341,6 +376,7 @@ export function Interactions({
       )}
       {mode && (
         <dialog
+          data-community-composer
           ref={dialog}
           onClose={() => {
             setMode(null);

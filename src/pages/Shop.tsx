@@ -1,6 +1,7 @@
 import ShopAddresses from "./ShopAddresses";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Bell, Check, ChevronRight, Gift, ReceiptText, Store } from "lucide-react";
+import { useSelectionMarker } from "../hooks/useSelectionMarker";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { SessionStatus, useSession } from "../hooks/useSession";
 import { BottleCap } from "../components/BottleCap";
@@ -37,6 +38,7 @@ export default function Shop() {
 function Catalog({ token, userId, section }: { token: string; userId: number; section?: string }) {
   const { value: catalog, error, refreshError, refresh, loading } = useCapResource<CapShop>("", token);
   const [filter, setFilter] = useState("全部");
+  const marker = useSelectionMarker();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -89,8 +91,9 @@ function Catalog({ token, userId, section }: { token: string; userId: number; se
         <Balance token={token} shop={shop} refresh={refresh} />
         <nav className="my-4 flex gap-5 border-b border-white/10 text-sm sm:my-5 sm:gap-8 sm:text-base" aria-label="商品分类">
           {labels.map(label => <button key={label} onClick={() => setFilter(label)} aria-pressed={label === filter}
-            className="-mb-px min-h-12 border-b-2 border-transparent text-white/60 hover:text-white aria-pressed:border-orange-400 aria-pressed:font-semibold aria-pressed:text-white">
+            className="relative -mb-px min-h-12 font-semibold text-white/60 hover:text-white aria-pressed:text-white motion-safe:transition-colors">
             {label}
+            {label === filter && <span ref={marker} aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-orange-400" />}
           </button>)}
         </nav>
         <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 sm:gap-6">
@@ -109,9 +112,9 @@ function Catalog({ token, userId, section }: { token: string; userId: number; se
 
 function Product({ item, open }: { item: CapProduct; open: () => void }) {
   const stock = item.variants.reduce((total, v) => total + v.stock, 0);
-  return <button onClick={open} className="group flex min-w-0 flex-col items-stretch rounded-xl text-left wrap-anywhere">
+  return <button onClick={open} className="cap-press group flex min-w-0 flex-col items-stretch rounded-xl text-left wrap-anywhere">
     <div className="relative mb-3 aspect-square w-full overflow-hidden rounded-xl bg-white/5">
-      <div className="size-full transition-transform duration-300 group-hover:scale-[1.035]">
+      <div className="size-full motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-[1.035]">
         <ShopPicture item={item} />
       </div>
       {!item.image && !item.show?.image && <span className="absolute right-2 bottom-2 rounded bg-black/55 px-1.5 py-0.5 text-[10px] text-white">示意图</span>}
@@ -129,7 +132,7 @@ function Product({ item, open }: { item: CapProduct; open: () => void }) {
 function Balance({ shop, token, refresh }: { shop: CapShop; token: string; refresh: () => void }) {
   const { days, signed, rules } = shop;
   const progress = days && signed && days % 7 === 0 ? 7 : days % 7;
-  return <section className="rounded-2xl border border-orange-200/15 bg-[linear-gradient(105deg,#362618,#201b16_60%,#201b16)] px-4 py-4 sm:px-6 sm:py-4">
+  return <section className="cap-wallet rounded-2xl border border-orange-200/15 bg-[linear-gradient(105deg,#362618,#201b16_60%,#201b16)] px-4 py-4 sm:px-6 sm:py-4">
     <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-5 sm:grid-cols-[1fr_minmax(200px,1.4fr)_auto] sm:gap-8">
       <Link to="/shop/ledger" className="flex items-center gap-2 sm:gap-3">
           <BottleCap size={58} />
@@ -147,7 +150,7 @@ function Balance({ shop, token, refresh }: { shop: CapShop; token: string; refre
         </div>
         {!!rules.bonus && <ol className="flex items-center justify-between" aria-label={"本轮已签到 " + progress + " 天"}>
           {Array.from({length:7}, (_, i) => <li key={i} aria-hidden className="flex flex-1 items-center last:flex-none">
-            <span className={"grid size-6 place-items-center rounded-full text-xs " +
+            <span className={"grid size-6 place-items-center rounded-full text-xs motion-safe:transition-colors motion-safe:duration-200 " +
               (i < progress ? "bg-orange-300 text-stone-900" : "border border-orange-100/20 text-orange-100/65")}>
               {i < progress ? <Check size={14} /> : i === 6 ? <Gift size={13} /> : i + 1}
             </span>
@@ -200,8 +203,8 @@ function Alerts({ shop, token, refresh }: { shop: CapShop; token: string; refres
         <p className="mt-1 text-sm text-white/60">有新赠票时，在猫啤商店里提醒我。</p>
       </div>
       <button type="button" role="switch" aria-label="关注乐队的赠票上新" disabled={pending} aria-checked={shop.reminders} onClick={toggle}
-        className="grid h-7 w-12 shrink-0 items-center rounded-full bg-stone-600 px-1 aria-checked:justify-items-end aria-checked:bg-orange-400">
-        <span className="size-5 rounded-full bg-white" />
+        className="group grid h-7 w-12 shrink-0 items-center rounded-full bg-stone-600 px-1 aria-checked:bg-orange-400 motion-safe:transition-colors">
+        <span className="size-5 rounded-full bg-white group-aria-checked:translate-x-5 motion-safe:transition-transform motion-safe:duration-200" />
       </button>
     </div>
     {error && <p role="alert" className="pt-3 text-orange-200">{error}</p>}

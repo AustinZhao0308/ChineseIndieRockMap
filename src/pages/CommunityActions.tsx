@@ -184,6 +184,7 @@ export function More({
         reason,
         kind === "delete" ? i.state ?? "public" : undefined,
       );
+      if (!menu.current) return;
       if (kind === "report") {
         showReport(false);
         setNotice("已提交举报");

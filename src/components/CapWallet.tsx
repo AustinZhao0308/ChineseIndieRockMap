@@ -5,6 +5,7 @@ import { useResource } from "../hooks/useResource";
 import type { CapBadge, CapSummary } from "../lib/caps";
 import { capRequest } from "../lib/capRequest";
 import { BottleCap } from "./BottleCap";
+import "./CapMotion.css";
 
 export function useCapResource<T>(path: string, token: string) {
   const resource = useResource<T>("/api/caps" + path, token);
@@ -63,7 +64,8 @@ export function CheckIn({ token, summary, refresh, compact = false }: {
   const done = signed || earned !== undefined;
   return <>
     {!verified && !suspended ? <BindCapPhone className={style}>绑定手机号</BindCapPhone> :
-      <button className={style} disabled={busy || done || suspended} onClick={checkIn}>
+      <button className={"cap-press " + style} disabled={busy || done || suspended} onClick={checkIn}
+        data-cap-award={(earned ?? 0) > 0 || undefined} aria-live="polite">
         {suspended ? "已暂停" : busy ? "签到中…" : done
           ? <><Check size={15} aria-hidden />已签到{earned ? " +" + earned : ""}</>
           : compact ? "签到" : "签到 +" + (rules.daily + (days % 7 === 6 ? rules.bonus : 0))}
@@ -74,7 +76,7 @@ export function CheckIn({ token, summary, refresh, compact = false }: {
 
 export function ProfileWallet({ token }: { token: string }) {
   const { value, refresh, error } = useCapResource<CapSummary>("/summary", token);
-  return <div className="flex min-h-14 flex-wrap items-center gap-x-1 border-y border-white/10 py-2 text-sm">
+  return <div className="cap-wallet flex min-h-14 flex-wrap items-center gap-x-1 border-y border-white/10 py-2 text-sm">
     <Link to="/shop/ledger" className="mr-auto inline-flex min-h-10 items-center gap-1.5 hover:text-orange-200">
       <BottleCap size={29} />
       {error ? "瓶盖明细" : <><span className="sr-only">瓶盖余额</span><b className="text-base tabular-nums">{value?.balance ?? "—"}</b> 瓶盖</>}
@@ -89,7 +91,7 @@ export function ProfileWallet({ token }: { token: string }) {
 
 export function BadgeList({ badges }: { badges: CapBadge[] }) {
   return <ul className="grid grid-cols-2 gap-3 py-2 sm:grid-cols-3">
-    {badges.map(badge => <li key={badge.id} className="flex flex-col items-center gap-1 rounded-xl bg-white/5 px-3 py-5 text-center">
+    {badges.map(badge => <li key={badge.id} className="cap-badge flex flex-col items-center gap-1 rounded-xl bg-white/5 px-3 py-5 text-center">
       <BottleCap size={86} image={badge.image} />
       <strong className="mt-2 text-sm wrap-anywhere">{badge.name}</strong>
       <span className="text-xs leading-5 wrap-anywhere text-white/65">{badge.description}</span>

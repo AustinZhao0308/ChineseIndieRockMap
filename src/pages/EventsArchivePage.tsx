@@ -1,6 +1,6 @@
 import ProgressiveRows from "../components/ProgressiveRows";
 import { useNearbyImages } from "../hooks/useNearbyImages";
-import { useDeferredValue, useMemo } from "react";
+import { useDeferredValue, useMemo, type CSSProperties } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, CalendarDays, ChevronDown, MapPin, Search, Tags } from "lucide-react";
 import { normalizeSearch, useCatalogSearch } from "../hooks/useCatalogSearch";
@@ -91,7 +91,7 @@ export default function EventsArchivePage({ resource }: { resource: Resource<{ e
               <h1 className="mt-2 text-[clamp(2rem,4vw,3.8rem)] leading-tight font-serif tracking-normal">演出档案</h1>
             </div>
             <div className="flex min-h-11 flex-wrap items-center gap-4 text-sm">
-              <span role="status" className="tabular-nums text-white/70">{filteredEvents.length} / {events.length} 场演出</span>
+              <span role="status" className="tabular-nums text-white/70"><span className="cat-count inline-block" key={filteredEvents.length}>{filteredEvents.length}</span> / {events.length} 场演出</span>
               {(query || status !== "all" || labelId !== "all" || year !== "all") && (
                 <button type="button" onClick={() => clear(["status", "label", "year"])} className="min-h-11 text-[#ffb18a] hover:underline">清空筛选</button>
               )}
@@ -156,8 +156,8 @@ export default function EventsArchivePage({ resource }: { resource: Resource<{ e
                         <article key={event.id} className="group mx-auto flex w-full max-w-[292px] flex-col md:max-w-[178px] xl:max-w-[190px]">
                           <Link
                             to={getEventPath(event)}
-                            className="relative block origin-center transition-transform duration-300 ease-out group-hover:-translate-y-1.5 group-hover:rotate-0"
-                            style={{ transform: `rotate(${rotate}deg)` }}
+                            className="cat-poster-link relative block origin-center"
+                            style={{ "--paper-angle": `${rotate}deg` } as CSSProperties}
                           >
                             <span className="absolute -top-3 left-1/2 z-20 h-6 w-20 -translate-x-1/2 bg-[#d6c6a0]/75 shadow-[0_2px_8px_rgba(0,0,0,0.25)] backdrop-blur-[1px]" />
                             <span className="absolute inset-0 translate-x-2.5 translate-y-3 rounded-sm bg-black/65 blur-[3px]" />

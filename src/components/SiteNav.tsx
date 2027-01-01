@@ -1,8 +1,10 @@
 import { Avatar, AvatarEditor } from "./AccountAvatar";
 import * as navImages from "../lib/navImages";
+import "./BrowseMotion.css";
+import { useSelectionMarker } from "../hooks/useSelectionMarker";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Menu, X, SquarePen, ChevronDown, Camera, BadgeCheck, LayoutDashboard, LogOut, Smartphone, ChevronRight } from "lucide-react";
+import { Menu, X, SquarePen, ChevronDown, Camera, BadgeCheck, LayoutDashboard, LogOut, Smartphone, ChevronRight, ShoppingBag } from "lucide-react";
 
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { changeSession, useSession } from "../hooks/useSession";
@@ -17,6 +19,7 @@ const baseNavItems = [
 
 export default function SiteNav() {
   const { pathname } = useLocation();
+  const marker = useSelectionMarker();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   useBodyScrollLock(isMenuOpen);
@@ -110,7 +113,7 @@ export default function SiteNav() {
                 aria-current={item.match(pathname) ? "page" : undefined}
                 className="relative whitespace-nowrap py-2 text-[13px] font-semibold text-white/55 transition-colors hover:text-white aria-[current=page]:text-white">
                 {item.label}
-                {item.match(pathname) && <span className="absolute inset-x-0 -bottom-2.5 mx-auto h-px max-w-9 bg-[#ff832e]" />}
+                {item.match(pathname) && <span aria-hidden ref={marker} className="cat-nav-marker" />}
               </Link>
             ))}
             {retryAccount}
@@ -124,7 +127,7 @@ export default function SiteNav() {
           )}
           <button ref={toggle} type="button" aria-controls="site-menu" aria-expanded={isMenuOpen}
             onClick={() => setIsMenuOpen(open => !open)}
-            className={`flex h-9 min-w-9 items-center justify-center gap-2 text-white/85 hover:text-white lg:border-l lg:border-white/10 lg:pl-4 ${user ? "" : "lg:hidden"}`}>
+            className={`cat-press flex h-9 min-w-9 items-center justify-center gap-2 text-white/85 hover:text-white lg:border-l lg:border-white/10 lg:pl-4 ${user ? "" : "lg:hidden"}`}>
             <span className="lg:hidden">
               <span className="sr-only">{isMenuOpen ? "关闭导航菜单" : "打开导航菜单"}</span>
               {isMenuOpen ? <X size={21} /> : <Menu size={22} />}
@@ -133,7 +136,7 @@ export default function SiteNav() {
               {account}
               <span className="sr-only">账户菜单</span>
               <span className="hidden max-w-28 truncate text-sm font-medium min-[1150px]:block">{displayName}</span>
-              <ChevronDown size={14} className={isMenuOpen ? "rotate-180" : ""} />
+              <ChevronDown size={14} className={`cat-menu-arrow ${isMenuOpen ? "rotate-180" : ""}`} />
             </span>}
           </button>
         </div>
@@ -169,6 +172,9 @@ export default function SiteNav() {
                   </Link>
                 )}
                 {personal && <>
+                  <Link className={row} onClick={close} to="/shop" aria-current={pathname.startsWith("/shop") ? "page" : undefined}>
+                    <ShoppingBag size={17} />猫啤商店
+                  </Link>
                   <button className={row} onClick={() => {close(); setEditingAvatar(true)}}><Camera size={17} />编辑头像</button>
                   <Link className={row} onClick={close} to="/account"><Smartphone size={17} />账号与登录</Link>
                 </>}

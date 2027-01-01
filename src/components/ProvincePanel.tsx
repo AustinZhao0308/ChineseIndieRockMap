@@ -1,7 +1,8 @@
+import { CheerIcon } from "./CheerIcon";
 import { categories, thumbnail } from "../lib/mapDirectory";
 import { useNearbyImages } from "../hooks/useNearbyImages";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { X, MapPin, Building2, Users, Mic2, Coffee, DollarSign, Beer, Heart, Search } from "lucide-react";
+import { X, MapPin, Building2, Users, Mic2, Coffee, DollarSign, Search } from "lucide-react";
 import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 import { Province, Band, Venue, RehearsalRoom, Spot } from "../data";
 
@@ -50,7 +51,6 @@ const DirectoryRow = memo(function DirectoryRow({
   };
   const band = "genre" in item ? item : null;
   const title = item.name_zh || item.name;
-  const Icon = embedded ? Heart : Beer;
   const PlaceIcon = "priceInfo" in item ? Mic2 : "type" in item ? Coffee : Building2;
   const color = "priceInfo" in item ? "text-purple-400" : "type" in item ? "text-yellow-400" : "text-[#ff4e00]";
   const tag = band?.genre || ("type" in item ? item.type : "");
@@ -94,13 +94,13 @@ const DirectoryRow = memo(function DirectoryRow({
                 event.stopPropagation();
                 onBandCheer(band);
               }}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-xs transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#ffd470] ${
+              className={`cat-press inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-xs transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#ffd470] ${
                 band.viewerHasCheered
                   ? 'border-[#ffb400]/60 bg-[#ffb400] text-black'
                   : 'border-[#ffb400]/25 bg-black/50 text-[#ffd470] hover:border-[#ffb400]/70 hover:bg-black/75'
               }`}
             >
-              <Icon size={13} fill={band.viewerHasCheered ? 'currentColor' : 'none'} />
+              <CheerIcon size={13} embedded={embedded} selected={!!band.viewerHasCheered} pending={!!pending} />
               {band.cheerCount || 0}
             </button>
           ) : (

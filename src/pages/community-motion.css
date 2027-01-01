@@ -1,0 +1,105 @@
+.community-tabs {
+  position: relative;
+  display: flex;
+  text-align: center;
+}
+
+.community-tabs > a,
+.community-tabs > button {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.community-indicator {
+  position: absolute;
+  pointer-events: none;
+  bottom: -1px;
+  left: 0;
+}
+
+.community-indicator::after {
+  content: "";
+  display: block;
+  width: 2rem;
+  height: 3px;
+  margin-inline: auto;
+  border-radius: 3px;
+  background: #ff832e;
+}
+
+.community-actions button:enabled:hover:not([aria-pressed="true"]) {
+  color: var(--color-orange-200);
+}
+
+.community-actions button[aria-busy="true"],
+.community-follow:disabled {
+  cursor: progress;
+  opacity: .55;
+  transition-delay: 160ms;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .community-indicator {
+    transition: transform 220ms cubic-bezier(.22,1,.36,1);
+  }
+
+  .community-actions button,
+  .community-follow {
+    transition: color 140ms, background-color 160ms, opacity 110ms, transform 100ms;
+  }
+
+  .community-actions button svg {
+    transition: transform 100ms;
+  }
+
+  .community-actions button:enabled:active svg {
+    transform: scale(.84);
+  }
+
+  .community-follow:enabled:active {
+    transform: scale(.96);
+  }
+
+  /* This flag is set by a successful action, never by the initial feed. */
+  .community-actions button[data-confirmed="true"] svg {
+    animation: community-pop 240ms ease-out;
+  }
+
+  dialog[data-community-composer][open] {
+    animation: community-sheet 210ms cubic-bezier(.2,.8,.2,1);
+  }
+
+  dialog[data-community-composer]::backdrop {
+    animation: community-dim 150ms ease-out;
+  }
+
+  .community-notice {
+    animation: community-notice-in 170ms ease-out;
+  }
+
+  .community-target {
+    animation: community-locate 800ms ease-out;
+  }
+}
+
+@keyframes community-pop {
+  0% { transform: scale(.85); }
+  42% { transform: scale(1.22); }
+  100% { transform: scale(1); }
+}
+
+@keyframes community-sheet {
+  from { opacity: 0; transform: translateY(14px); }
+}
+
+@keyframes community-dim {
+  from { opacity: 0; }
+}
+
+@keyframes community-notice-in {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+@keyframes community-locate {
+  from { background-color: rgb(255 125 62 / 25%); }
+}

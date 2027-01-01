@@ -1,8 +1,7 @@
 import { ProfileCaps, ProfileWallet } from "../components/CapWallet";
 import { viewArtwork } from "../components/ArtworkViewer";
 import { ProfileCredits } from "../components/ProfileCredits";
-import { lazy, Suspense } from "react";
-import { useState } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import {
   Link,
   useNavigate,
@@ -301,6 +300,22 @@ function Editor({ p, done }: { p: Profile; done: () => void }) {
     </>
   );
 }
+export function CommunityTabs({ label, tabs, active, render }: {
+  label: string;
+  tabs: string[][];
+  active: string;
+  render: (key: string, label: string, selected: boolean) => ReactNode;
+}) {
+  const index = tabs.findIndex(([key]) => key === active);
+  return (
+    <nav aria-label={label} className="community-tabs border-b border-current/10">
+      <span aria-hidden className="community-indicator"
+        style={{ width: `${100 / tabs.length}%`, transform: `translateX(${index * 100}%)` }} />
+      {tabs.map(([key, title]) => render(key, title, key === active))}
+    </nav>
+  );
+}
+
 export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
   const { user, appToken, adminToken } = useSession(),
     r = useResource<Profile>("/api/community/person/" + id, appToken);
@@ -312,6 +327,13 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
   const p = r.value;
   if (!p) return <p>{r.error || "加载中…"}</p>;
   const self = !adminToken && p.id === user?.id;
+  const tabs = [
+    ["profile", "动态"],
+    ["replies", "回复"],
+    ["authored", "文章"],
+    ["shares", "转发"],
+  ];
+  const active = mode === "originals" ? "profile" : mode;
   if (self && edit)
     return (
       <Editor
@@ -386,8 +408,8 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
         <Link to={"/community/fans/" + id}>{p.fans} 粉丝</Link>
         {!self && (
           <button
-            className={pill + (p.following ? "" : " bg-orange-400 text-black")}
-            disabled={pending}
+            className={pill + " community-follow" + (p.following ? "" : " bg-orange-400 text-black")}
+            disabled={pending || r.refreshing}
             aria-pressed={!!p.following}
             onClick={async () => {
               if (!appToken) {
@@ -400,7 +422,7 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
               fail("");
               try {
                 await act(appToken, "follow", p.id, !p.following);
-                r.retry();
+                r.refresh();
               } catch (e) {
                 fail((e as Error).message);
               } finally {
@@ -412,6 +434,7 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
           </button>
         )}
         {error && <small role="alert">{error}</small>}
+        {r.refreshError && <button className="text-sm" onClick={r.refresh}>刷新失败，点击重试</button>}
         {self && (
           <button onClick={() => set(true)} className={pill}>
             编辑资料
@@ -432,27 +455,17 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
           </div>
         </details>
       )}
-      <nav className="grid grid-cols-4 text-center border-b border-white/10">
-        {[
-          ["profile", "动态"],
-          ["replies", "回复"],
-          ["authored", "文章"],
-          ["shares", "转发"],
-        ].map(([m, t]) => (
+      <CommunityTabs label="个人主页内容" tabs={tabs} active={active}
+        render={(m, t, selected) => (
           <Link
-            className={
-              "py-3 " +
-              (m === (mode === "originals" ? "profile" : mode)
-                ? "border-b-2 border-orange-400"
-                : "text-white/55")
-            }
+            aria-current={selected ? "page" : undefined}
+            className={"py-3 transition-colors hover:text-white " + (selected ? "" : "text-white/55")}
             key={m}
             to={"/community/" + m + "/" + id}
           >
             {t}
           </Link>
-        ))}
-      </nav>
+        )} />
     </header>
   );
 }

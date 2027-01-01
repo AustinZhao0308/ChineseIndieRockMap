@@ -26,6 +26,8 @@ export default function ShopRedemption({ product, token, userId, summary, close,
   const [recovering, setRecovering] = useState(() => !!sessionStorage.getItem(requestKey));
   const [variant, setVariant] = useState(product.variants.length === 1 ? product.variants[0].name : "");
   const [choosing, setChoosing] = useState(false);
+  const addressButton = useRef<HTMLButtonElement>(null);
+  const addressPicked = useRef(false);
   const [shipping, setShipping] = useState<CapAddress>({name: "", phone: "", address: ""});
   const [selfPickup, setSelfPickup] = useState(false);
   const [quote, setQuote] = useState<{ offer: string; balance: number }>();
@@ -45,6 +47,18 @@ export default function ShopRedemption({ product, token, userId, summary, close,
     el.showModal();
     return () => el.close();
   }, []);
+  useLayoutEffect(() => {
+    // The order form remounts at its top. Bring the filled fields back into
+    // view, including on shorter screens and for keyboard navigation.
+    if (choosing || !addressPicked.current) return;
+    addressPicked.current = false;
+    const button = addressButton.current;
+    button?.focus({ preventScroll: true });
+    button?.closest("fieldset")?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      button?.animate([{ borderColor: "#ffa153", backgroundColor: "#ffa15324" }, {}], { duration: 600 });
+    }
+  }, [choosing]);
 
   function confirm(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -163,6 +177,7 @@ export default function ShopRedemption({ product, token, userId, summary, close,
       <button className="mr-14 min-h-14 shrink-0 px-5 text-left text-sm" onClick={()=>setChoosing(false)}>← 返回商品</button>
       <div className="overflow-y-auto overscroll-contain p-5 pt-0">
         <ShopAddresses token={token} initial={shipping} select={({name,phone,address})=>{
+          addressPicked.current = true;
           setShipping({name,phone,address});setChoosing(false);setError("");
         }} />
       </div>
@@ -209,7 +224,7 @@ export default function ShopRedemption({ product, token, userId, summary, close,
             </div>
             {pickup && <p className="mt-2 text-sm leading-6 text-orange-200">自提地点　{product.pickup}</p>}
           </div>}
-          {!pickup && <button type="button" className={subtle} onClick={()=>setChoosing(true)}>选择或管理收货地址</button>}
+          {!pickup && <button ref={addressButton} type="button" className={subtle} onClick={()=>setChoosing(true)}>选择或管理收货地址</button>}
           <label>{pickup ? "领取人" : "收件人"}<input className={field} required autoComplete="name" value={shipping.name} maxLength={40}
             onChange={e => setShipping({...shipping, name:e.target.value})} /></label>
           <label>手机号<input className={field} type="tel" required autoComplete="tel-national" value={shipping.phone}

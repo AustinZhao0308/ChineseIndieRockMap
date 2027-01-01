@@ -153,7 +153,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, o
         >
           <X size={24} />
         </button>
-        {main && !!item.dbId && !embedded && <ShareDetail key={item.dbId} item={main}/>}
+        {main && !!item.dbId && !embedded && <ShareDetail key={"share-" + item.dbId} item={main}/>}
         <div key={item.dbId ?? item.id} className="overflow-y-auto overscroll-contain flex-1 custom-scrollbar">
           <div
             data-map-cover="" data-no-photo={showImage ? undefined : ""}

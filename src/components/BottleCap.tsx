@@ -13,7 +13,7 @@ export function BottleCap({ size = 32, image }: { size?: number; image?: string 
   const [failed, setFailed] = useState("");
   const custom = image && failed !== image;
   return (
-    <span aria-hidden className="relative inline-grid shrink-0 place-items-center align-middle"
+    <span aria-hidden className="catbeer-cap relative inline-grid shrink-0 place-items-center align-middle"
       style={{
         width: size, height: size, clipPath: rim,
         background: "linear-gradient(140deg,#fff6c3aa 12%,transparent 42%,#63310e55 75%),repeating-conic-gradient(from -90deg,#9b4a12,#ffe09d 3.2deg,#f79135 7deg,#a34d13 12deg,#8c4413 17.142857deg)",

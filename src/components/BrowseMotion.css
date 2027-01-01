@@ -1,0 +1,49 @@
+/* Keep movement local. Navigation stays mounted and artwork gestures take
+   precedence over transitions so neither scrolling nor pinch zoom lags. */
+.cat-nav-marker {
+  position: absolute;
+  bottom: -10px;
+  left: 50%;
+  translate: -50% 0;
+  width: 100%;
+  max-width: 36px;
+  height: 2px;
+  border-radius: 2px;
+  background: #ff832e;
+}
+.cat-poster-link { rotate: var(--paper-angle); }
+.cat-press:enabled:active, a.cat-press:active { opacity: .78; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .cat-press { transition: scale 100ms ease-out, opacity 100ms, background-color 180ms, color 180ms, border-color 180ms; }
+  .cat-press:enabled:active, a.cat-press:active { scale: .96; }
+  .cat-menu-arrow { transition: rotate 180ms ease-out; }
+  #site-menu { transform-origin: top right; animation: cat-menu-in 170ms cubic-bezier(.22,1,.36,1); }
+  #site-menu :is(a, button) { transition: background-color 130ms, color 130ms; }
+  #site-menu :is(a, button):active { background-color: #ff82281a; }
+  .cat-poster-link { transition: rotate 200ms ease-out, translate 200ms ease-out, scale 100ms; }
+  .cat-poster-link:active, .cat-zoom-target:active { scale: .98; }
+  .cat-zoom-target { transition: scale 110ms ease-out; }
+  .cat-count { animation: cat-count-in 180ms ease-out; }
+  .cat-viewer[open]::backdrop { animation: cat-fade 150ms ease-out; }
+  .cat-viewer[open] img { animation: cat-photo-in 180ms cubic-bezier(.22,1,.36,1); }
+  .cat-viewer [data-chrome] { transition: opacity .15s; }
+  .cat-viewer .zoom-step { transition: transform 190ms cubic-bezier(.22,1,.36,1); }
+  .cat-viewer img:active { transition: none; }
+  @media (hover:hover) and (pointer:fine) {
+    .cat-poster-link:hover, .cat-poster-link:focus-visible { rotate: 0deg; translate: 0 -5px; }
+    .cat-poster-link::after {
+      content: ""; position: absolute; inset: 0; border-radius: 3px; pointer-events: none;
+      background: linear-gradient(115deg,transparent 18%,#fff8dc29 38%,transparent 56%);
+      opacity: 0; transition: opacity 200ms;
+    }
+    .cat-poster-link:hover::after { opacity: 1; }
+  }
+}
+@keyframes cat-menu-in {
+  from { opacity: 0; transform: translateY(-6px) scale(.99); }
+}
+@keyframes cat-count-in { from { opacity: .6; translate: 0 3px; } }
+@keyframes cat-fade { from { opacity: 0; } }
+@keyframes cat-photo-in { from { opacity: .3; scale: .98; } }
+.cat-viewer [data-chrome][inert] { opacity: 0; pointer-events: none; }

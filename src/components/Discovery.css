@@ -79,18 +79,16 @@
   .discovery-next { transition: transform .15s ease-out; }
   .discovery-next:active { transform: scale(.96); }
   .discovery-rim::before,
-  .discovery-glow span::before { animation: discovery-flow 5s linear infinite; }
+  .discovery-glow span::before { animation: discovery-flow 1.1s ease-out; }
+  .discovery-next:is(:hover, :focus-visible) :is(.discovery-rim, .discovery-glow span)::before {
+    animation-name: discovery-flow-reverse;
+  }
   .discovery-glow { transition: opacity .2s; }
   .discovery-next:is(:hover, :focus-visible, :active) .discovery-glow { opacity: 1; }
   [data-discovery] [data-map-cover] { animation: shuffle-cover .28s ease-out; }
 }
-@keyframes discovery-flow {
-  0% { transform: scaleY(.38) rotate(0deg); }
-  25% { transform: scaleY(.38) rotate(90deg); }
-  50% { transform: scaleY(.38) rotate(180deg); }
-  75% { transform: scaleY(.38) rotate(270deg); }
-  100% { transform: scaleY(.38) rotate(360deg); }
-}
+@keyframes discovery-flow { to { transform: scaleY(.38) rotate(1turn); } }
+@keyframes discovery-flow-reverse { to { transform: scaleY(.38) rotate(-1turn); } }
 @keyframes shuffle-cover {
   from { opacity: .55; transform: translateX(14px); }
 }

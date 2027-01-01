@@ -1,0 +1,33 @@
+/* Keep the glint inside the cap's existing crimped outline. Prices and the
+   checkout receipt intentionally use the static version. */
+@media (prefers-reduced-motion: no-preference) {
+  .cap-wallet:has([data-cap-award]) .catbeer-cap::after,
+  .cap-badge:hover .catbeer-cap::after,
+  .cap-wallet a:hover .catbeer-cap::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent 23%, #ffa94744 34%, #fff8d9c9 45%,
+      #ffcc8533 50%, #fffbdd77 57%, transparent 74%);
+    animation: cap-glint 600ms ease-in-out both;
+  }
+  .cap-wallet [data-cap-award] svg {
+    animation: cap-checked 300ms ease-out;
+  }
+  .cap-press, .shop-checkout fieldset button {
+    transition: scale 100ms ease-out, color 180ms, background-color 180ms, border-color 180ms;
+  }
+  .cap-press:enabled:active, .shop-checkout fieldset button:enabled:active {
+    scale: .975;
+  }
+}
+@keyframes cap-glint {
+  from { transform: translateX(-95%) skewX(-18deg); }
+  to { transform: translateX(95%) skewX(-18deg); }
+}
+@keyframes cap-checked {
+  0% { transform: scale(.65); }
+  60% { transform: scale(1.17); }
+  100% { transform: scale(1); }
+}

@@ -71,7 +71,13 @@
 .gx-empty :is(button,a) { display:inline-block; color:#ff9865; padding:12px 0 }
 .gx footer { margin-top:46px; padding-top:18px; border-top:1px solid var(--line); font-size:12px; color:var(--muted) }
 .gx footer a { text-decoration:underline; text-underline-offset:3px }
-@media(hover:hover) { .gx-tile:hover img { transform:scale(1.04) } }
+@media (prefers-reduced-motion:no-preference) {
+  .gx-heading { animation:cat-count-in 190ms ease-out }
+  .gx-picker[open] .gx-index { animation:gx-reveal 180ms ease-out }
+  .gx-picker[open]::backdrop { animation:cat-fade 150ms ease-out }
+  @media (hover:hover) { .gx-tile:hover img { transform:scale(1.04) } }
+}
+@keyframes gx-reveal { from { opacity:.45; translate:0 6px } }
 @media(min-width:560px) {
   .gx-grid { gap:28px 18px }
   .gx-controls label { font-size:14px }
