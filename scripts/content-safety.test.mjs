@@ -355,6 +355,11 @@ test("Listener profiles, moderated edits, private music taste, scoped replies an
 test("profile counts and pages unclaimed organizations alongside people with overlapping IDs", async (t) => {
   const { base, db } = await fixture(t);
   db.exec(`INSERT INTO users VALUES(2,'同名','active');
+    ALTER TABLE bands ADD COLUMN image_url;
+    ALTER TABLE venues ADD COLUMN image_url;
+    INSERT INTO bands VALUES(2,'同名','','/uploads/band.jpg');
+    INSERT INTO venues VALUES(2,'同名','','/uploads/venue.webp');
+    INSERT INTO accounts VALUES(2,'同名','active','label','label','/uploads/logo.png');
     INSERT INTO community_actions VALUES(1,'follow',2);
     INSERT INTO identity_directory VALUES('band',2,'同名',''),('venue',2,'同名',''),('label',2,'同名','');
     INSERT INTO org_follows(user_id,kind,target) VALUES(1,'venue',2),(1,'label',2),(1,'band',999);`);
@@ -374,6 +379,10 @@ test("profile counts and pages unclaimed organizations alongside people with ove
   }
   assert.equal((await profile()).follows, 4);
   assert.deepEqual((await page(0)).items.map(x => x.kind), ["band","label","user","venue"]);
+  assert.deepEqual((await page(0)).items.map(x => x.avatarUrl),
+    ["/map-thumbs/band.jpg","/map-thumbs/logo.png",null,"/map-thumbs/venue.webp"]);
+  db.exec("UPDATE venues SET image_url='  ' WHERE id=2");
+  assert.equal((await page(0)).items.find(x=>x.kind==="venue").avatarUrl,null);
   assert.equal((await read("people/follows/1")).items.length, 1);
   db.exec("INSERT INTO community_actions VALUES(1,'block',2)");
   assert.equal((await profile()).follows, 3);

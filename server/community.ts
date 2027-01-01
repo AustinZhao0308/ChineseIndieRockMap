@@ -1,3 +1,4 @@
+import { thumbnail } from "../src/lib/mapDirectory";
 import { validSubmissionId } from "../src/lib/communitySubmission";
 import { communityImageLimit } from "../src/lib/communityImages";
 import { initializeOrganizationFollows, setOrganizationFollow } from "./organizationFollows";
@@ -836,11 +837,20 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       const people = `SELECT ${personFields} ${peopleFrom} WHERE ${visiblePerson} AND ${where}`;
       const sql = mixed ? `SELECT person.*, 'user' kind FROM (${people}) person
         UNION ALL
-        SELECT d.id,d.name,NULL avatarUrl,0 writer,
+        SELECT d.id,d.name,CASE d.kind
+          WHEN 'band' THEN (SELECT image_url FROM bands WHERE id=d.id)
+          WHEN 'venue' THEN (SELECT image_url FROM venues WHERE id=d.id)
+          WHEN 'label' THEN (SELECT logo_url FROM accounts WHERE id=d.id AND account_type='label' AND status='active')
+        END avatarUrl,0 writer,
           EXISTS(SELECT 1 FROM org_follows mine WHERE mine.user_id=@me AND mine.kind=d.kind AND mine.target=d.id) following,d.kind
         ${listedOrganizations}
         ORDER BY name COLLATE NOCASE,kind,id` : people + " ORDER BY u.id DESC";
       const items = all(sql + " LIMIT 41 OFFSET @offset", { me, id, q, offset });
+      if (mixed) for (const item of items) {
+        if (item.kind === "user") continue;
+        const image = clean(item.avatarUrl);
+        item.avatarUrl = image ? thumbnail(image) : null;
+      }
       res.json({ items: items.slice(0, 40), hasMore: items.length > 40 });
     }),
   );

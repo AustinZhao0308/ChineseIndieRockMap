@@ -501,7 +501,7 @@ export function People({ mode, id }: { mode: string; id: string }) {
                 : "/community/profile/" + p.id
             }
           >
-            <span className="grid size-9 place-items-center rounded-full bg-white/10">
+            <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-white/10">
               <Avatar name={p.name} url={p.avatarUrl} />
             </span>
             <span className="min-w-0 break-words">{p.name}</span>
