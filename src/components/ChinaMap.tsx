@@ -94,7 +94,7 @@ const ChinaMap: React.FC<ChinaMapProps> = ({ onProvinceClick, selectedProvinceId
   const zoomTo = React.useCallback((target: ZoomTransform) => {
     const selection = select(svgRef.current!).interrupt();
     if (reduceMotion) selection.call(zoom.transform, target);
-    else selection.transition().duration(360).call(zoom.transform, target);
+    else selection.transition().duration(240).call(zoom.transform, target);
   }, [zoom, reduceMotion]);
 
   const centerProvince = React.useCallback((center: [number, number]) => {

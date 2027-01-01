@@ -174,12 +174,16 @@ function ProvinceSheet({ province, onClose, pendingFollows, unavailable, pending
     ? tabName + "暂时无法加载"
     : query.trim() ? "没有匹配的结果" : "该省份暂无" + tabName + "信息";
   // Use the new ranking next time the sheet opens, not while tapping a row.
-  const [bandOrder, setBandOrder] = useState<Map<string, number>>(() => new Map());
-  useLayoutEffect(() => {
-    if (bandOrder.size) return;
-    const bands = province.cities.flatMap(city => city.bands);
-    if (bands.length) setBandOrder(new Map(bands.map((band, i) => [band.id, i])));
-  }, [province, bandOrder]);
+  const [initialCities, setInitialCities] = useState(province.cities);
+  const bandOrder = useMemo(() => new Map(
+    initialCities.flatMap(city => city.bands).map((band, i) => [band.id, i])
+  ), [initialCities]);
+  useEffect(() => {
+    // Some categories can finish loading before bands.
+    if (!bandOrder.size && province.cities.some(city => city.bands.length)) {
+      setInitialCities(province.cities);
+    }
+  }, [province.cities, bandOrder]);
   // Search the complete collection, then mount one batch at a time. Keep
   // mounted rows in place so variable-height addresses and keyboard focus
   // survive scrolling, changing a follow and closing the detail dialog.
@@ -188,7 +192,7 @@ function ProvinceSheet({ province, onClose, pendingFollows, unavailable, pending
     let count = 0;
     let total = 0;
     const groups = province.cities.flatMap(city => {
-      const rows: Entry[] = tab === "bands" && bandOrder.size
+      const rows: Entry[] = tab === "bands" && province.cities !== initialCities && bandOrder.size
         ? [...city.bands].sort((a, b) => (bandOrder.get(a.id) ?? Infinity) - (bandOrder.get(b.id) ?? Infinity))
         : city[tab] ?? [];
       count += rows.length;
@@ -202,7 +206,7 @@ function ProvinceSheet({ province, onClose, pendingFollows, unavailable, pending
       return matches.length ? [{ city, matches, offset }] : [];
     });
     return { groups, count, total };
-  }, [province, tab, query, bandOrder]);
+  }, [province, tab, query, initialCities, bandOrder]);
 
   useEffect(() => {
     if (!more.current || typeof IntersectionObserver !== "function") return;
@@ -365,7 +369,7 @@ function ProvincePanel(props: ProvincePanelProps) {
           initial={reduceMotion ? false : start}
           animate={mobile ? { transform: "translate3d(0, 0%, 0)" } : { x: 0 }}
           exit={mobile ? { transform: "translate3d(0, 100%, 0)" } : { x: "100%" }}
-          transition={{ duration: reduceMotion ? 0 : 0.24, ease: mobile ? [0.25, 0.55, 0.25, 1] : "easeOut" }}
+          transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.2, 0.8, 0.25, 1] }}
           className="absolute bottom-0 right-0 z-40 w-full h-[85dvh] md:top-[3.65rem] md:h-auto md:w-[400px] pointer-events-none"
         >
           <ProvinceSheet key={props.province.name_zh} {...props} />
