@@ -1,4 +1,4 @@
-import { CheerIcon } from "./CheerIcon";
+import { BandFollowCaption, BandFollowIcon } from "./BandFollowIcon";
 import { categories, thumbnail } from "../lib/mapDirectory";
 import { useNearbyImages } from "../hooks/useNearbyImages";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -13,8 +13,8 @@ interface ProvincePanelProps {
   embedded: boolean;
   onClose: () => void;
   onBandClick: (band: Band) => void;
-  onBandCheer: (band: Band) => void;
-  pendingCheers: ReadonlySet<number>;
+  onBandFollow: (band: Band) => void;
+  pendingFollows: ReadonlySet<number>;
   onVenueClick: (venue: Venue) => void;
   onRehearsalRoomClick: (room: RehearsalRoom) => void;
   onSpotClick: (spot: Spot) => void;
@@ -27,7 +27,7 @@ const tabs = [
   { id: "spots", title: categories.spots, en: "Spots", mobile: categories.spots, icon: Coffee },
 ] as const;
 type Entry = Band | Venue | RehearsalRoom | Spot;
-type RowProps = Omit<ProvincePanelProps, "province" | "onClose" | "pendingCheers" | "unavailable" | "pendingCategories"> & {
+type RowProps = Omit<ProvincePanelProps, "province" | "onClose" | "pendingFollows" | "unavailable" | "pendingCategories"> & {
   item: Entry;
   pending: boolean;
   observeImage: (image: HTMLImageElement | null) => void | (() => void);
@@ -38,9 +38,9 @@ const imageMask = {
   WebkitMaskImage: "linear-gradient(to left, black 20%, transparent 100%)",
 };
 
-// Keep unopened rows stable while a single band's cheer is pending or updated.
+// Keep unopened rows stable while a single band's follow is pending or updated.
 const DirectoryRow = memo(function DirectoryRow({
-  item, pending, embedded, observeImage, onBandClick, onBandCheer, onVenueClick, onRehearsalRoomClick, onSpotClick,
+  item, pending, observeImage, onBandClick, onBandFollow, onVenueClick, onRehearsalRoomClick, onSpotClick,
 }: RowProps) {
   const [failedImage, setFailedImage] = useState<string>();
   const open = () => {
@@ -87,12 +87,10 @@ const DirectoryRow = memo(function DirectoryRow({
               disabled={!band.dbId || pending}
               aria-busy={pending}
               aria-pressed={Boolean(band.viewerHasCheered)}
-              aria-label={embedded
-                ? `${band.viewerHasCheered ? "取消喜欢" : "喜欢"}「${title}」`
-                : `${band.viewerHasCheered ? "取消" : ""}为${title}干杯`}
+              aria-label={`${band.viewerHasCheered ? "取消关注" : "关注"}「${title}」`}
               onClick={event => {
                 event.stopPropagation();
-                onBandCheer(band);
+                onBandFollow(band);
               }}
               className={`cat-press inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-xs transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#ffd470] ${
                 band.viewerHasCheered
@@ -100,8 +98,8 @@ const DirectoryRow = memo(function DirectoryRow({
                   : 'border-[#ffb400]/25 bg-black/50 text-[#ffd470] hover:border-[#ffb400]/70 hover:bg-black/75'
               }`}
             >
-              <CheerIcon size={13} embedded={embedded} selected={!!band.viewerHasCheered} pending={!!pending} />
-              {band.cheerCount || 0}
+              <BandFollowIcon size={13} selected={!!band.viewerHasCheered} pending={!!pending} />
+              <BandFollowCaption selected={!!band.viewerHasCheered} count={band.cheerCount} />
             </button>
           ) : (
             <PlaceIcon size={16} className={`mt-1 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity ${color}`} />
@@ -146,7 +144,7 @@ const visibleFraction = 55 / 85;
 const desktopBatch = 24;
 const mobileBatch = 8;
 
-function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingCategories, ...actions }: ProvincePanelProps) {
+function ProvinceSheet({ province, onClose, pendingFollows, unavailable, pendingCategories, ...actions }: ProvincePanelProps) {
   const [activeTab, setActiveTab] = useState<(typeof tabs)[number]>(() =>
     tabs.find(option => province.cities.some(city => city[option.id]?.length)) ?? tabs[0]
   );
@@ -192,15 +190,24 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
     : unavailable.includes(activeTab.mobile)
     ? tabName + "暂时无法加载"
     : query.trim() ? "没有匹配的结果" : "该省份暂无" + tabName + "信息";
+  // Use the new ranking next time the sheet opens, not while tapping a row.
+  const [bandOrder, setBandOrder] = useState<Map<string, number>>(() => new Map());
+  useLayoutEffect(() => {
+    if (bandOrder.size) return;
+    const bands = province.cities.flatMap(city => city.bands);
+    if (bands.length) setBandOrder(new Map(bands.map((band, i) => [band.id, i])));
+  }, [province, bandOrder]);
   // Search the complete collection, then mount one batch at a time. Keep
   // mounted rows in place so variable-height addresses and keyboard focus
-  // survive scrolling, changing a like and closing the detail dialog.
+  // survive scrolling, changing a follow and closing the detail dialog.
   const { groups, count, total } = useMemo(() => {
     const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
     let count = 0;
     let total = 0;
     const groups = province.cities.flatMap(city => {
-      const rows: Entry[] = city[tab] ?? [];
+      const rows: Entry[] = tab === "bands" && bandOrder.size
+        ? [...city.bands].sort((a, b) => (bandOrder.get(a.id) ?? Infinity) - (bandOrder.get(b.id) ?? Infinity))
+        : city[tab] ?? [];
       count += rows.length;
       const matches = terms.length ? rows.filter(item => {
         const keywords = [city.name_zh, city.name, item.name, item.name_zh,
@@ -212,7 +219,7 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
       return matches.length ? [{ city, matches, offset }] : [];
     });
     return { groups, count, total };
-  }, [province, tab, query]);
+  }, [province, tab, query, bandOrder]);
 
   useEffect(() => {
     if (!more.current || typeof IntersectionObserver !== "function") return;
@@ -332,7 +339,7 @@ function ProvinceSheet({ province, onClose, pendingCheers, unavailable, pendingC
                 <div className="space-y-3 pl-6 border-l border-white/10 ml-[9px]">
                   {matches.slice(0, limit - offset).map(item => (
                     <DirectoryRow key={`${tab}:${item.dbId ?? item.id}`} item={item} observeImage={observeImage}
-                      pending={tab === "bands" && pendingCheers.has(item.dbId)} {...actions} />
+                      pending={tab === "bands" && pendingFollows.has(item.dbId)} {...actions} />
                   ))}
                 </div>
               </div>

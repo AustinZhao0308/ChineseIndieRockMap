@@ -284,10 +284,10 @@ function Editor({ p, done }: { p: Profile; done: () => void }) {
             checked={draft.showBands}
             onChange={(e) => set({ ...draft, showBands: e.target.checked })}
           />{" "}
-          在主页公开最近喜欢的 30 支乐队
+          在主页展示最近关注的 30 支乐队
         </label>
         <p className="text-sm text-white/55">
-          头像、昵称、城市和简介会公开展示。
+          头像、昵称、城市和简介会公开展示。此设置只影响主页展示，关注列表仍可查看。
         </p>
         {error && <p role="alert">{error}</p>}
         <button disabled={busy} className={pill + " bg-orange-400 text-black"}>
@@ -310,7 +310,7 @@ export function CommunityTabs({ label, tabs, active, render }: {
   return (
     <nav aria-label={label} className="community-tabs border-b border-current/10">
       <span aria-hidden className="community-indicator"
-        style={{ width: `${100 / tabs.length}%`, transform: `translateX(${index * 100}%)` }} />
+        style={{ width: `${100 / tabs.length}%`, transform: `translate3d(${index * 100}%, 0, 0)` }} />
       {tabs.map(([key, title]) => render(key, title, key === active))}
     </nav>
   );
@@ -445,7 +445,7 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
       <ProfileCaps id={p.id} token={appToken} />
       {!!p.bands.length && (
         <details>
-          <summary>喜欢的乐队</summary>
+          <summary>关注的乐队</summary>
           <div className="flex flex-wrap gap-3 py-3">
             {p.bands.map((b) => (
               <Link key={b.id} to={"/bands/" + b.id}>

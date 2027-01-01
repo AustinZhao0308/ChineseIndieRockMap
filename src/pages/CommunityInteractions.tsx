@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { communityImageLimit } from "../lib/communityImages";
+import { viewArtwork } from "../components/ArtworkViewer";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Bookmark,
@@ -13,10 +15,7 @@ import {
 } from "lucide-react";
 import { useSession } from "../hooks/useSession";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
-import {
-  compressImageForUpload,
-  uploadLimitBytes,
-} from "../lib/imageCompression";
+import { compressImageForUpload } from "../lib/imageCompression";
 import { Avatar } from "../components/AccountAvatar";
 import { ShareButton } from "./ListenerHub";
 import {
@@ -24,6 +23,7 @@ import {
   act,
   readDraft,
   writeDraft,
+  writeDraftText,
   lengthOf,
   base64,
 } from "./CommunityActions";
@@ -60,16 +60,12 @@ export function Interactions({
   const [pending, setPending] = useState<ActionKind | "publish">();
   const busy = !!pending;
   const [confirmed, confirmAction] = useState<ActionKind>();
-  const [posted, setPosted] = useState<Publication>();
-  useEffect(() => {
-    if (!posted) return;
-    const timer = window.setTimeout(() => setPosted(undefined), 3000);
-    return () => window.clearTimeout(timer);
-  }, [posted]);
   const [message, setMessage] = useState("");
   const [mode, setMode] = useState<ComposeMode | null>(null);
   const [text, setText] = useState("");
-  const [image, attach] = useState<string>();
+  const [images, attach] = useState<string[]>([]);
+  const atLimit = images.length >= communityImageLimit;
+  const previews = useMemo(() => images.map(image => "data:image/jpeg;base64," + image), [images]);
   const [compressing, compress] = useState(false);
   const [expanded, expand] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
@@ -82,11 +78,11 @@ export function Interactions({
   const [conflict, setConflict] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const reply = mode === "reply";
-  const plain = !reply && !text.trim();
+  const plain = !reply && !text.trim() && !images.length;
   const limit = reply ? 300 : 500;
   const count = lengthOf(text);
   const title = reply
-    ? "回复"
+    ? "发布"
     : plain
       ? i.reposted
         ? "取消转发"
@@ -105,13 +101,12 @@ export function Interactions({
   }
   function open(next: ComposeMode, shortcut?: "image" | "expand") {
     if (busy || !signedIn()) return;
-    setPosted(undefined);
     setMode(next);
     setMessage("");
     const draft = readDraft(draftKey(next));
     expand(shortcut === "expand");
-    pickOnOpen.current = shortcut === "image" && !draft.uncertain;
-    attach(next === "reply" ? draft.image : undefined);
+    pickOnOpen.current = shortcut === "image" && !draft.uncertain && (draft.images?.length ?? 0) < communityImageLimit;
+    attach(draft.images ?? []);
     setText(draft.text);
     lock(!!draft.uncertain);
     setConflict(draft.conflict ?? "");
@@ -147,22 +142,34 @@ export function Interactions({
       };
     }
   }, [mode]);
-  async function pick(file: File) {
-    if (!reply || locked || busy || compressing) return;
+  function updatePhotos(next: string[]) {
+    if (!mode || !actions.current) return;
+    if (!writeDraft(draftKey(mode), { text, images: next, nonce: nonce.current })) {
+      setMessage("草稿空间不足，请先清理其他草稿或移除图片");
+      return;
+    }
+    setMessage("");
+    attach(next);
+  }
+  async function pick(files: File[]) {
+    if (!mode || locked || busy || compressing || !files.length) return;
+    if (files.length + images.length > communityImageLimit) {
+      setMessage(`最多添加 ${communityImageLimit} 张图片，还能添加 ${communityImageLimit - images.length} 张`);
+      return;
+    }
     compress(true);
     setMessage("");
     try {
-      const jpeg = await compressImageForUpload(
-        file,
-        260 * 1024,
-        uploadLimitBytes,
-        1600,
-        "jpeg",
-      );
-      const image = await base64(jpeg);
-      if (!writeDraft(draftKey("reply"), { text, image, nonce: nonce.current }))
-        throw Error("草稿空间不足，请先清理其他草稿或移除图片");
-      attach(image);
+      // Decode one at a time so nine camera photos don't exhaust mobile memory.
+      const next = [...images];
+      for (const file of files) {
+        if (!actions.current) return;
+        // A 200 KiB ceiling (same as iOS) keeps a 9-photo draft under 5 MiB
+        // even in WebKit when the caption makes the JSON a UTF-16 string.
+        const jpeg = await compressImageForUpload(file, 180 * 1024, 200 * 1024, 1600, "jpeg");
+        next.push(await base64(jpeg));
+      }
+      updatePhotos(next);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "配图处理失败");
     } finally {
@@ -173,7 +180,6 @@ export function Interactions({
     if (busy || compressing || (mode && conflict) || !signedIn()) return;
     setPending(kind ?? "publish");
     confirmAction(undefined);
-    setPosted(undefined);
     setMessage("");
     const enabled =
       kind === "like" ? !i.liked : kind === "save" ? !i.saved : !i.reposted;
@@ -185,25 +191,27 @@ export function Interactions({
             {
               text: text.trim(),
               nonce: nonce.current,
+              images: images.map(image => ({ image })),
               ...(reply
                 ? {
                     parent: i.parent ?? i.id,
-                    images: image ? [{ image }] : [],
                     replyTo: i.parent ? i.id : undefined,
                   }
                 : { quote: i.id }),
             },
             (uncertain, conflict) => {
               if (!actions.current) return;
-              lock(uncertain);
-              setConflict(conflict ?? "");
-              writeDraft(draftKey(mode!), {
+              const saved = writeDraft(draftKey(mode!), {
                 text,
-                image,
+                images,
                 nonce: nonce.current,
                 uncertain,
                 conflict,
               });
+              if (!saved && uncertain && !conflict && images.length)
+                throw Error("无法暂存配图，请先清理其他草稿或移除图片");
+              lock(uncertain);
+              setConflict(conflict ?? "");
             },
           );
       // A browser Back or account change can remove the row during submission.
@@ -211,7 +219,7 @@ export function Interactions({
       if (!actions.current) return;
       if (mode) {
         writeDraft(draftKey(mode));
-        attach(undefined);
+        attach([]);
       }
       dialog.current?.close();
       if (kind && enabled) confirmAction(kind);
@@ -225,7 +233,6 @@ export function Interactions({
         setMessage(data.state === "pending" ? "内容审核中" : "内容未通过审核");
       else {
         const result = { id: data.id, reply };
-        if (!reply || !location.pathname.startsWith("/community/item/")) setPosted(result);
         onReply?.(result);
       }
     } catch (e) {
@@ -309,11 +316,6 @@ export function Interactions({
           </>
         )}
       </div>
-      {posted && (
-        <span role="status" className="community-notice pointer-events-none fixed inset-x-0 top-[calc(4.5rem+env(safe-area-inset-top))] z-30 mx-auto w-fit rounded-full border border-orange-300/20 bg-[#302e2d] px-4 py-2 text-sm text-orange-100 shadow-lg">
-          {posted.reply ? "已回复" : "已发布引用"}
-        </span>
-      )}
       {!detail && !mode && note}
       {detail && (
         <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 mx-auto max-w-[44rem] bg-gradient-to-t from-[#0e0c0b] via-[#0e0c0b]/90 to-transparent px-3 pt-6 pb-[calc(env(safe-area-inset-bottom)+0.875rem)] sm:px-6 sm:pb-6">
@@ -380,7 +382,7 @@ export function Interactions({
           ref={dialog}
           onClose={() => {
             setMode(null);
-            attach(undefined);
+            attach([]);
           }}
           aria-label={reply ? "回复" : "转发"}
           onCancel={(e) => {
@@ -449,49 +451,49 @@ export function Interactions({
                   placeholder={
                     reply
                       ? "回复 " + i.author + "…"
-                      : i.reposted
-                        ? "写下想法来引用，或取消转发"
-                        : "写下想法，留空直接转发"
+                      : images.length
+                        ? "写下引用内容…"
+                        : i.reposted
+                          ? "写下想法来引用，或取消转发"
+                          : "写下想法，留空直接转发"
                   }
                   value={text}
                   onChange={(e) => {
                     setText(e.target.value);
-                    if (
-                      !writeDraft(draftKey(mode), {
-                        text: e.target.value,
-                        image,
-                        nonce: nonce.current,
-                      })
-                    )
+                    if (!writeDraftText(draftKey(mode), e.target.value, nonce.current, !!images.length))
                       setMessage("草稿未能暂存，请勿关闭页面");
                   }}
                 />
-                {image && (
-                  <div className="relative my-2 w-fit">
-                    <img
-                      src={"data:image/jpeg;base64," + image}
-                      alt="回复配图预览"
-                      className="max-h-36 rounded-xl"
-                    />
-                    <button
-                      type="button"
-                      aria-label="移除配图"
-                      disabled={busy || locked || compressing}
-                      className="absolute top-1 right-1 rounded-full bg-black/70 p-2"
-                      onClick={() => {
-                        attach(undefined);
-                        writeDraft(draftKey(mode), {
-                          text,
-                          nonce: nonce.current,
-                        });
-                      }}
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
+            {images.length > 0 && (
+              <div className="mt-3 flex shrink-0 gap-2 overflow-x-auto border-t border-white/10 pt-3">
+                {previews.map((src, index) => (
+                  <div key={index} className="relative size-[72px] shrink-0">
+                    <button
+                      type="button"
+                      aria-label={`查看第 ${index + 1} 张配图`}
+                      onClick={() => viewArtwork(previews, index, "配图预览")}
+                    >
+                      <img
+                        src={src}
+                        alt=""
+                        className="size-[72px] rounded-xl object-cover"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`移除第 ${index + 1} 张配图`}
+                      disabled={busy || locked || compressing}
+                      className="absolute top-0 right-0 flex size-9 justify-end p-1"
+                      onClick={() => updatePhotos(images.filter((_, n) => n !== index))}
+                    >
+                      <X size={22} className="rounded-full bg-black/70 p-1" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             {conflict && (
               <div className="mb-3 break-words text-sm text-orange-200">
                 <p>{conflict}</p>
@@ -499,12 +501,12 @@ export function Interactions({
                   type="button"
                   className="mt-2 underline"
                   onClick={() => {
-                    nonce.current = crypto.randomUUID();
-                    writeDraft(draftKey(mode), {
-                      nonce: nonce.current,
-                      text,
-                      image,
-                    });
+                    const next = crypto.randomUUID();
+                    if (!writeDraft(draftKey(mode), { nonce: next, text, images })) {
+                      setMessage("新稿未能暂存，请勿关闭页面");
+                      return;
+                    }
+                    nonce.current = next;
                     setConflict("");
                     lock(false);
                     setMessage("已另存新稿，确认后再发送");
@@ -515,37 +517,31 @@ export function Interactions({
               </div>
             )}
             {note}
-            <div className="mt-3 flex items-center gap-3 text-sm text-stone-400">
-              {reply && (
-                <>
-                  <input
-                    type="file"
-                    hidden
-                    ref={picker}
-                    accept="image/jpeg,image/png,image/webp,image/heic"
-                    aria-label="选择图片"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = "";
-                      if (file) void pick(file);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    aria-label={image ? "更换配图" : "添加配图"}
-                    disabled={busy || locked || compressing}
-                    onClick={() => picker.current?.click()}
-                    className="p-2 text-stone-300"
-                  >
-                    <ImagePlus size={22} />
-                  </button>
-                  {compressing
-                    ? "压缩中…"
-                    : image && !text.trim()
-                      ? "请添加文字"
-                      : null}
-                </>
-              )}
+            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-stone-400">
+              <input
+                type="file"
+                multiple
+                hidden
+                ref={picker}
+                accept="image/jpeg,image/png,image/webp,image/heic"
+                aria-label="选择图片"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = "";
+                  void pick(files);
+                }}
+              />
+              <button
+                type="button"
+                aria-label="添加配图"
+                disabled={busy || locked || compressing || atLimit}
+                onClick={() => picker.current?.click()}
+                className="inline-flex min-h-11 items-center gap-1.5 text-stone-300 disabled:opacity-60"
+              >
+                <ImagePlus size={22} />
+                <span className="text-xs tabular-nums">{images.length}/{communityImageLimit}</span>
+              </button>
+              {compressing ? "压缩中…" : images.length > 0 && !text.trim() ? "请添加文字" : null}
               <span
                 className={
                   "ml-auto text-xs tabular-nums " +
@@ -562,7 +558,7 @@ export function Interactions({
                   count > limit ||
                   (!plain && !text.trim())
                 }
-                className="rounded-full bg-orange-300 px-5 py-2.5 font-semibold text-stone-950 disabled:opacity-40"
+                className="rounded-full bg-orange-300 px-4 py-2.5 text-sm font-semibold text-stone-950 disabled:opacity-40"
               >
                 {busy ? "提交中" : locked && !conflict ? "重试原稿" : title}
               </button>

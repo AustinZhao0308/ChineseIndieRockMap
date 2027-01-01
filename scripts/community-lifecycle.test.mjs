@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { communityBodyLimit } from '../src/lib/communityImages.ts';
 import { mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,7 +33,7 @@ async function fixture(t) {
   `);
   const dir = mkdtempSync(join(tmpdir(),'community-lifecycle-'));
   const app = express();
-  app.use(express.json({limit:'2mb'}));
+  app.use(express.json({limit:communityBodyLimit}));
   const auth = (req,res,next) => {
     req.appUser={userId:Number(req.get('user'))||0};
     req.user={username:'test'};
@@ -212,6 +213,30 @@ test('private attendance is validated per tour stop, ordered by date and keeps l
   assert.deepEqual((await list()).map(m=>m.stop),['c','b']);
 });
 
+test('web drafts reopen older one-photo replies and preserve the exact new multi-photo draft between edits',async t=>{
+  const { readDraft, writeDraft, writeDraftText }=await import('../src/pages/CommunityActions.tsx');
+  const key='cb-compose:3:7:reply',nonce=randomUUID();
+  const saved=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage');
+  const data=new Map([[key,JSON.stringify({nonce,image:'original',text:'旧稿'})]]);
+  Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{
+    getItem:k=>data.get(k) ?? null, setItem:(k,v)=>data.set(k,v), removeItem:k=>data.delete(k)
+  }});
+  t.after(()=>{if(saved)Object.defineProperty(globalThis,'sessionStorage',saved);else delete globalThis.sessionStorage});
+  assert.deepEqual(readDraft(key).images,['original']);
+  const images=Array.from({length:9},(_,i)=>'photo'+i);
+  assert.ok(writeDraft(key,{nonce,text:'第一次',images}));
+  const before=data.get(key);
+  assert.ok(writeDraftText(key,'第二次',nonce,true));
+  assert.equal(data.get(key),before);
+  const draft=readDraft(key);
+  assert.deepEqual(draft,{nonce,text:'第二次',images});
+  assert.ok(writeDraft(key,{...draft,uncertain:true}));
+  assert.equal(data.size,1);
+  assert.deepEqual(readDraft(key),{...draft,uncertain:true});
+  assert.ok(writeDraft(key));
+  assert.equal(data.size,0);
+});
+
 test('web lost-response recovery verifies the exact draft and preserves a conflict without republishing',async t=>{
   const {publish:send}=await import('../src/pages/CommunityActions.tsx');
   const {base,list}=await fixture(t);
@@ -335,13 +360,40 @@ test('all reply orders paginate across score ties without repeating the pin or d
   }
 });
 
+test('nine-image posts, replies and receipt retries accept the same large payload and review every photo',async t=>{
+  const {publish,act,list,call,db,cleanup,dir}=await fixture(t);
+  const photos=()=>Promise.all(Array.from({length:9},async()=>({
+    image:(await sharp(randomBytes(600*600*3),{raw:{width:600,height:600,channels:3}})
+      .jpeg({quality:80}).toBuffer()).toString('base64')
+  })));
+  const images=await photos();
+  assert.ok(JSON.stringify(images).length > 2*1024*1024);
+  await publish(1,{images:[...images,images[0]]},400);
+  const post={nonce:randomUUID(),text:'演出回顾',images};
+  const created=await publish(1,post);
+  assert.equal(created.state,'public');
+  const draft={nonce:randomUUID(),text:'回复配图',images:await photos(),parent:created.id};
+  const reply=await publish(2,draft);
+  assert.equal(reply.state,'public');
+  assert.deepEqual(await call(1,'community/submission/'+post.nonce,post),created);
+  assert.deepEqual(await call(2,'community/submission/'+draft.nonce,draft),reply);
+  await call(2,'community/submission/'+draft.nonce,{...draft,images:[...draft.images].reverse()},409);
+  assert.equal((await list(3,'item',created.id))[0].images.length,9);
+  assert.equal((await list(3,'comments',created.id))[0].images.length,9);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM safety_usage WHERE kind='image'").get().n,18);
+  assert.equal(readdirSync(dir).length,36);
+  await act(1,'delete',created.id);
+  cleanup();
+  assert.deepEqual(readdirSync(dir),[]);
+});
+
 test('reply photos keep their text, visibility, maximum count and parent cleanup rules',async t=>{
   const {publish,act,list,base,dir,db,options,cleanup}=await fixture(t);
   const {id}=await publish(1);
   const image=(await sharp({create:{width:48,height:48,channels:3,background:'green'}}).jpeg().toBuffer()).toString('base64');
   const post={parent:id,images:[{image}],nonce:randomUUID()};
   await publish(2,{...post,text:' '},400);
-  await publish(2,{...post,images:[{image},{image}]},400);
+  await publish(2,{...post,images:Array(10).fill({image})},400);
   await publish(2,{...post,images:[{image:'invalid'}]},422);
   await publish(2,{...post,topic:'非法关联'},400);
   const reply=await publish(2,post);

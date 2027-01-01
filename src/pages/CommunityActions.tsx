@@ -36,18 +36,33 @@ export async function act(
 }
 
 // Keep a single, immutable request id across disconnects, including a reload of this tab.
-type Draft = { text: string; nonce: string; image?: string; uncertain?: boolean; conflict?: string; sent?: string; omitImages?: boolean };
+type Draft = { text: string; nonce: string; images?: string[]; uncertain?: boolean; conflict?: string; sent?: string; omitImages?: boolean };
 export function readDraft(key: string): Draft {
   try {
     const draft = JSON.parse(sessionStorage.getItem(key) || "null");
-    if (typeof draft?.text === "string" && draft.nonce) return draft;
+    if (typeof draft?.text === "string" && draft.nonce) {
+      // Existing tabs may still have a single-photo reply from the previous composer.
+      if (!draft.images && typeof draft.image === "string") draft.images = [draft.image];
+      const edits = JSON.parse(sessionStorage.getItem(key + ":text") || "null");
+      if (edits?.nonce === draft.nonce && typeof edits.text === "string") draft.text = edits.text;
+      return draft;
+    }
   } catch {}
   return { text: "", nonce: crypto.randomUUID() };
+}
+// Once the photos are stored, typing should not serialize several MiB per keystroke.
+export function writeDraftText(key: string, text: string, nonce: string, hasPhotos: boolean) {
+  if (!hasPhotos) return writeDraft(key, { text, nonce });
+  try {
+    sessionStorage.setItem(key + ":text", JSON.stringify({ text, nonce }));
+    return true;
+  } catch { return false; }
 }
 export function writeDraft(key: string, draft?: Draft) {
   try {
     if (draft) sessionStorage.setItem(key, JSON.stringify(draft));
     else sessionStorage.removeItem(key);
+    sessionStorage.removeItem(key + ":text");
     return true;
   } catch { return false; }
 }

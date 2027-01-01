@@ -115,7 +115,7 @@ export function capSchema(db: Database.Database) {
   CREATE TABLE IF NOT EXISTS cap_addresses(
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
     name TEXT NOT NULL, phone TEXT NOT NULL, address TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
-    UNIQUE(user_id,name,phone,address));
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0,1)), UNIQUE(user_id,name,phone,address));
   CREATE TRIGGER IF NOT EXISTS cap_clear_addresses AFTER UPDATE OF status ON users WHEN NEW.status='deleted'
     BEGIN DELETE FROM cap_addresses WHERE user_id=NEW.id; END;
   CREATE TABLE IF NOT EXISTS cap_orders(
@@ -142,6 +142,14 @@ export function capSchema(db: Database.Database) {
     DELETE FROM cap_earned WHERE user_id=NEW.id;
     UPDATE cap_orders SET shipping=NULL,tracking='',carrier='' WHERE user_id=NEW.id;
   END;`);
+    // Pre-existing books opened newest first. Keep that entry as the initial default.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('cap_addresses') WHERE name='is_default'").get()) {
+      db.exec(`
+        ALTER TABLE cap_addresses ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0,1));
+        UPDATE cap_addresses SET is_default=1 WHERE id IN (SELECT max(id) FROM cap_addresses GROUP BY user_id);
+      `);
+    }
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS cap_one_default ON cap_addresses(user_id) WHERE is_default=1");
     // No real stock, live events or shipping commitments on installation.
     if (!db.prepare("SELECT 1 FROM cap_products LIMIT 1").get())
       db.exec(`

@@ -1,3 +1,4 @@
+import { bandFans, viewerFollowsBand } from './organizationFollows';
 import type Database from 'better-sqlite3';
 
 type Label = {
@@ -110,7 +111,7 @@ const toVenueCard = (v: VenueRow) => {
 };
 
 // One lookup per related table. Keep each map local to the response so edits and
-// a viewer’s likes are visible on the very next request, including in the app.
+// a viewer’s follows are visible on the very next request, including in the app.
 export function createEventCatalog(db: Database.Database) {
   const labelsQuery = db.prepare<[string], Label>(`
     SELECT id, display_name, username, logo_url, status FROM accounts
@@ -119,8 +120,8 @@ export function createEventCatalog(db: Database.Database) {
   const bandsQuery = db.prepare<[string], BandRow>('SELECT * FROM bands WHERE band_id IN (SELECT value FROM json_each(?))');
   const detailBandsQuery = db.prepare<[number, string], BandRow>(`
     SELECT bands.*,
-      (SELECT COUNT(*) FROM band_cheers WHERE band_id = bands.id) AS cheer_count,
-      EXISTS(SELECT 1 FROM band_cheers WHERE band_id = bands.id AND user_id = ?) AS viewer_has_cheered
+      ${bandFans} AS cheer_count,
+      ${viewerFollowsBand} AS viewer_has_cheered
     FROM bands WHERE band_id IN (SELECT value FROM json_each(?))
   `);
   const venuesQuery = db.prepare<[string], VenueRow>('SELECT * FROM venues WHERE venue_id IN (SELECT value FROM json_each(?))');

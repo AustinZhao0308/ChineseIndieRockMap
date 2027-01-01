@@ -12,7 +12,7 @@ import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Disc3, Globe2, Link2, Play
 import { detectCatalogPlatform, linkPlatforms, orderBandLinks, releaseKinds, type BandPageData, type CatalogLink, type Platform, type Release, type ReleasePageData } from "../lib/releases";
 import "./ReleaseShare.css";
 
-import { OrganizationSections } from "./Community";
+import { OrganizationSections, OrgHeader } from "./Community";
 
 function useEmbedQuery() {
   const { search } = useLocation();
@@ -278,6 +278,7 @@ export function BandLandingPage() {
           {band.city_zh && <span className="inline-flex items-center gap-1.5 text-sm font-medium"><MapPin size={16} color="#df4913"/>{band.city_zh}</span>}
           <h1 className={long ? "long" : ""}>{name}</h1>
           {alias && alias !== name && <p>{alias}</p>}
+          {!query && <OrgHeader key={band.id} kind="band" id={String(band.id)} compact />}
         </div>
         <figure><button type="button" className="size-full cursor-zoom-in" disabled={!band.image_url} aria-label="查看乐队照片" onClick={()=>viewArtwork(band.image_url!,0,name)}><Cover key={band.image_url} src={band.image_url} name={name} className="w-full h-full"/></button></figure>
         <div className="artist-actions">

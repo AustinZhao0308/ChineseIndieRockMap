@@ -4,29 +4,39 @@ import { capRequest } from "../lib/capRequest";
 import type { CapAddress } from "../lib/caps";
 import { primary, subtle } from "./ShopParts";
 
-type Saved = CapAddress & {id: number; version: number};
+type Saved = CapAddress & {id: number; version: number; isDefault?: boolean};
 type Book = { items: Saved[] };
-type Props = { token: string; initial?: CapAddress; select?: (address: CapAddress) => void };
+type Props = { book: ReturnType<typeof useAddressBook>; initial?: CapAddress; select?: (address: Saved) => void };
 const field = "mt-1 w-full block rounded-xl border border-white/15 bg-black/25 p-3 text-base focus:border-orange-300 outline-none";
 
-export default function ShopAddresses({ token, initial, select }: Props) {
-  const {value, error,refresh} = useResource<Book>("/api/caps/addresses",token);
+export function useAddressBook(token: string, enabled = true) {
+  const {value, error, refresh} = useResource<Book>(enabled ? "/api/caps/addresses" : null, token);
   const [saved,setSaved] = useState<Book>();
+  const items = (saved ?? value)?.items;
+  return {token, error, refresh, setSaved, items, preferred: items?.find(a => a.isDefault) ?? items?.[0]};
+}
+
+export default function ShopAddresses({token}: {token: string}) {
+  const book = useAddressBook(token);
+  return <AddressList book={book} />;
+}
+
+export function AddressList({ book, initial, select }: Props) {
+  const {token, error, refresh, setSaved, items, preferred} = book;
   const [draft,setDraft] = useState<CapAddress & Partial<Saved>>();
   const [busy,setBusy] = useState(false);
   const [notice,setNotice] = useState("");
-  const items = (saved ?? value)?.items;
-  async function change(entry: CapAddress & Partial<Saved>, remove = false) {
-    if (busy || (remove && !window.confirm("删除此地址？已提交的订单不受影响。"))) return;
+  async function change(entry: CapAddress & Partial<Saved>, action: "delete" | "default" | "save" = "save") {
+    if (busy || (action === "delete" && !window.confirm("删除此地址？已提交的订单不受影响。"))) return;
     setBusy(true);
     setNotice("");
     try {
-      const book = await capRequest<Book>(token,"addresses",remove ?
-        {action:"delete",id:entry.id,version:entry.version} :
+      const book = await capRequest<Book>(token,"addresses",action !== "save" ?
+        {action,id:entry.id,version:entry.version} :
         {...entry,action:entry.id ? "update" : "create"});
       setSaved(book);
       setDraft(undefined);
-      if (!remove && select) select(book.items.find(a=>a.id===entry.id) ?? book.items[0]);
+      if (action === "save" && select) select(book.items.find(a=>a.id===entry.id) ?? book.items[0]);
     } catch(e) {
       setNotice((e as Error).message);
       setSaved(undefined);
@@ -54,11 +64,14 @@ export default function ShopAddresses({ token, initial, select }: Props) {
       </div>
       {!items.length && <p className="py-6 text-center text-white/65">暂无地址，保存后可在网页和 App 选用。</p>}
       {items.map(a=><article key={a.id} className="rounded-2xl border border-white/10 bg-white/5 px-4 pt-4">
-        <h3 className="font-semibold">{a.name}　{a.phone.slice(0,3)}****{a.phone.slice(-4)}</h3>
+        <h3 className="font-semibold">{a.name}　{a.phone.slice(0,3)}****{a.phone.slice(-4)}
+          {a.id === preferred?.id && <span className="ml-2 inline-block rounded-md bg-orange-300/10 px-2 py-0.5 text-xs text-orange-200">默认</span>}
+        </h3>
         <p className="mt-2 text-white/75">{a.address}</p>
-        <div className="mt-2 flex gap-5 border-t border-white/10 text-white/70">
+        <div className="mt-2 flex flex-wrap gap-x-4 border-t border-white/10 text-white/70 [&>button]:min-h-11">
           <button disabled={busy} className="min-h-11" onClick={()=>{setNotice("");setDraft(a)}}>编辑</button>
-          <button disabled={busy} onClick={()=>change(a,true)}>删除</button>
+          <button disabled={busy} onClick={()=>change(a,"delete")}>删除</button>
+          {a.id !== preferred?.id && <button disabled={busy} onClick={()=>change(a,"default")}>设为默认</button>}
           {select && <button className="ml-auto font-medium text-orange-300" disabled={busy} onClick={()=>select(a)}>使用此地址</button>}
         </div>
       </article>)}

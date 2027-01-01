@@ -66,21 +66,29 @@ export function caps(app: Express, db: Database.Database, g: Guards) {
     }),
   );
   const addresses = (id: number) => ({
-    items: s.rows("SELECT id,name,phone,address,version FROM cap_addresses WHERE user_id=? ORDER BY id DESC", id),
+    // Older clients select items[0] after creating an address, so keep newest-first ordering.
+    items: s.rows("SELECT id,name,phone,address,version,is_default FROM cap_addresses WHERE user_id=? ORDER BY id DESC", id)
+      .map(({ is_default, ...entry }) => ({ ...entry, isDefault: !!is_default })),
   });
   read("/addresses", r => addresses(uid(r)));
   post("/addresses", r => {
     const owner = uid(r);
     const body = jsonBody(r);
     const { action } = body;
-    check(["create", "update", "delete"].includes(action), "未知地址操作");
+    check(["create", "update", "delete", "default"].includes(action), "未知地址操作");
     const id = action === "create" ? 0 : numberIn(body.id);
     if (id) {
       check(s.row("SELECT 1 FROM cap_addresses WHERE user_id=? AND id=? AND version=?", owner, id, numberIn(body.version)),
         "地址已变更，请重新打开地址簿", 409);
     }
-    if (action === "delete") {
+    if (action === "default") {
+      s.run("UPDATE cap_addresses SET is_default=0,version=version+1 WHERE user_id=? AND is_default=1 AND id<>?", owner, id);
+      s.run("UPDATE cap_addresses SET is_default=1,version=version+1 WHERE user_id=? AND id=? AND is_default=0", owner, id);
+    } else if (action === "delete") {
       s.run("DELETE FROM cap_addresses WHERE user_id=? AND id=?", owner, id);
+      s.run(`UPDATE cap_addresses SET is_default=1,version=version+1
+        WHERE id=(SELECT max(id) FROM cap_addresses WHERE user_id=?)
+        AND NOT EXISTS (SELECT 1 FROM cap_addresses WHERE user_id=? AND is_default=1)`, owner, owner);
     } else {
       const entry = address(body, "");
       const fields = [entry.name, entry.phone, entry.address];
@@ -89,8 +97,9 @@ export function caps(app: Express, db: Database.Database, g: Guards) {
       if (id) {
         s.run("UPDATE cap_addresses SET name=?,phone=?,address=?,version=version+1 WHERE user_id=? AND id=?", ...fields, owner, id);
       } else {
-        check(addresses(owner).items.length < 5, "最多保存 5 个收货地址", 409);
-        s.run("INSERT INTO cap_addresses(name,phone,address,user_id) VALUES(?,?,?,?)", ...fields, owner);
+        const { count } = s.row("SELECT count(*) AS count FROM cap_addresses WHERE user_id=?", owner);
+        check(count < 5, "最多保存 5 个收货地址", 409);
+        s.run("INSERT INTO cap_addresses(name,phone,address,user_id,is_default) VALUES(?,?,?,?,?)", ...fields, owner, count === 0 ? 1 : 0);
       }
     }
     return addresses(owner);

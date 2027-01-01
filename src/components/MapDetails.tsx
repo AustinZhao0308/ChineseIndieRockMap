@@ -171,7 +171,7 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, o
             {!embedded && <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#151619] via-[#151619]/50 to-transparent" />}
             <div className={embedded ? (showImage ? "bottom-6 px-6 pt-6" : "bottom-6 pl-6 pr-16 pt-6") : "relative px-5 md:px-8 pt-20 pb-2"}>
               <div className="flex flex-wrap items-end justify-between gap-3">
-                <div className="min-w-0 flex-[1_1_12rem]">
+                <div className="min-w-0 flex-[1_1_10rem]">
                   {!("genre" in item) && badge}
                   <span className="inline-block max-w-full px-3 py-1 bg-black/45 text-gray-300 border border-white/20 rounded-full text-xs font-medium tracking-widest mb-3">
                     {item.city_zh}
@@ -229,8 +229,8 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, o
         {onNext && <>
           <span className="sr-only" role="status">{heading}，{item.city_zh}</span>
           <button type="button" onClick={onNext} className="discovery-next">
-            <span aria-hidden="true" className="discovery-glow"><span /></span>
-            <span aria-hidden="true" className="discovery-rim" />
+            <span key={"glow-" + item.id} aria-hidden="true" className="discovery-glow"><span /></span>
+            <span key={"rim-" + item.id} aria-hidden="true" className="discovery-rim" />
             <Shuffle size={18}/>换一支
           </button>
         </>}

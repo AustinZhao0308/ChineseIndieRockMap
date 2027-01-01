@@ -1,4 +1,4 @@
-import ShopAddresses from "./ShopAddresses";
+import { AddressList, useAddressBook } from "./ShopAddresses";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { LoaderCircle, X } from "lucide-react";
@@ -28,9 +28,10 @@ export default function ShopRedemption({ product, token, userId, summary, close,
   const [choosing, setChoosing] = useState(false);
   const addressButton = useRef<HTMLButtonElement>(null);
   const addressPicked = useRef(false);
-  const [shipping, setShipping] = useState<CapAddress>({name: "", phone: "", address: ""});
+  const [chosenID, setChosenID] = useState<number>();
+  const [draft, setDraft] = useState<CapAddress>();
   const [selfPickup, setSelfPickup] = useState(false);
-  const [quote, setQuote] = useState<{ offer: string; balance: number }>();
+  const [quote, setQuote] = useState<{ offer: string; balance: number; shipping?: CapAddress }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const review = !!quote || recovering || !!receipt;
@@ -40,6 +41,11 @@ export default function ShopRedemption({ product, token, userId, summary, close,
   const image = product.image || product.show?.image;
   const enough = summary.balance >= product.price;
   const canRedeem = product.available && enough && summary.verified && !summary.suspended;
+  const book = useAddressBook(token, physical && canRedeem && !recovering && !receipt);
+  // Explicit edits always win, including an intentionally cleared field or a slow first load.
+  const saved = book.items?.find(a => a.id === chosenID) ?? book.preferred;
+  const shipping: CapAddress = quote?.shipping ?? draft ?? (saved ? {name: saved.name, phone: saved.phone, address: saved.address}
+    : {name: "", phone: "", address: ""});
   const stale = quote && (!canRedeem || !option?.stock || quote.offer !== product.offer || quote.balance !== summary.balance);
   useBodyScrollLock(true);
   useLayoutEffect(() => {
@@ -63,16 +69,13 @@ export default function ShopRedemption({ product, token, userId, summary, close,
   function confirm(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!canRedeem || !option?.stock) return;
-    if (physical) {
-      const data = { name: shipping.name.trim(), phone: shipping.phone.trim(), address: shipping.address.trim() };
-      if (!data.name || !/^1[3-9]\d{9}$/.test(data.phone) || (!pickup && data.address.length < 5)) {
-        setError(pickup ? "请填写领取人和 11 位手机号。" : "请填写收件人、11 位手机号和至少 5 个字的完整收货地址。");
-        return;
-      }
-      setShipping(data);
+    const data = physical ? { name: shipping.name.trim(), phone: shipping.phone.trim(), address: shipping.address.trim() } : undefined;
+    if (data && (!data.name || !/^1[3-9]\d{9}$/.test(data.phone) || (!pickup && data.address.length < 5))) {
+      setError(pickup ? "请填写领取人和 11 位手机号。" : "请填写收件人、11 位手机号和至少 5 个字的完整收货地址。");
+      return;
     }
     setError("");
-    setQuote({ offer: product.offer, balance: summary.balance });
+    setQuote({ offer: product.offer, balance: summary.balance, shipping: data });
   }
 
   async function redeem() {
@@ -176,9 +179,9 @@ export default function ShopRedemption({ product, token, userId, summary, close,
     {choosing && <div className="flex max-h-[inherit] flex-col">
       <button className="mr-14 min-h-14 shrink-0 px-5 text-left text-sm" onClick={()=>setChoosing(false)}>← 返回商品</button>
       <div className="overflow-y-auto overscroll-contain p-5 pt-0">
-        <ShopAddresses token={token} initial={shipping} select={({name,phone,address})=>{
+        <AddressList book={book} initial={draft} select={({id})=>{
           addressPicked.current = true;
-          setShipping({name,phone,address});setChoosing(false);setError("");
+          setChosenID(id);setDraft(undefined);setChoosing(false);setError("");
         }} />
       </div>
     </div>}
@@ -225,13 +228,15 @@ export default function ShopRedemption({ product, token, userId, summary, close,
             {pickup && <p className="mt-2 text-sm leading-6 text-orange-200">自提地点　{product.pickup}</p>}
           </div>}
           {!pickup && <button ref={addressButton} type="button" className={subtle} onClick={()=>setChoosing(true)}>选择或管理收货地址</button>}
-          <label>{pickup ? "领取人" : "收件人"}<input className={field} required autoComplete="name" value={shipping.name} maxLength={40}
-            onChange={e => setShipping({...shipping, name:e.target.value})} /></label>
+          <label>{pickup ? "领取人" : "收件人"}
+            {!pickup && !draft && saved?.isDefault && <span className="ml-2 rounded-md bg-orange-300/10 px-2 py-0.5 text-xs text-orange-200">默认</span>}
+            <input className={field} required autoComplete="name" value={shipping.name} maxLength={40}
+            onChange={e => setDraft({...shipping, name:e.target.value})} /></label>
           <label>手机号<input className={field} type="tel" required autoComplete="tel-national" value={shipping.phone}
-            placeholder="中国大陆手机号" onChange={e => setShipping({...shipping, phone:e.target.value})} /></label>
+            placeholder="中国大陆手机号" onChange={e => setDraft({...shipping, phone:e.target.value})} /></label>
           {!pickup && <label>收货地址<textarea className={field} required autoComplete="street-address" value={shipping.address}
             placeholder="省市区、街道及详细门牌号" rows={2} minLength={5} maxLength={200}
-            onChange={e => setShipping({...shipping, address:e.target.value})} /></label>}
+            onChange={e => setDraft({...shipping, address:e.target.value})} /></label>}
         </fieldset>}
         {product.available && !summary.verified && !summary.suspended ?
           <BindCapPhone className={primary + " w-full"}>绑定手机号后兑换</BindCapPhone> :

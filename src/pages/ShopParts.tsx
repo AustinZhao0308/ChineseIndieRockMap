@@ -29,8 +29,12 @@ export function ShopPicture({ item }: { item: Pick<CapOrder, "show"|"image"|"kin
   const [failed, setFailed] = useState("");
   const image = item.image || item.show?.image;
   if (image && image !== failed) return (
-    <img key={image} alt="" className="size-full object-contain" decoding="async" loading="lazy"
-      src={image} onError={() => setFailed(image)} referrerPolicy="no-referrer" />
+    <span key={image} className="relative block size-full overflow-hidden bg-stone-900">
+      <img alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-125 object-cover opacity-65 blur-xl"
+        decoding="async" loading="lazy" src={image} referrerPolicy="no-referrer" />
+      <img alt="" className="relative size-full object-contain" decoding="async" loading="lazy"
+        src={image} onError={() => setFailed(image)} referrerPolicy="no-referrer" />
+    </span>
   );
   const ticket = item.kind === "ticket";
   const shirt = /T\s*恤|短袖|tee\b|t-shirt/i.test(item.name);

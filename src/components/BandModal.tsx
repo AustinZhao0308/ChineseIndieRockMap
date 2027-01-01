@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { CheerIcon } from "./CheerIcon";
+import { BandFollowCaption, BandFollowIcon } from "./BandFollowIcon";
 import { AnimatePresence } from "motion/react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { Band } from "../data";
@@ -17,12 +17,12 @@ interface BandModalProps {
   onClose: () => void;
   onBandUpdated?: (bandId: string, updates: BandUpdate) => void;
   onRequireSignIn?: (band: Band) => void;
-  cheers?: ReturnType<typeof useBandCheers>;
+  follows?: ReturnType<typeof useBandFollows>;
 }
 
 // The list and details share one in-flight action per band. Changing accounts
 // invalidates old responses, including a late 401 from the previous session.
-export function useBandCheers(onUpdated: BandModalProps["onBandUpdated"], onRequireSignIn: (band: Band) => void) {
+export function useBandFollows(onUpdated: BandModalProps["onBandUpdated"], onRequireSignIn: (band: Band) => void) {
   const { appToken } = useSession();
   const requests = useRef(new Map<number, AbortController>());
   const [pending, setPending] = useState<ReadonlySet<number>>(new Set());
@@ -59,9 +59,10 @@ export function useBandCheers(onUpdated: BandModalProps["onBandUpdated"], onRequ
     setPending(new Set(requests.current.keys()));
     setFailed(null);
     try {
-      const response = await fetch(`/api/bands/${id}/cheers`, {
-        method: band.viewerHasCheered ? "DELETE" : "POST",
-        headers: { Authorization: `Bearer ${appToken}` },
+      const response = await fetch(`/api/community/organizations/band/${id}`, {
+        method: "POST",
+        body: JSON.stringify({ following: !band.viewerHasCheered }),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${appToken}` },
         signal: controller.signal,
       });
       if (!current()) return;
@@ -71,12 +72,12 @@ export function useBandCheers(onUpdated: BandModalProps["onBandUpdated"], onRequ
         onRequireSignIn(band);
         return;
       }
-      if (!response.ok) throw new Error("Unable to update cheer");
-      const { cheered, cheerCount } = await response.json();
-      if (typeof cheered !== "boolean" || !Number.isSafeInteger(cheerCount) || cheerCount < 0) {
-        throw new Error("Invalid cheer response");
+      if (!response.ok) throw new Error("Unable to update follow");
+      const { following, fans } = await response.json();
+      if (typeof following !== "boolean" || !Number.isSafeInteger(fans) || fans < 0) {
+        throw new Error("Invalid follow response");
       }
-      if (current()) onUpdated?.(band.id, { viewerHasCheered: cheered, cheerCount });
+      if (current()) onUpdated?.(band.id, { viewerHasCheered: following, cheerCount: fans });
     } catch {
       if (current()) setFailed(band);
     } finally {
@@ -95,19 +96,19 @@ function StandaloneBandModal(props: BandModalProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const next = encodeURIComponent(location.pathname + location.search);
-  const cheers = useBandCheers(props.onBandUpdated, props.onRequireSignIn ?? (() => navigate(`/login?next=${next}`)));
-  return <BandDetails {...props} cheers={cheers} />;
+  const follows = useBandFollows(props.onBandUpdated, props.onRequireSignIn ?? (() => navigate(`/login?next=${next}`)));
+  return <BandDetails {...props} follows={follows} />;
 }
 
 export default function BandModal(props: BandModalProps) {
-  return props.cheers ? <BandDetails {...props} /> : <StandaloneBandModal {...props} />;
+  return props.follows ? <BandDetails {...props} /> : <StandaloneBandModal {...props} />;
 }
 
-function BandDetails({ band, onClose, onNext, cheers }: BandModalProps) {
+function BandDetails({ band, onClose, onNext, follows }: BandModalProps) {
   const { search } = useLocation();
   const embedded = new URLSearchParams(search).get("embed") === "ios";
   const hub = useResource<BandPageData>(!embedded && band?.dbId != null ? `/api/band-hubs/${band.dbId}` : null);
-  const hasCheered = Boolean(band?.viewerHasCheered);
+  const following = Boolean(band?.viewerHasCheered);
   const title = band?.name_zh || band?.name;
 
   return (
@@ -125,19 +126,19 @@ function BandDetails({ band, onClose, onNext, cheers }: BandModalProps) {
             action={band.dbId != null && (
               <button
                 type="button"
-                onClick={() => cheers.toggle(band)}
-                disabled={cheers.pending.has(band.dbId)}
-                aria-busy={cheers.pending.has(band.dbId)}
-                aria-pressed={hasCheered}
-                aria-label={embedded ? `${hasCheered ? "取消喜欢" : "喜欢"}「${title}」` : `${hasCheered ? "取消" : ""}为${title}干杯`}
+                onClick={() => follows.toggle(band)}
+                disabled={follows.pending.has(band.dbId)}
+                aria-busy={follows.pending.has(band.dbId)}
+                aria-pressed={following}
+                aria-label={`${following ? "取消关注" : "关注"}「${title}」`}
                 className={`cat-press mb-1 inline-flex h-11 shrink-0 items-center gap-2 rounded-full border px-4 text-sm font-medium transition-colors disabled:opacity-60 ${
-                  hasCheered
+                  following
                     ? 'border-[#ffb400]/60 bg-[#ffb400] text-black'
                     : 'border-white/25 bg-black/35 text-white hover:border-[#ffb400]/70 hover:text-[#ffd470]'
                 }`}
               >
-                <CheerIcon key={band.dbId} size={17} embedded={embedded} selected={hasCheered} pending={cheers.pending.has(band.dbId)} />
-                <span>{band.cheerCount || 0}</span>
+                <BandFollowIcon key={band.dbId} size={16} selected={following} pending={follows.pending.has(band.dbId)} />
+                <BandFollowCaption selected={following} count={band.cheerCount} />
               </button>
             )}
             works={!embedded && band.dbId != null && (
@@ -147,9 +148,9 @@ function BandDetails({ band, onClose, onNext, cheers }: BandModalProps) {
             )} />
         )}
       </AnimatePresence>
-      {cheers.failed && (
+      {follows.failed && (
         <div role="alert" className="pointer-events-none fixed bottom-10 left-6 right-6 z-[90] mx-auto max-w-xs rounded-lg bg-zinc-900 p-3 text-center text-sm text-white [overflow-wrap:anywhere]">
-          暂时无法更新「{cheers.failed.name_zh || cheers.failed.name}」，请稍后重试
+          暂时无法更新「{follows.failed.name_zh || follows.failed.name}」，请稍后重试
         </div>
       )}
     </>

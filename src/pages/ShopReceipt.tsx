@@ -9,8 +9,8 @@ import { TicketCode } from "./ShopHistory";
 import "./ShopReceipt.css";
 
 const ripple = {
-  anticipation: 0.08, travel: 1.15, linger: 0, rimFade: 0.92, hairlineLinger: 0.08,
-  hairlineFade: 0.84, particleLife: 0.82, particleCount: 24, particleReach: 88,
+  anticipation: 0.08, travel: 1.38, linger: 0, rimFade: 1.12, hairlineLinger: 0.08,
+  hairlineFade: 1.04, particleLife: 0.98, particleCount: 24, particleReach: 88,
   rimStrength: 0.45, rimWidth: 8, strength: 0.56, lead: 72, tail: 110, hairlineOpacity: 0.52,
 };
 
@@ -29,7 +29,7 @@ export function ReceiptWave({ source, finish }: { source: RefObject<HTMLButtonEl
   }
   return (
     <DistortionWave ref={wave} aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden"
-      palette="#ff913b" type="vertical" cornerRadius={24} waveStyle={ripple}
+      palette="sunset" type="vertical" cornerRadius={24} waveStyle={ripple}
       prewarm={false} live={false} capture={false} resolution={Math.min(window.devicePixelRatio, 1.5)}
       reducedMotion="system" onFinish={release}>
       <div />

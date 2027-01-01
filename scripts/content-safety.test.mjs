@@ -46,7 +46,6 @@ async function fixture(t) {
  CREATE TABLE accounts(id,display_name,status,account_type,username);
  CREATE TABLE identity_directory(kind,id,name,city);
  CREATE TABLE identity_requests(user_id,kind,target,state);
- CREATE TABLE band_cheers(user_id,band_id,created_at);
  CREATE TABLE user_saved_posts(user_id,post_id);
  CREATE TABLE auth_identities(user_id,provider,provider_subject);
  INSERT INTO auth_identities VALUES(1,'phone','test');`);
@@ -235,7 +234,7 @@ test("Listener profiles, moderated edits, private music taste, scoped replies an
   const f = await fixture(t);
   f.db
     .exec(`INSERT INTO users VALUES(2,'乐迷乙','active'),(3,'乐迷丙','active');
- INSERT INTO bands(id,name) VALUES(15,'海边'); INSERT INTO band_cheers VALUES(1,15,CURRENT_TIMESTAMP);
+ INSERT INTO bands(id,name) VALUES(15,'海边'); INSERT INTO org_follows(user_id,kind,target,created_at) VALUES(1,'band',15,CURRENT_TIMESTAMP);
  INSERT INTO featured_events VALUES(77,'海边音乐节','2020-01-01',NULL,'ended');INSERT INTO releases VALUES(11,'黑胶','vinyl','published',15);
  INSERT INTO conversations(user_id,text) VALUES(2,'原帖'),(3,'其他动态');
  INSERT INTO conversations(user_id,parent,text) VALUES(2,1,'先来');
@@ -358,8 +357,7 @@ test("profile counts and pages unclaimed organizations alongside people with ove
   db.exec(`INSERT INTO users VALUES(2,'同名','active');
     INSERT INTO community_actions VALUES(1,'follow',2);
     INSERT INTO identity_directory VALUES('band',2,'同名',''),('venue',2,'同名',''),('label',2,'同名','');
-    INSERT INTO org_follows VALUES(1,'venue',2),(1,'label',2),(1,'band',999);
-    INSERT INTO band_cheers VALUES(1,2,CURRENT_TIMESTAMP);`);
+    INSERT INTO org_follows(user_id,kind,target) VALUES(1,'venue',2),(1,'label',2),(1,'band',999);`);
   const read = async path => {
     const response = await fetch(base + "/api/community/" + path);
     assert.equal(response.status, 200);
@@ -382,7 +380,7 @@ test("profile counts and pages unclaimed organizations alongside people with ove
   assert.equal((await page(0)).items.length, 3);
   for (let i = 3; i <= 40; i++) {
     db.prepare("INSERT INTO identity_directory VALUES('band',?,'同名','')").run(i);
-    db.prepare("INSERT INTO org_follows VALUES(1,'band',?)").run(i);
+    db.prepare("INSERT INTO org_follows(user_id,kind,target) VALUES(1,'band',?)").run(i);
   }
   const first = await page(0), last = await page(40);
   assert.equal(first.hasMore, true);

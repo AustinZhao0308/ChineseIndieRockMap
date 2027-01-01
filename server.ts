@@ -1,3 +1,4 @@
+import { communityBodyLimit } from "./src/lib/communityImages";
 import {caps} from './server/caps';
 import {passwordReset} from './server/passwordReset';
 import {accountAccess} from './server/access';
@@ -22,6 +23,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { phoneAuth, aliyunSMS } from "./server/phoneAuth";
 import { claims } from './server/claims';
+import { bandFans, viewerFollowsBand, setOrganizationFollow } from './server/organizationFollows';
 import { community, followedOrganizations } from './server/community';
 import sanitizeHtml from 'sanitize-html';
 import {
@@ -133,7 +135,7 @@ app.use((req, res, next) => {
   next();
 });
 // Lost-response recovery verifies the same payload, including compressed photos.
-app.use(['/api/community/publish', '/api/community/submission'], express.json({limit:'2mb'}));
+app.use(['/api/community/publish', '/api/community/submission/:nonce'], express.json({limit:communityBodyLimit}));
 app.use('/api/account/management', express.json({limit:'512kb'}));
 app.use('/api/account/avatar', express.json({limit:'280kb'}));
 app.use(express.json());
@@ -402,15 +404,6 @@ db.exec(`
     FOREIGN KEY(post_id) REFERENCES posts(id) ON DELETE CASCADE
   );
 
-  CREATE TABLE IF NOT EXISTS band_cheers (
-    user_id INTEGER NOT NULL,
-    band_id INTEGER NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY(user_id, band_id),
-    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY(band_id) REFERENCES bands(id) ON DELETE CASCADE
-  );
-
   CREATE TABLE IF NOT EXISTS album_players (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     slug TEXT NOT NULL UNIQUE,
@@ -430,7 +423,6 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_posts_feed_order ON posts(status, sort_order DESC, published_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS idx_users_directory ON users(status, created_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS idx_identity_user_provider ON auth_identities(user_id, provider);
-  CREATE INDEX IF NOT EXISTS idx_band_cheers_band_id ON band_cheers(band_id);
   CREATE INDEX IF NOT EXISTS idx_user_saved_posts_user_id ON user_saved_posts(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_album_players_public ON album_players(status, sort_order DESC, created_at DESC);
 `);
@@ -787,7 +779,6 @@ const requireAdmin = (req: express.Request, res: express.Response, next: express
 };
 
 const sendDirectory = createPublicDirectory(db);
-const { labelSummaries, populateEvents, eventsForPosts } = createEventCatalog(db);
 
 const getLabelAccount = (labelAccountId: any) => {
   if (!labelAccountId) return null;
@@ -1259,6 +1250,7 @@ const smsProvider=USER_JWT_SECRET && Buffer.byteLength(process.env.CATBEER_PHONE
 const metric=metrics(app,db,USER_JWT_SECRET,optionalAppUser,[authenticateToken,requireAdmin],rateLimit(180,60000));
 phoneAuth(app,db,{metric,provider:smsProvider,secret:process.env.CATBEER_PHONE_KEY,login:requireAppUser,session:(id,req,bind)=>appUserSession(id,req,false,bind)});
 const cleanupCommunityMedia = community(app, db, {login: requireAppUser, optional: optionalAppUser, admin: [authenticateToken, requireAdmin], limit: authenticatedMutationRateLimit}, uploadsDir, readPostPayload);
+const { labelSummaries, populateEvents, eventsForPosts } = createEventCatalog(db);
 
 app.post('/api/auth/apple', appLoginRateLimit, async (req, res) => {
   if (!USER_JWT_SECRET) {
@@ -1500,7 +1492,8 @@ app.delete('/api/account', requireAppUser, (req, res) => {
     db.prepare("DELETE FROM community_actions WHERE user_id=? OR (target=? AND kind IN ('block','follow'))").run(appUser.userId,appUser.userId);
     db.prepare('DELETE FROM org_follows WHERE user_id=?').run(appUser.userId);
     db.prepare('DELETE FROM user_saved_posts WHERE user_id = ?').run(appUser.userId);
-    db.prepare('DELETE FROM band_cheers WHERE user_id = ?').run(appUser.userId);
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='band_cheers'").get())
+      db.prepare('DELETE FROM band_cheers WHERE user_id = ?').run(appUser.userId);
     db.prepare('DELETE FROM password_credentials WHERE user_id = ?').run(appUser.userId);
     db.prepare('DELETE FROM auth_identities WHERE user_id = ?').run(appUser.userId);
     db.prepare("UPDATE users SET status = 'deleted', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(appUser.userId);
@@ -1603,13 +1596,10 @@ app.get('/api/account/cheers', requireAppUser, (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
   const bands = db.prepare(`
     SELECT bands.id, bands.band_id, bands.name, bands.name_zh, bands.city_zh, bands.image_url,
-      COUNT(all_cheers.user_id) AS cheer_count
-    FROM band_cheers AS viewer_cheers
-    JOIN bands ON bands.id = viewer_cheers.band_id
-    LEFT JOIN band_cheers AS all_cheers ON all_cheers.band_id = bands.id
-    WHERE viewer_cheers.user_id = ?
-    GROUP BY bands.id
-    ORDER BY viewer_cheers.created_at DESC, bands.id ASC
+      ${bandFans} AS cheer_count
+    FROM org_follows f JOIN bands ON bands.id=f.target
+    WHERE f.user_id=? AND f.kind='band'
+    ORDER BY f.created_at DESC, f.rowid DESC
   `).all(appUser.userId) as any[];
   res.json({
     bands: bands.map(band => ({
@@ -2335,10 +2325,10 @@ app.post('/api/admin/map-submissions/:id/review', authenticateToken, requireAdmi
 });
 
 // A visitor navigating the genre graph needs only the small public cards.
-// Never include contacts, artist biographies or per-viewer cheer state here.
+// Never include contacts, artist biographies or per-viewer follow state here.
 const genreBands = db.prepare(`
   SELECT id, name, name_zh, city_zh, image_url, genre,
-    (SELECT COUNT(*) FROM band_cheers WHERE band_id = bands.id) AS cheerCount
+    ${bandFans} AS cheerCount
   FROM bands ORDER BY id
 `);
 app.get('/api/genres/bands', (req, res) => {
@@ -2346,11 +2336,7 @@ app.get('/api/genres/bands', (req, res) => {
 });
 
 const directoryBands = db.prepare(`
-  SELECT bands.*, (SELECT COUNT(*) FROM band_cheers WHERE band_id = bands.id) AS cheer_count,
-    EXISTS(
-      SELECT 1 FROM band_cheers AS current_user_cheers
-      WHERE current_user_cheers.band_id = bands.id AND current_user_cheers.user_id = ?
-    ) AS viewer_has_cheered
+  SELECT bands.*, ${bandFans} AS cheer_count, ${viewerFollowsBand} AS viewer_has_cheered
   FROM bands
   ORDER BY bands.id ASC
 `);
@@ -2376,25 +2362,17 @@ app.get('/api/bands', optionalAppUser, (req, res) => {
   });
 });
 
-app.post('/api/bands/:id/cheers', requireAppUser, (req, res) => {
+// Old TestFlight clients use these names. Both routes mutate the same relationship.
+const legacyBandFollow: express.RequestHandler = (req, res) => {
   const appUser = (req as any).appUser as AppUserToken;
-  const band = db.prepare('SELECT id FROM bands WHERE id = ?').get(req.params.id) as any;
+  const band = db.prepare('SELECT id FROM bands WHERE id = ?').get(req.params.id) as { id: number } | undefined;
   if (!band) return res.status(404).json({ error: 'Band not found.' });
-
-  db.prepare('INSERT OR IGNORE INTO band_cheers (user_id, band_id) VALUES (?, ?)').run(appUser.userId, band.id);
-  const cheerCount = Number((db.prepare('SELECT COUNT(*) AS count FROM band_cheers WHERE band_id = ?').get(band.id) as any).count);
-  res.status(201).json({ cheered: true, cheerCount });
-});
-
-app.delete('/api/bands/:id/cheers', requireAppUser, (req, res) => {
-  const appUser = (req as any).appUser as AppUserToken;
-  const band = db.prepare('SELECT id FROM bands WHERE id = ?').get(req.params.id) as any;
-  if (!band) return res.status(404).json({ error: 'Band not found.' });
-
-  db.prepare('DELETE FROM band_cheers WHERE user_id = ? AND band_id = ?').run(appUser.userId, band.id);
-  const cheerCount = Number((db.prepare('SELECT COUNT(*) AS count FROM band_cheers WHERE band_id = ?').get(band.id) as any).count);
-  res.json({ cheered: false, cheerCount });
-});
+  const { following, fans } = setOrganizationFollow(db, appUser.userId, 'band', band.id, req.method === 'POST', true);
+  res.status(following ? 201 : 200).json({ cheered: following, cheerCount: fans });
+};
+const legacyFollowLimit = rateLimit(60, 60 * 1000, undefined, true);
+app.post('/api/bands/:id/cheers', requireAppUser, legacyFollowLimit, legacyBandFollow);
+app.delete('/api/bands/:id/cheers', requireAppUser, legacyFollowLimit, legacyBandFollow);
 
 // Compare only edited fields so an unrelated save from a manager can coexist
 // with the admin's changes. Never allow editing a directory join key in place.

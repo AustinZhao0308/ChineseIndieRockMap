@@ -4,12 +4,12 @@ import { detailKey, findDetail, drawBand } from "../lib/mapDirectory";
 import { getEventStatus } from "../lib/eventArchive";
 import * as navImages from "../lib/navImages";
 import { useRef, useState, useEffect, useMemo, useCallback } from "react";
-import { Beer, Heart, Search, Shuffle, X } from "lucide-react";
+import { UserPlus, Search, Shuffle, X } from "lucide-react";
 import type { MapRequests } from "../hooks/useMapRequests";
 import { handleDialogKey, useDialogFocus } from "../components/MapDetails";
 import ChinaMap from "../components/ChinaMap";
 import ProvincePanel from "../components/ProvincePanel";
-import BandModal, { useBandCheers } from "../components/BandModal";
+import BandModal, { useBandFollows } from "../components/BandModal";
 import VenueModal from "../components/VenueModal";
 import RehearsalRoomModal from "../components/RehearsalRoomModal";
 import SpotModal from "../components/SpotModal";
@@ -83,14 +83,14 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
   }, [isEmbedded, navigate, key, location.search, location.state]);
   const { featuredEvent } = requests;
   const [isAdBannerVisible, setIsAdBannerVisible] = useState(true);
-  const [cheerPromptBand, setCheerPromptBand] = useState<Band | null>(null);
+  const [followPromptBand, setFollowPromptBand] = useState<Band | null>(null);
 
-  const closePrompt = useDialogFocus(!!cheerPromptBand);
+  const closePrompt = useDialogFocus(!!followPromptBand);
   const onBandUpdated = useCallback<typeof updateBand>((id, changes) => {
     updateBand(id, changes);
     if (isEmbedded) notifyCheerSaved();
   }, [isEmbedded, updateBand]);
-  const cheers = useBandCheers(onBandUpdated, setCheerPromptBand);
+  const follows = useBandFollows(onBandUpdated, setFollowPromptBand);
   const selectedProvince = selectedProvinceId ? provinceData[selectedProvinceId] : null;
   const selectedItem = useMemo(() => {
     if (!selectedProvince || !selection?.kind) return null;
@@ -124,7 +124,7 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
     const next = encodeURIComponent(location.pathname + location.search);
     navigate(`/login?${register ? "mode=register&" : ""}next=${next}`, { state: { fromMap: !isEmbedded } });
   };
-  useEffect(() => { setCheerPromptBand(null); }, [location.key]);
+  useEffect(() => { setFollowPromptBand(null); }, [location.key]);
 
   const discovery = !!selection?.discovery;
   const allBands = useMemo(() => Object.entries(provinceData).flatMap(([province, group]) =>
@@ -218,29 +218,29 @@ export default function MapPage({ requests }: { requests: MapRequests }) {
         onClose={close}
         onBandClick={openDetail.bands}
         embedded={isEmbedded}
-        pendingCheers={cheers.pending}
-        onBandCheer={cheers.toggle}
+        pendingFollows={follows.pending}
+        onBandFollow={follows.toggle}
         onVenueClick={openDetail.venues}
         onRehearsalRoomClick={openDetail.rooms}
         onSpotClick={openDetail.spots}
       />
 
       <BandModal band={selectedBand}
-        onNext={discovery && allBands.length > 1 ? discover : undefined} onClose={close} cheers={cheers} />
+        onNext={discovery && allBands.length > 1 ? discover : undefined} onClose={close} follows={follows} />
 
-      {cheerPromptBand && (
+      {followPromptBand && (
         <div className="fixed inset-0 z-[80] grid place-items-center bg-black/65 p-5 backdrop-blur-sm">
-          <div role="dialog" aria-modal="true" aria-labelledby="cheer-login-title" onKeyDown={event => handleDialogKey(event, () => setCheerPromptBand(null))} className="w-full max-h-[90dvh] overflow-y-auto [overflow-wrap:anywhere] max-w-sm rounded-2xl border border-white/10 bg-[#171313] p-6 text-white shadow-2xl">
+          <div role="dialog" aria-modal="true" aria-labelledby="follow-login-title" onKeyDown={event => handleDialogKey(event, () => setFollowPromptBand(null))} className="w-full max-h-[90dvh] overflow-y-auto [overflow-wrap:anywhere] max-w-sm rounded-2xl border border-white/10 bg-[#171313] p-6 text-white shadow-2xl">
             <div className="flex items-start justify-between gap-4">
               <div className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#ffb400] text-black">
-                {isEmbedded ? <Heart size={20} fill="currentColor" /> : <Beer size={20} fill="currentColor" />}
+                <UserPlus size={20} />
               </div>
-              <button ref={closePrompt} type="button" onClick={() => setCheerPromptBand(null)} className="rounded-full p-1 text-white/50 transition-colors hover:bg-white/10 hover:text-white" aria-label="关闭">
+              <button ref={closePrompt} type="button" onClick={() => setFollowPromptBand(null)} className="rounded-full p-1 text-white/50 transition-colors hover:bg-white/10 hover:text-white" aria-label="关闭">
                 <X size={20} />
               </button>
             </div>
-            <h2 id="cheer-login-title" className="mt-5 text-xl font-semibold">{isEmbedded ? `喜欢「${cheerPromptBand.name_zh || cheerPromptBand.name}」？` : `先登录，再为 ${cheerPromptBand.name_zh || cheerPromptBand.name} 干杯`}</h2>
-            <p className="mt-2 text-sm leading-6 text-white/55">{isEmbedded ? "登录后点爱心，就能在「我的」里找到这支乐队。" : "地图和猫啤 App 共用账号。登录后可回到这里继续。"}</p>
+            <h2 id="follow-login-title" className="mt-5 text-xl font-semibold">登录后关注「{followPromptBand.name_zh || followPromptBand.name}」</h2>
+            <p className="mt-2 text-sm leading-6 text-white/55">关注后，可以在「关注」里看到乐队发布的新动态。</p>
             <div className="mt-6 grid grid-cols-2 gap-3">
               <button type="button" onClick={() => openLogin(true)} className="h-11 rounded-lg bg-white text-sm font-semibold text-black transition-colors hover:bg-white/85">注册账号</button>
               <button type="button" onClick={() => openLogin(false)} className="h-11 rounded-lg border border-white/15 text-sm font-semibold transition-colors hover:bg-white/10">去登录</button>

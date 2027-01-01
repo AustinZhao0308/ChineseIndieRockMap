@@ -51,8 +51,8 @@
 
 /* The reveal follows the rising wave, starting at the confirm button. */
 @media (prefers-reduced-motion: no-preference) {
-  .shop-receipt-fresh { animation: receipt-reveal 490ms 75ms backwards cubic-bezier(.2,.68,.3,1); }
-  .shop-receipt-fresh .shop-receipt-cap { animation: receipt-cap 440ms 240ms backwards cubic-bezier(.22,1,.36,1); }
+  .shop-receipt-fresh { animation: receipt-reveal 590ms 80ms backwards cubic-bezier(.2,.68,.3,1); }
+  .shop-receipt-fresh .shop-receipt-cap { animation: receipt-cap 530ms 285ms backwards cubic-bezier(.22,1,.36,1); }
 }
 
 @keyframes receipt-reveal {

@@ -1,3 +1,5 @@
+import { communityImageLimit } from "../src/lib/communityImages";
+import { initializeOrganizationFollows, setOrganizationFollow } from "./organizationFollows";
 import { attendanceOptions, attendanceHistory } from "./attendance";
 import { stopTime } from "../src/lib/eventArchive";
 import {studioMedia} from "./studioMedia";
@@ -42,6 +44,11 @@ const handle =
 export const followedOrganizations = `FROM org_follows f
   JOIN identity_directory d ON d.kind=f.kind AND d.id=f.target`;
 
+// Legacy likes are visible only to the owner in the full following list.
+// The separately opted-in profile preview is still limited to 30 bands.
+const listedOrganizations = `${followedOrganizations}
+  WHERE f.user_id=@id AND (f.legacy_like=0 OR f.user_id=@me)`;
+
 export function community(
   app: Express,
   db: Database.Database,
@@ -50,6 +57,7 @@ export function community(
   parse: (v: any) => any,
   scanner: Scanner | undefined = aliyunScanner(process.env),
 ) {
+  initializeOrganizationFollows(db);
   db.exec(`
 CREATE TABLE IF NOT EXISTS manuscript_images(name TEXT PRIMARY KEY,user_id INTEGER REFERENCES users);
 CREATE TABLE IF NOT EXISTS writers(user_id INTEGER PRIMARY KEY REFERENCES users);
@@ -141,8 +149,6 @@ CREATE TRIGGER IF NOT EXISTS notify_article AFTER UPDATE OF state ON manuscripts
 BEGIN INSERT INTO inbox(recipient,kind) VALUES(NEW.user_id,'article-'||NEW.state); END;
 CREATE TABLE IF NOT EXISTS org_signatures(item INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,kind TEXT NOT NULL,target INTEGER NOT NULL,name TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS org_feed ON org_signatures(kind,target,item);
-CREATE TABLE IF NOT EXISTS org_follows(user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,kind TEXT,target INTEGER,PRIMARY KEY(user_id,kind,target));
-CREATE INDEX IF NOT EXISTS org_fans ON org_follows(kind,target);
 CREATE TEMP VIEW public_threads AS SELECT c.id, CASE WHEN o.item IS NULL THEN c.user_id END user_id,
  c.article,c.parent,c.quote,c.band,c.text,c.topic,c.state,c.reason,c.created,c.nonce,coalesce((SELECT name FROM org_signatures WHERE item=c.id),u.display_name,p.source_name,'猫啤') AS author,p.title,p.summary,p.cover_image_url AS cover,b.name AS bandName
 FROM conversations c LEFT JOIN org_signatures o ON o.item=c.id LEFT JOIN users u ON c.user_id=u.id LEFT JOIN posts p ON c.article=p.id LEFT JOIN bands b ON c.band=b.id
@@ -552,15 +558,7 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
         )
       )
         fail("关注对象无效");
-      run(
-        req.body.following
-          ? "INSERT OR IGNORE INTO org_follows VALUES(?,?,?)"
-          : "DELETE FROM org_follows WHERE user_id=? AND kind=? AND target=?",
-        uid(req),
-        kind,
-        Number(id),
-      );
-      res.json({ ok: true });
+      res.json(setOrganizationFollow(db, uid(req), kind, Number(id), req.body.following));
     }),
   );
   const affiliations = (id: number) =>
@@ -678,10 +676,10 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
         identities: affiliations(id),
         genres: JSON.parse(p.genres || "[]"),
         fans: count(true),
-        follows: count(false) + one(`SELECT count(*) n ${followedOrganizations} WHERE f.user_id=?`, id).n,
+        follows: count(false) + one(`SELECT count(*) n ${listedOrganizations}`, {id, me}).n,
         bands: p.showBands
           ? all(
-              "SELECT b.id,b.name FROM band_cheers c JOIN bands b ON c.band_id=b.id WHERE c.user_id=? ORDER BY c.created_at DESC LIMIT 30",
+              "SELECT b.id,coalesce(nullif(b.name_zh,''),b.name) name FROM org_follows f JOIN bands b ON f.target=b.id WHERE f.kind='band' AND f.user_id=? ORDER BY f.created_at DESC,f.rowid DESC LIMIT 30",
               id,
             )
           : [],
@@ -788,7 +786,7 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
         UNION ALL
         SELECT d.id,d.name,NULL avatarUrl,0 writer,
           EXISTS(SELECT 1 FROM org_follows mine WHERE mine.user_id=@me AND mine.kind=d.kind AND mine.target=d.id) following,d.kind
-        ${followedOrganizations} WHERE f.user_id=@id
+        ${listedOrganizations}
         ORDER BY name COLLATE NOCASE,kind,id` : people + " ORDER BY u.id DESC";
       const items = all(sql + " LIMIT 41 OFFSET @offset", { me, id, q, offset });
       res.json({ items: items.slice(0, 40), hasMore: items.length > 40 });
@@ -1076,7 +1074,7 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
     const row = submission(uid(req),req.params.nonce);
     if (!row) return res.status(404).json({error:"暂无提交记录"});
     signature(uid(req), signedBy(row.id));
-    if (!Array.isArray(req.body?.images ?? []) || req.params.nonce !== req.body?.nonce)
+    if (!Array.isArray(req.body?.images ?? []) || req.body?.images?.length > communityImageLimit || req.params.nonce !== req.body?.nonce)
       fail("请检查提交记录");
     if (row.digest !== fingerprint(req.body) || !["public","pending","returned"].includes(row.state))
       return res.status(409).json(conflict(row));
@@ -1120,7 +1118,7 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       if (
         !text ||
         !Array.isArray(images) ||
-        images.length > (parent ? 1 : 4) ||
+        images.length > communityImageLimit ||
         !/^[a-zA-Z0-9-]{8,64}$/.test(clean(nonce))
       )
         fail("请检查正文、话题和图片数量");

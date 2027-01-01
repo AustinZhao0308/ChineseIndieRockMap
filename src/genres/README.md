@@ -17,4 +17,4 @@
 
 从仓库根目录执行 `node --import tsx scripts/import-genres.mjs 路径/genres.json`，输入为已核对完成的完整导出。该脚本仅生成上述前三个文件。词表或关系变化时，再按[坐标生成说明](../../scripts/genre-layout/README.md)重建布局。最后运行 `npm test`、`npm run lint` 和 `npm run build`。
 
-乐队列表通过 GET /api/genres/bands 读取公开资料，按干杯数降序、名称升序显示。地图、演出和乐队详情共用标签解析规则。浏览时不回写数据库。编辑时共用 GenrePicker，报名、勘误、审核、后台、导入及播放器风格标签共用 selectedGenres 校验。未修改的历史字段原样保留，新增或改动的风格仅保存词表正式名称，以「 / 」连接。
+乐队列表通过 GET /api/genres/bands 读取公开资料，按关注人数降序、名称升序显示。地图、演出和乐队详情共用标签解析规则。浏览时不回写数据库。编辑时共用 GenrePicker，报名、勘误、审核、后台、导入及播放器风格标签共用 selectedGenres 校验。未修改的历史字段原样保留，新增或改动的风格仅保存词表正式名称，以「 / 」连接。

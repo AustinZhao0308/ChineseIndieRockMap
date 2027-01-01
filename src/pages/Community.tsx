@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { Interactions, type Publication } from "./CommunityInteractions";
 import "./community-motion.css";
 import {recordView} from "../lib/recordView";
@@ -23,6 +24,7 @@ import {
 import {
   Bell,
   BadgeCheck,
+  Check,
   Pin,
   ChevronDown,
   ArrowLeft,
@@ -139,7 +141,6 @@ function relativeTime(raw: string) {
 }
 
 function Entry({
-  onReply,
   refresh,
   item: i,
   detail = false,
@@ -152,8 +153,7 @@ function Entry({
   localHighlight?: number;
   detail?: boolean;
   root?: Item;
-  refresh: () => void;
-  onReply?: (result?: Publication) => void;
+  refresh: (result?: Publication) => void;
 }) {
   const comment = !!root;
   const thread = comment || detail;
@@ -312,7 +312,7 @@ function Entry({
           <div
             className={
               "mt-3 grid gap-1.5 " +
-              (i.images.length > 1 ? "grid-cols-2" : "justify-items-start")
+              (i.images.length >= 5 ? "grid-cols-3" : i.images.length > 1 ? "grid-cols-2" : "justify-items-start")
             }
           >
             {i.images.map((url, index) => (
@@ -333,7 +333,7 @@ function Entry({
                         ? "max-h-[76dvh] max-w-full object-contain"
                         : "max-h-[min(54dvh,30rem)] max-w-full object-contain")
                   }
-                  src={thread ? url : url.replace(".jpg", "-thumb.jpg")}
+                  src={thread && i.images.length === 1 ? url : url.replace(".jpg", "-thumb.jpg")}
                   alt="动态配图"
                 />
               </button>
@@ -392,7 +392,7 @@ function Entry({
             key={i.id + ":" + appToken + ":" + i.created}
             item={i}
             detail={detail}
-            onReply={onReply ?? refresh}
+            onReply={refresh}
           />
         )}
         {detail && topic && <div className="mt-1 border-t border-white/[.08] pt-2 pb-1">{topic}</div>}
@@ -453,6 +453,25 @@ function ThreadReplies({ root, focus, cursor, onReply }: {
   );
 }
 
+// Keep success feedback out of individual rows: replacing a row during a
+// refresh shouldn't hide its confirmation or stack two notices on top of it.
+function usePublicationNotice(detail = false) {
+  const [posted, setPosted] = useState<Publication>();
+  useEffect(() => {
+    if (!posted) return;
+    const timer = window.setTimeout(() => setPosted(undefined), 2300);
+    return () => window.clearTimeout(timer);
+  }, [posted]);
+  const notice = posted && createPortal(
+    <div className="publication-notice" data-detail={detail} role="status" key={posted.id}>
+      <span><Check aria-hidden size={15} strokeWidth={3} /></span>
+      {posted.reply ? "已回复" : "已发布引用"}
+    </div>,
+    document.body,
+  );
+  return { notice, setPosted };
+}
+
 export default function Community() {
   const { mode = "latest", value = "0" } = useParams();
   const [params] = useSearchParams();
@@ -461,6 +480,7 @@ export default function Community() {
   const navigate = useNavigate();
   const cursor = Number(params.get("before")) || 0;
   const detail = mode === "item";
+  const { notice, setPosted } = usePublicationNotice(detail);
   const focus = Number(params.get("focus")) || 0;
   const special = ["blocked", "inbox", "fans", "follows", "likes"].includes(
     mode,
@@ -511,6 +531,7 @@ export default function Community() {
       to={"/community/item/" + target.parent + "?focus=" + target.id} />
   );
   function reload(result?: Publication) {
+    if (result) setPosted(result);
     if (detail && result?.reply) {
       // Bring the new reply into view even on a large or ranked thread.
       const params = new URLSearchParams(fullThread(location.search).search);
@@ -551,6 +572,7 @@ export default function Community() {
     <main className={"min-h-dvh bg-[#0e0c0b] text-white " + (detail
       ? "pb-[calc(6rem+env(safe-area-inset-bottom))] pt-[calc(3.25rem+env(safe-area-inset-top))] sm:pt-20"
       : "pb-16 pt-[calc(4rem+env(safe-area-inset-top))] sm:pt-20")}>
+      {notice}
       <div
         className={
           "mx-auto grid items-start gap-10 px-4 " +
@@ -661,7 +683,7 @@ export default function Community() {
                 topics
               ) : feed.value?.items.length ? (
                 feed.value.items.map((i) => (
-                  <Entry key={i.id} item={i} detail={detail} refresh={reload} onReply={reload} />
+                  <Entry key={i.id} item={i} detail={detail} refresh={reload} />
                 ))
               ) : (
                 <p className="py-16 text-center text-stone-400">
@@ -746,14 +768,16 @@ function OrgMatches({ query }: { query: string }) {
     </div>
   );
 }
-function OrgHeader({
+export function OrgHeader({
   kind,
   id,
+  compact,
   embedded,
 }: {
   kind: string;
   id: string;
   embedded?: boolean;
+  compact?: boolean;
 }) {
   const { appToken } = useSession();
   const url = "/api/community/organizations/" + kind + "/" + Number(id);
@@ -781,6 +805,28 @@ function OrgHeader({
       setBusy(false);
     }
   }
+  const follow = appToken ? (
+    <button
+      className="community-follow shrink-0 rounded-full border border-orange-300/40 px-5 py-2 text-sm text-orange-200"
+      aria-pressed={!!o.following}
+      disabled={busy || refreshing}
+      onClick={toggle}
+    >
+      {o.following ? "已关注" : "关注"}
+    </button>
+  ) : (
+    <Link to={"/login?next=" + encodeURIComponent(compact ? "/bands/" + id : "/community/org" + kind + "/" + id)}>
+      登录关注
+    </Link>
+  );
+  if (compact) return (
+    <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
+      {follow}
+      <span className="text-white/60">{o.fans} 位关注者</span>
+      {problem && <span role="alert">{problem}</span>}
+      {refreshError && <button onClick={refresh}>刷新失败，点击重试</button>}
+    </div>
+  );
   return (
     <header className="border-b border-white/10 py-6">
       <div className="flex items-center justify-between gap-4">
@@ -792,20 +838,7 @@ function OrgHeader({
             {o.name}
           </h1>
         </div>
-        {appToken ? (
-          <button
-            className="community-follow shrink-0 rounded-full border border-orange-300/40 px-5 py-2 text-sm text-orange-200"
-            aria-pressed={!!o.following}
-            disabled={busy || refreshing}
-            onClick={toggle}
-          >
-            {o.following ? "已关注" : "关注"}
-          </button>
-        ) : (
-          <Link to={"/login?next=/community/org" + kind + "/" + id}>
-            登录关注
-          </Link>
-        )}
+        {follow}
       </div>
       {problem && <p role="alert">{problem}</p>}
       {refreshError && <button className="text-sm" onClick={refresh}>刷新失败，点击重试</button>}
@@ -852,6 +885,7 @@ function Pages({
   const [cursor, move] = useState(initial);
   const [before, keep] = useState<Item[]>([]);
   const [localHighlight, highlight] = useState<number>();
+  const { notice, setPosted } = usePublicationNotice();
   const navigate = useNavigate();
   const location = useLocation();
   const nextQuery = new URLSearchParams(location.search);
@@ -879,22 +913,20 @@ function Pages({
   }
   return (
     <>
+      {notice}
       {items.map((i) => (
         <Entry
           key={i.id}
           item={i}
-          refresh={
-            onReply ??
-            (() => {
-              keep([]);
-              move(0);
-              retry();
-            })
-          }
           root={root}
           jump={jump}
           localHighlight={localHighlight}
-          onReply={onReply}
+          refresh={onReply ?? ((result) => {
+            if (result) setPosted(result);
+            keep([]);
+            move(0);
+            retry();
+          })}
         />
       ))}
       {loading ? (
@@ -967,7 +999,7 @@ export function OrganizationSections({
         children
       ) : (
         <div className="max-w-2xl rounded-2xl bg-[#171412] px-5 text-white">
-          {section === "org" + kind && (
+          {kind !== "band" && section === "org" + kind && (
             <OrgHeader kind={kind} id={String(id)} embedded />
           )}
           <Pages key={[section, id, initial, appToken].join(":")} mode={section} id={id} initial={initial} />

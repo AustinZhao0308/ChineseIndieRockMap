@@ -5,7 +5,7 @@ import { once } from "node:events";
 import express from "express";
 import Database from "better-sqlite3";
 import { caps } from "../server/caps.ts";
-import { day, iso } from "../server/capStore.ts";
+import { capSchema, day, iso } from "../server/capStore.ts";
 
 const customer = "/api/caps",
   admin = "/api/admin/caps",
@@ -431,6 +431,47 @@ test("postponement clears legacy cancellation promises and historical cleanup is
   db.exec("DELETE FROM featured_events");
   assert.equal((await user("/summary")).balance, 525);
   assert.equal((await user("/orders")).items[0].status, "fulfilled");
+});
+
+test("old address books migrate once, using each owner's newest address", async t => {
+  const { db, user } = await setup(t);
+  db.exec(`
+    DROP INDEX cap_one_default;
+    ALTER TABLE cap_addresses DROP COLUMN is_default;
+    INSERT INTO cap_addresses (user_id,name,phone,address)
+      VALUES (1,'甲','13800000000','旧地址'),(2,'乙','13800000000','乙地址'),(1,'甲','13800000000','新地址');
+  `);
+  capSchema(db);
+  const [latest, earlier] = (await user("/addresses")).items;
+  assert.equal(latest.isDefault, true);
+  assert.equal(earlier.isDefault, false);
+  assert.equal((await user("/addresses", undefined, 2)).items[0].isDefault, true);
+  await user("/addresses", { ...earlier, action: "default" });
+  capSchema(db);
+  assert.equal((await user("/addresses")).items.find(a => a.isDefault).id, earlier.id);
+});
+
+test("default address is unique, owner scoped, versioned and replaced only when deleted", async t => {
+  const { user } = await setup(t);
+  const book = (body, who = 1, status = 200) => user("/addresses", body, who, status);
+  const create = { action: "create", ...shipping };
+  const [first] = (await book(create)).items;
+  assert.equal(first.isDefault, true);
+  const [next] = (await book({ ...create, name: "地址二" })).items;
+  assert.equal(next.isDefault, false);
+  await book({ ...next, action: "default" }, 2, 409);
+  const switched = await book({ ...next, action: "default" });
+  assert.deepEqual(switched.items.filter(a => a.isDefault).map(a => a.id), [next.id]);
+  await book({ ...first, action: "default" }, 1, 409);
+  await book({ ...next, action: "delete" }, 1, 409);
+  const [third] = (await book({ ...create, name: "地址三" })).items;
+  const removed = await book({ ...switched.items[1], action: "delete" });
+  assert.equal(removed.items.find(a => a.isDefault).id, next.id);
+  const remaining = await book({ ...switched.items[0], action: "delete" });
+  assert.equal(remaining.items[0].id, third.id);
+  assert.equal(remaining.items[0].isDefault, true);
+  await book({ ...remaining.items[0], action: "delete" });
+  assert.equal((await book(create)).items[0].isDefault, true);
 });
 
 test("address book is private, versioned, bounded and cleared on account closure", async t => {

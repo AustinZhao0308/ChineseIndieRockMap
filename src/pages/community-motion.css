@@ -40,8 +40,10 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .community-indicator {
-    transition: transform 220ms cubic-bezier(.22,1,.36,1);
+    transition: transform 310ms cubic-bezier(.28, .05, .17, 1);
   }
+
+  .community-tabs > :is(a, button) { transition: color 200ms, opacity 200ms; }
 
   .community-actions button,
   .community-follow {
@@ -103,3 +105,46 @@
 @keyframes community-locate {
   from { background-color: rgb(255 125 62 / 25%); }
 }
+
+/* A single opaque, high-contrast confirmation floats above the input bar. */
+.publication-notice {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  inset-inline: 0;
+  bottom: calc(2rem + env(safe-area-inset-bottom));
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  gap: 10px;
+  padding: 11px 21px 11px 13px;
+  background: #fff5e6;
+  color: #24160d;
+  border-radius: 999px;
+  box-shadow: 0 8px 30px #0006, 0 2px 6px #0004;
+  font-size: 15px;
+  font-weight: 650;
+}
+.publication-notice[data-detail=true] { bottom: calc(6rem + env(safe-area-inset-bottom)); }
+.publication-notice span {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  color: white;
+  background: #ce4b0f;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .publication-notice {
+    animation: publication-in 310ms cubic-bezier(.2,.95,.32,1.15), publication-out 210ms 2s ease-in forwards;
+  }
+  .publication-notice svg { animation: publication-tick 300ms 90ms ease-out backwards; }
+}
+@keyframes publication-in { from { opacity: 0; transform: translateY(13px) scale(.92); } }
+@keyframes publication-tick {
+  0% { transform: scale(.2); opacity: 0; }
+  65% { transform: scale(1.2); }
+}
+@keyframes publication-out { to { opacity: 0; transform: translateY(5px); } }

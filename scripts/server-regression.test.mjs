@@ -82,7 +82,7 @@ before(async () => {
       VALUES (1, 'label', 'test-label', '测试厂牌', 'fixture');
     INSERT INTO users(id, display_name) VALUES (1, '听众');
     UPDATE bands SET label_account_id = 1;
-    INSERT INTO band_cheers(user_id, band_id) SELECT 1, id FROM bands WHERE band_id = 'hedgehog';
+    INSERT INTO org_follows(user_id,kind,target) SELECT 1,'band',id FROM bands WHERE band_id = 'hedgehog';
   `);
   await writeEvent('', concert);
   await writeEvent('', { ...concert, slug: 'two' });
@@ -1279,4 +1279,42 @@ test('owner migration keeps original password and closes shared logins', async()
   await request('/account',{method:'DELETE',token,status:403});
   await post('/login',{username:'admin',password},null,410);
   await request('/admin/claims',{token:admin,status:401});
+});
+
+test('legacy and current apps share a band follow and return authoritative counts', async () => {
+  const id=db.prepare("INSERT INTO users(display_name) VALUES ('关注合并')").run().lastInsertRowid;
+  const token=jwt.sign({role:'user',userId:id},userKey);
+  const {id:bandId}=db.prepare('SELECT id FROM bands LIMIT 1').get();
+  const org='/community/organizations/band/'+bandId, legacy='/bands/'+bandId+'/cheers';
+  const initial=(await request(org,{token})).fans;
+  const state=async followed=>{
+    const header=await request(org,{token});
+    const band=(await request('/bands',{token})).find(x=>x.id===bandId);
+    assert.equal(header.following,Number(followed));
+    assert.equal(header.fans,initial+Number(followed));
+    assert.equal(band.viewerHasCheered,followed);
+    assert.equal(band.cheerCount,header.fans);
+    const account=await request('/account/cheers',{token});
+    assert.deepEqual(account.bands.map(x=>x.id),followed?[bandId]:[]);
+    assert.equal((await request('/community/person/'+id,{token})).follows,Number(followed));
+  };
+  const visibility=async visible=>{
+    const list='/community/people/follows/'+id+'?includeOrganizations=1';
+    assert.deepEqual((await request(list,{token})).items.map(x=>x.id),[bandId]);
+    assert.equal((await request('/community/person/'+id)).follows,Number(visible));
+    assert.deepEqual((await request(list)).items.map(x=>x.id),visible?[bandId]:[]);
+  };
+  await state(false);
+  await request(legacy,{token,method:'POST',status:201});
+  await state(true);
+  await visibility(false);
+  const update=following=>request(org,{token,body:{following},method:'POST',clientIp:'192.0.2.88'});
+  assert.deepEqual(await update(true),{ok:true,following:true,fans:initial+1});
+  await state(true);
+  await update(false);
+  await state(false);
+  await update(true);
+  await visibility(true);
+  await request(legacy,{token,method:'DELETE'});
+  await state(false);
 });
