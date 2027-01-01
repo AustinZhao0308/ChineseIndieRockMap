@@ -1,3 +1,4 @@
+import { validSubmissionId } from "../src/lib/communitySubmission";
 import { communityImageLimit } from "../src/lib/communityImages";
 import { initializeOrganizationFollows, setOrganizationFollow } from "./organizationFollows";
 import { attendanceOptions, attendanceHistory } from "./attendance";
@@ -1170,13 +1171,10 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
         topic = clean(req.body?.topic).replace(/^#+/, "");
       if (tooLong(topic,40)) fail("话题不能超过 40 个字符");
       if (tooLong(text,parent ? 300 : 500)) fail(parent ? "评论不能超过 300 个字符" : "动态不能超过 500 个字符");
-      if (
-        !text ||
-        !Array.isArray(images) ||
-        images.length > communityImageLimit ||
-        !/^[a-zA-Z0-9-]{8,64}$/.test(clean(nonce))
-      )
-        fail("请检查正文、话题和图片数量");
+      if (!text) fail(parent ? "请填写回复内容" : "请填写正文");
+      if (!Array.isArray(images)) fail("配图格式异常，请重新选择图片");
+      if (images.length > communityImageLimit) fail(`最多添加 ${communityImageLimit} 张图片`);
+      if (!validSubmissionId(nonce)) fail("提交编号无效，请刷新页面后重试");
       if (
         [parent, quote, band, event, record, mention, replyTo, venue].some(
           (x) => x != null && (!Number.isSafeInteger(x) || x <= 0),

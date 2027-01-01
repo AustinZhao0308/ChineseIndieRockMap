@@ -1,3 +1,4 @@
+import { newSubmissionId } from "../lib/communitySubmission";
 import {MentionEditor,trimmedMentions,type Mention} from "./InlineMentions";
 import { communityImageLimit } from "../lib/communityImages";
 import { viewArtwork } from "../components/ArtworkViewer";
@@ -105,9 +106,10 @@ export function Interactions({
   }
   function open(next: ComposeMode, shortcut?: "image" | "expand") {
     if (busy || !signedIn()) return;
+    const draft = readDraft(draftKey(next));
+    nonce.current = draft.nonce;
     setMode(next);
     setMessage("");
-    const draft = readDraft(draftKey(next));
     expand(shortcut === "expand");
     pickOnOpen.current = shortcut === "image" && !draft.uncertain && (draft.images?.length ?? 0) < communityImageLimit;
     attach(draft.images ?? []);
@@ -117,7 +119,6 @@ export function Interactions({
     setConflict(draft.conflict ?? "");
     if (draft.uncertain && !draft.conflict)
       setMessage("发送结果待确认，请重试原稿");
-    nonce.current = draft.nonce;
   }
   useLayoutEffect(() => {
     if (mode) {
@@ -508,7 +509,7 @@ export function Interactions({
                   type="button"
                   className="mt-2 underline"
                   onClick={() => {
-                    const next = crypto.randomUUID();
+                    const next = newSubmissionId();
                     if (!writeDraft(draftKey(mode), { nonce: next, text, mentions, images })) {
                       setMessage("新稿未能暂存，请勿关闭页面");
                       return;

@@ -1,3 +1,4 @@
+import { newSubmissionId, validSubmissionId } from "../lib/communitySubmission";
 import {MentionEditor,trimmedMentions,type Mention} from "./InlineMentions";
 import { useState, useRef, useEffect } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -41,19 +42,24 @@ type Draft = { mentions?:Mention[]; text: string; nonce: string; images?: string
 export function readDraft(key: string): Draft {
   try {
     const draft = JSON.parse(sessionStorage.getItem(key) || "null");
-    if (typeof draft?.text === "string" && draft.nonce) {
+    if (typeof draft?.text === "string") {
       // Existing tabs may still have a single-photo reply from the previous composer.
       if (!draft.images && typeof draft.image === "string") draft.images = [draft.image];
       const edits = JSON.parse(sessionStorage.getItem(key + ":text") || "null");
-      if (edits?.nonce === draft.nonce && typeof edits.text === "string") {
+      if (edits && edits.nonce === draft.nonce && typeof edits.text === "string") {
         draft.text = edits.text;
         if (edits.mentions) draft.mentions = edits.mentions;
         else delete draft.mentions;
       }
+      // Recover the latest text before replacing IDs rejected by the publish API.
+      if (!validSubmissionId(draft.nonce)) {
+        draft.nonce = newSubmissionId();
+        writeDraft(key, draft);
+      }
       return draft;
     }
   } catch {}
-  return { text: "", nonce: crypto.randomUUID() };
+  return { text: "", nonce: newSubmissionId() };
 }
 // Once the photos are stored, typing should not serialize several MiB per keystroke.
 export function writeDraftText(key: string, text: string, nonce: string, hasPhotos: boolean, mentions?:Mention[]) {
@@ -452,7 +458,7 @@ export function ReviewStatus({
               </label>
             )}
             {draft.conflict && <p className="text-sm text-orange-200">
-              {draft.conflict} <button onClick={() => change({ text, mentions:draft.mentions, nonce: crypto.randomUUID() })}>保留当前文字，另存新稿</button>
+              {draft.conflict} <button onClick={() => change({ text, mentions:draft.mentions, nonce: newSubmissionId() })}>保留当前文字，另存新稿</button>
             </p>}
             <button
               disabled={busy || !!draft.conflict || (expired && !draft.omitImages) || !text.trim() || lengthOf(text) > limit}

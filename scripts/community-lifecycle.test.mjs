@@ -497,3 +497,29 @@ test('inline mentions use UTF-16 offsets, validate targets and deliver once',asy
   assert.equal((await list(3,'item',id))[0].mentions.length,3);
   await publish(3,{text,mentions},400);
 });
+
+test('web restores a broken reply draft and posts it exactly once without randomUUID',async t=>{
+  const {readDraft}=await import('../src/pages/CommunityActions.tsx');
+  const {publish,list}=await fixture(t);
+  const root=await publish(1);
+  const comment=await publish(2,{parent:root.id,text:'厉害呀。'});
+  const key='cb-compose:3:'+comment.id+':reply';
+  const data=new Map([[key,JSON.stringify({nonce:'',text:'哈哈哈哈',images:[],mentions:[]})]]);
+  const storage=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage');
+  Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{
+    getItem:k=>data.get(k) ?? null, setItem:(k,v)=>data.set(k,v), removeItem:k=>data.delete(k)
+  }});
+  t.after(()=>{if(storage)Object.defineProperty(globalThis,'sessionStorage',storage);else delete globalThis.sessionStorage});
+  t.mock.method(crypto,'randomUUID',()=>{throw Error('unavailable')});
+  const draft=readDraft(key);
+  assert.equal(draft.text,'哈哈哈哈');
+  assert.equal(readDraft(key).nonce,draft.nonce);
+  assert.notEqual(readDraft('fresh').nonce,draft.nonce);
+  const payload={...draft,parent:root.id,replyTo:comment.id};
+  assert.match((await publish(3,{...payload,nonce:''},400)).error,/提交编号/);
+  assert.match((await publish(3,{...payload,text:' '},400)).error,/回复内容/);
+  const result=await publish(3,payload);
+  assert.equal(result.state,'public');
+  assert.equal((await publish(3,payload)).id,result.id);
+  assert.equal((await list(1,'comments',root.id)).filter(r=>r.text==='哈哈哈哈' && r.replyTo===comment.id).length,1);
+});
