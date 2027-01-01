@@ -188,10 +188,10 @@ export default function MapDetails({ item, onClose, title, badge, contactHint, o
                 </div>
                 {action}
               </div>
-              {"genre" in item && (item.genre || item.cheerCount > 0) && (
+              {"genre" in item && (item.genre || (embedded && item.cheerCount > 0)) && (
                 <p className="mt-2 flex flex-wrap items-center gap-x-3 text-sm leading-5 text-orange-200">
                   {item.genre && <GenreLinks raw={item.genre} embedded={embedded}/>}
-                  {item.cheerCount > 0 && <span className="text-xs text-white/70">{item.cheerCount} 人关注</span>}
+                  {embedded && item.cheerCount > 0 && <span className="text-xs text-white/70">{item.cheerCount} 人关注</span>}
                 </p>
               )}
             </div>
