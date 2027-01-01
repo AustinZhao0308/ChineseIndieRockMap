@@ -132,6 +132,10 @@ CREATE TABLE IF NOT EXISTS hidden_affiliations(user_id INTEGER,kind TEXT,target 
 CREATE TEMP VIEW public_affiliations AS SELECT f.* FROM listener_affiliations f
  WHERE NOT EXISTS(SELECT 1 FROM hidden_affiliations h WHERE (h.user_id,h.kind,h.target)=(f.user_id,f.kind,f.target));
 CREATE TABLE IF NOT EXISTS listener_profiles(user_id INTEGER PRIMARY KEY REFERENCES users, bio TEXT,city TEXT,genres TEXT,showBands INTEGER);
+CREATE TABLE IF NOT EXISTS inline_mentions(
+  item INTEGER REFERENCES conversations ON DELETE CASCADE, start INTEGER, kind TEXT, target INTEGER, name TEXT,
+  PRIMARY KEY(item,start)
+);
 CREATE TABLE IF NOT EXISTS thread_links(item INTEGER PRIMARY KEY REFERENCES conversations ON DELETE CASCADE,event INTEGER,record INTEGER,replyTo INTEGER,mention INTEGER);
 CREATE INDEX IF NOT EXISTS linked_event ON thread_links(event,item);
 CREATE INDEX IF NOT EXISTS linked_record ON thread_links(record,item);
@@ -209,6 +213,20 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
       END;
     `);
   })();
+  // Only deliver once per person, after the post is visible (including delayed moderation).
+  for (const [trigger, when] of [["links","INSERT ON thread_links"],["review","UPDATE OF state ON conversations WHEN OLD.state='pending' AND NEW.state='public'"]]) {
+    const item = trigger === "links" ? "NEW.item" : "NEW.id";
+    db.exec(`CREATE TRIGGER IF NOT EXISTS mention_${trigger} AFTER ${when}
+      BEGIN
+        INSERT INTO inbox(recipient,actor,kind,item)
+        SELECT DISTINCT m.target,c.user_id,'mention',c.id FROM inline_mentions m JOIN conversations c ON c.id=m.item
+        JOIN users u ON u.id=m.target AND u.status='active'
+        WHERE m.item=${item} AND c.state='public' AND m.kind='user' AND m.target!=c.user_id
+        AND NOT EXISTS(SELECT 1 FROM thread_links WHERE item=c.id AND mention=m.target)
+        AND NOT EXISTS(SELECT 1 FROM community_actions WHERE kind='block' AND
+          ((user_id=m.target AND target=c.user_id) OR (user_id=c.user_id AND target=m.target)));
+      END;`);
+  }
   // Stable integer cursors shared by new posts, reposts and both save mechanisms.
   // Historical actions have no timestamp. Preserve their insertion order once.
   db.transaction(() => {
@@ -336,9 +354,9 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
     !!v && (action(u, "block", v) || action(v, "block", u));
   // Apply visibility and pagination first. Fetch counts and flags for that
   // page in one SQLite call without multiplying media by likes or comments.
-  const visibleToViewer = (alias: string) => `NOT EXISTS (
+  const visibleToViewer = (alias: string, field = "user_id") => `NOT EXISTS (
     SELECT 1 FROM community_actions WHERE kind='block' AND
-    ((user_id=@u AND target=${alias}.user_id) OR (user_id=${alias}.user_id AND target=@u)))`;
+    ((user_id=@u AND target=${alias}.${field}) OR (user_id=${alias}.${field} AND target=@u)))`;
   const canManage = (alias: string) => `EXISTS (SELECT 1 FROM community_recipients owner
     WHERE owner.item=${alias}.id AND owner.user_id=@u)`;
   const reactionCount = (kind: "like" | "repost", item: string) =>
@@ -392,6 +410,13 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
         (SELECT display_name FROM users WHERE id=@v AND @mode IN ('profile','shares') AND (id!=c.user_id OR c.user_id IS NULL) AND EXISTS(SELECT 1 FROM community_actions WHERE user_id=@v AND kind='repost' AND target=c.id)) repostBy,
         (SELECT f.display_name FROM community_actions r JOIN users f ON f.id=r.user_id JOIN community_actions z ON z.target=f.id AND z.user_id=@u AND z.kind='follow' WHERE @mode='following' AND r.kind='repost' AND r.target=c.id LIMIT 1) sharedBy,
         o.kind orgKind,o.target orgId,o.name orgName,l.event,l.record,l.replyTo,
+        (SELECT json_group_array(json_object('kind',m.kind,'id',m.target,'start',m.start,'name',m.name,
+           'username',CASE WHEN m.kind='label' THEN (SELECT username FROM accounts WHERE id=m.target) END) ORDER BY m.start)
+         FROM inline_mentions m WHERE m.item=c.id AND
+          CASE WHEN m.kind='user' THEN EXISTS(SELECT 1 FROM users u WHERE u.id=m.target AND u.status='active' AND ${visibleToViewer("m","target")})
+          ELSE EXISTS(SELECT 1 FROM identity_directory d WHERE d.kind=m.kind AND d.id=m.target) END) inlineData,
+        publisher.username labelUsername,publisher.logo_url labelLogo,
+        (SELECT published_at FROM posts WHERE id=c.article) articlePublishedAt,
         CASE WHEN o.item IS NOT NULL THEN ${canManage("c")} END manager,
         (SELECT venue FROM thread_venues WHERE item=c.id) venue,
         (SELECT coalesce(nullif(v.name_zh,''),v.name) FROM thread_venues tv JOIN venues v ON tv.venue=v.id WHERE tv.item=c.id) venueName,
@@ -418,7 +443,9 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
           ELSE EXISTS(SELECT 1 FROM community_actions WHERE user_id=@u AND kind='save' AND target=c.id) END saved,
         (SELECT q.author||' · '||substr(coalesce(q.title,q.text),1,120) FROM public_threads q
           WHERE q.id=c.quote AND q.parent IS NULL AND ${visibleToViewer("q")}) excerpt
-      FROM page c LEFT JOIN org_signatures o ON o.item=c.id LEFT JOIN thread_links l ON l.item=c.id ORDER BY c.feedRank ${order}`,
+      FROM page c LEFT JOIN org_signatures o ON o.item=c.id LEFT JOIN accounts publisher ON o.kind='label' AND publisher.id=o.target
+        AND publisher.account_type='label' AND publisher.status='active'
+      LEFT JOIN thread_links l ON l.item=c.id ORDER BY c.feedRank ${order}`,
       params,
     );
     const items = rows
@@ -438,10 +465,12 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
           manager,
           pinned,
           directReplies,
-          mentionData,
+          inlineData, mentionData,
+          labelLogo,
           ...safe
         }) => ({
           ...safe,
+          mentions: JSON.parse(inlineData),
           mention: mentionData ? JSON.parse(mentionData) : null,
           userId: user_id,
           liked: !!liked,
@@ -460,7 +489,7 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
                 author: safe.orgName,
                 ownSignature: !!manager,
                 userId: null,
-                avatarUrl: null,
+                avatarUrl: labelLogo ?? null,
                 writer: 0,
                 following: false,
               }
@@ -635,6 +664,25 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
   app.get("/api/community/options", (_req, res) =>
     res.json({ genres: allowedGenres }),
   );
+  app.get("/api/community/mentions",g.login,handle((req,res)=>{
+    const q = clean(req.query.q).slice(0,60), kind = clean(req.query.kind);
+    if (kind === "user") return res.json({items:all(`SELECT ${personFields},'user' kind,
+      (SELECT group_concat(role,' · ') FROM (
+        SELECT DISTINCT CASE f.kind WHEN 'band' THEN '乐队成员' WHEN 'venue' THEN '场地' ELSE '厂牌' END role
+        FROM public_affiliations f JOIN community_managers cm USING(user_id,kind,target) WHERE f.user_id=u.id
+      )) roles
+      ${peopleFrom} WHERE ${visiblePerson} AND instr(lower(u.display_name),lower(@q))>0
+      ORDER BY following DESC,writer DESC,u.id DESC LIMIT 40`,{me:uid(req),q})});
+    if (!["band","venue","label"].includes(kind)) fail("请选择提及类型");
+    const table = kind==="label" ? "accounts" : kind==="band" ? "bands" : "venues";
+    const image = kind==="label" ? "logo_url" : "image_url";
+    const alias = kind==="label" ? "username" : "name";
+    res.json({items:all(`SELECT d.*,a.${image} avatarUrl,
+      EXISTS(SELECT 1 FROM community_managers cm WHERE cm.kind=d.kind AND cm.target=d.id) verified
+      FROM identity_directory d JOIN ${table} a ON a.id=d.id WHERE d.kind=? AND
+      instr(lower(d.name||' '||coalesce(a.${alias},'')||' '||coalesce(d.city,'')),lower(?))>0
+      ORDER BY verified DESC,d.name COLLATE NOCASE LIMIT 40`,kind,q)});
+  }));
   app.get("/api/community/links", g.optional, (req, res) => {
     const q = clean(req.query.q).slice(0, 60);
     const records = req.query.kind === "record";
@@ -1059,10 +1107,17 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
   const submission = (user: number, nonce: string) => one(
     `SELECT c.id,c.state,c.text,f.digest FROM conversations c
      LEFT JOIN submission_fingerprints f ON f.item=c.id WHERE c.user_id=? AND c.nonce=?`, user,nonce);
+  // Positions count UTF-16 code units in the trimmed plain text (DOM and UITextView).
+  const mentionsOf = (body:any) => {
+    const list = body.mentions ?? [];
+    if (!Array.isArray(list) || list.length>20) fail("一次最多提及 20 次");
+    return list.map((m:any)=>({kind:clean(m?.kind),id:m?.id,start:m?.start,name:m?.name}));
+  };
   const fingerprint = (body: any) => createHash("sha256").update(JSON.stringify([
     clean(body.text),clean(body.topic).replace(/^#+/, ""),body.parent,body.quote,body.band,
     body.event,body.record,body.mention,body.replyTo,body.venue,
     body.identity?.kind,body.identity?.id,(body.images ?? []).map((pair:any) => clean(pair?.image)),
+    ...(mentionsOf(body).length ? [mentionsOf(body)] : []),
   ])).digest("hex");
   const conflict = (row: any) => ({
     id:row.id,state:row.state,code:"nonce_conflict",previous:row.state==="removed" ? "" : row.text,
@@ -1234,6 +1289,17 @@ WHERE c.state='public' AND (o.item IS NOT NULL OR c.user_id IS NULL OR u.status=
               org.name,
             );
           run("INSERT INTO submission_fingerprints VALUES(?,?)",id,digest);
+          let end = 0;
+          for (const m of mentionsOf(req.body)) {
+            if (!Number.isSafeInteger(m.start) || m.start<end || !Number.isSafeInteger(m.id) || m.id<=0 ||
+                !["user","band","venue","label"].includes(m.kind)) fail("提及位置无效");
+            const target = m.kind==="user" ? one("SELECT display_name name FROM users WHERE id=? AND status='active'",m.id)
+              : one("SELECT name FROM identity_directory WHERE kind=? AND id=?",m.kind,m.id);
+            if (!target || target.name!==m.name || !text.startsWith("@"+target.name,m.start) ||
+                (m.kind==="user" && hidden(u,m.id))) fail("提及对象已变更，请重新选择");
+            end=m.start+1+target.name.length;
+            run("INSERT INTO inline_mentions VALUES(?,?,?,?,?)",id,m.start,m.kind,m.id,m.name);
+          }
           if (venue) run("INSERT INTO thread_venues VALUES(?,?)",id,venue);
           run(
             "INSERT INTO thread_links VALUES(?,?,?,?,?)",

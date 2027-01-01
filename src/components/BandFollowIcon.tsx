@@ -1,17 +1,8 @@
-import { Check, Plus } from "lucide-react";
+import { Beer } from "lucide-react";
 import { useEffect, useRef } from "react";
 
-// Reserve the larger of the two states, even when the next follower adds a digit.
-export function BandFollowCaption({ selected, count = 0 }: { selected: boolean; count?: number }) {
-  const digits = String(selected ? count : count + 1).length;
-  return <>
-    <span className="min-w-[3em] whitespace-nowrap text-center">{selected ? "已关注" : "关注"}</span>
-    <span className="text-center tabular-nums opacity-75" style={{ minWidth: `${digits}ch` }}>{count}</span>
-  </>;
-}
-
 // Never animate on mount, on user hydration, or on failed requests.
-export function BandFollowIcon({ selected, pending, size }: {
+function BandFollowIcon({ selected, pending, size }: {
   selected: boolean; pending: boolean; size: number;
 }) {
   const icon = useRef<SVGSVGElement>(null);
@@ -31,6 +22,32 @@ export function BandFollowIcon({ selected, pending, size }: {
     ], { duration: 310, easing: "ease-out" });
     return () => effect.cancel();
   }, [pending, selected]);
-  const Icon = selected ? Check : Plus;
-  return <Icon ref={icon} aria-hidden size={size} strokeWidth={2.4} />;
+  return <Beer ref={icon} aria-hidden size={size} strokeWidth={2} />;
+}
+
+export function BandFollowButton({ selected, pending, embedded, title, count, toggle, disabled }: {
+  selected: boolean; pending: boolean; embedded: boolean; title: string; count?: number;
+  toggle: () => void; disabled?: boolean;
+}) {
+  const action = selected ? "取消关注" : "关注";
+  return (
+    <button
+      type="button"
+      disabled={disabled || pending}
+      aria-busy={pending}
+      aria-pressed={selected}
+      aria-label={action + "「" + title + "」"}
+      title={action + (count == null ? "" : " · " + count + " 人关注")}
+      onClick={event => { event.stopPropagation(); toggle(); }}
+      className="cat-press inline-grid min-h-11 min-w-11 shrink-0 place-items-center rounded-full disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#ffd470]"
+    >
+      <span className={`inline-grid place-items-center rounded-full border transition-colors ${embedded ? "h-8 w-16 text-[13px] font-semibold" : "size-9"} ${
+        selected ? "border-amber-300 bg-amber-300 text-stone-950" :
+          "border-white/25 bg-black/50 text-white hover:border-amber-300 hover:text-amber-200"
+      }`}>
+        {embedded ? (selected ? "已关注" : "关注") :
+          <BandFollowIcon size={18} selected={selected} pending={pending} />}
+      </span>
+    </button>
+  );
 }

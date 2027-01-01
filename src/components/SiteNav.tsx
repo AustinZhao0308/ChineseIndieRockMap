@@ -14,7 +14,7 @@ const baseNavItems = [
   { to: "/genres", label: "风格探索", match: (path: string) => path === "/genres" || path.startsWith("/genres/") },
   { to: "/events", label: "演出档案", match: (path: string) => path.startsWith("/events") || path.startsWith("/labels") },
   { to: "/community", label: "社区", match: (path: string) => path.startsWith("/community") },
-  { to: "/players", label: "专辑播放器", match: (path: string) => path.startsWith("/players") }
+  { to: "/players", label: "唱片", match: (path: string) => path.startsWith("/players") }
 ];
 
 export default function SiteNav() {

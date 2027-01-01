@@ -1,3 +1,4 @@
+import {MentionEditor,trimmedMentions,type Mention} from "./InlineMentions";
 import { useState, useRef, useEffect } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Ellipsis } from "lucide-react";
@@ -36,7 +37,7 @@ export async function act(
 }
 
 // Keep a single, immutable request id across disconnects, including a reload of this tab.
-type Draft = { text: string; nonce: string; images?: string[]; uncertain?: boolean; conflict?: string; sent?: string; omitImages?: boolean };
+type Draft = { mentions?:Mention[]; text: string; nonce: string; images?: string[]; uncertain?: boolean; conflict?: string; sent?: string; omitImages?: boolean };
 export function readDraft(key: string): Draft {
   try {
     const draft = JSON.parse(sessionStorage.getItem(key) || "null");
@@ -44,17 +45,21 @@ export function readDraft(key: string): Draft {
       // Existing tabs may still have a single-photo reply from the previous composer.
       if (!draft.images && typeof draft.image === "string") draft.images = [draft.image];
       const edits = JSON.parse(sessionStorage.getItem(key + ":text") || "null");
-      if (edits?.nonce === draft.nonce && typeof edits.text === "string") draft.text = edits.text;
+      if (edits?.nonce === draft.nonce && typeof edits.text === "string") {
+        draft.text = edits.text;
+        if (edits.mentions) draft.mentions = edits.mentions;
+        else delete draft.mentions;
+      }
       return draft;
     }
   } catch {}
   return { text: "", nonce: crypto.randomUUID() };
 }
 // Once the photos are stored, typing should not serialize several MiB per keystroke.
-export function writeDraftText(key: string, text: string, nonce: string, hasPhotos: boolean) {
-  if (!hasPhotos) return writeDraft(key, { text, nonce });
+export function writeDraftText(key: string, text: string, nonce: string, hasPhotos: boolean, mentions?:Mention[]) {
+  if (!hasPhotos) return writeDraft(key, { text, nonce, mentions });
   try {
-    sessionStorage.setItem(key + ":text", JSON.stringify({ text, nonce }));
+    sessionStorage.setItem(key + ":text", JSON.stringify({ text, nonce, mentions }));
     return true;
   } catch { return false; }
 }
@@ -396,6 +401,7 @@ export function ReviewStatus({
           record: i.record,
           venue: i.venue,
           mention: i.mention?.id,
+          mentions: trimmedMentions(text,draft.mentions),
           identity: i.orgKind ? { kind: i.orgKind, id: i.orgId } : undefined,
         },
         (uncertain, conflict) => change({ ...draft, uncertain, conflict }),
@@ -431,12 +437,12 @@ export function ReviewStatus({
         canEdit &&
         (edit ? (
           <>
-            <textarea
+            <MentionEditor mentions={draft.mentions}
               aria-label="修改正文"
               disabled={busy || draft.uncertain}
               className="w-full rounded-xl border border-white/20 p-3"
               value={text}
-              onChange={(e) => change({ ...draft, text: e.target.value })}
+              update={(text,mentions) => change({ ...draft, text, mentions })}
             />
             {(expired || !!i.images.length) && (
               <label className="flex items-center gap-2">
@@ -446,7 +452,7 @@ export function ReviewStatus({
               </label>
             )}
             {draft.conflict && <p className="text-sm text-orange-200">
-              {draft.conflict} <button onClick={() => change({ text, nonce: crypto.randomUUID() })}>保留当前文字，另存新稿</button>
+              {draft.conflict} <button onClick={() => change({ text, mentions:draft.mentions, nonce: crypto.randomUUID() })}>保留当前文字，另存新稿</button>
             </p>}
             <button
               disabled={busy || !!draft.conflict || (expired && !draft.omitImages) || !text.trim() || lengthOf(text) > limit}
@@ -467,7 +473,7 @@ export function ReviewStatus({
         ) : (
           <button
             onClick={() => {
-              change({ ...draft, text });
+              change({ ...draft, text, mentions:draft.mentions ?? i.mentions });
               start(true);
             }}
           >

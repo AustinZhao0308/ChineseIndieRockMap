@@ -1,4 +1,4 @@
-import { BandFollowCaption, BandFollowIcon } from "./BandFollowIcon";
+import { BandFollowButton } from "./BandFollowIcon";
 import { categories, thumbnail } from "../lib/mapDirectory";
 import { useNearbyImages } from "../hooks/useNearbyImages";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -40,7 +40,7 @@ const imageMask = {
 
 // Keep unopened rows stable while a single band's follow is pending or updated.
 const DirectoryRow = memo(function DirectoryRow({
-  item, pending, observeImage, onBandClick, onBandFollow, onVenueClick, onRehearsalRoomClick, onSpotClick,
+  item, pending, embedded, observeImage, onBandClick, onBandFollow, onVenueClick, onRehearsalRoomClick, onSpotClick,
 }: RowProps) {
   const [failedImage, setFailedImage] = useState<string>();
   const open = () => {
@@ -82,25 +82,8 @@ const DirectoryRow = memo(function DirectoryRow({
             {item.name && item.name !== title && <p className="text-xs text-gray-400 mt-1">{item.name}</p>}
           </div>
           {band ? (
-            <button
-              type="button"
-              disabled={!band.dbId || pending}
-              aria-busy={pending}
-              aria-pressed={Boolean(band.viewerHasCheered)}
-              aria-label={`${band.viewerHasCheered ? "取消关注" : "关注"}「${title}」`}
-              onClick={event => {
-                event.stopPropagation();
-                onBandFollow(band);
-              }}
-              className={`cat-press inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-xs transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#ffd470] ${
-                band.viewerHasCheered
-                  ? 'border-[#ffb400]/60 bg-[#ffb400] text-black'
-                  : 'border-[#ffb400]/25 bg-black/50 text-[#ffd470] hover:border-[#ffb400]/70 hover:bg-black/75'
-              }`}
-            >
-              <BandFollowIcon size={13} selected={!!band.viewerHasCheered} pending={!!pending} />
-              <BandFollowCaption selected={!!band.viewerHasCheered} count={band.cheerCount} />
-            </button>
+            <BandFollowButton title={title} selected={!!band.viewerHasCheered} pending={pending}
+              count={band.cheerCount} disabled={!band.dbId} embedded={embedded} toggle={() => onBandFollow(band)} />
           ) : (
             <PlaceIcon size={16} className={`mt-1 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity ${color}`} />
           )}

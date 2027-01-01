@@ -43,7 +43,7 @@ async function fixture(t) {
  CREATE TABLE bands(id INTEGER PRIMARY KEY,name,name_zh); CREATE TABLE venues(id INTEGER PRIMARY KEY,name,name_zh);
  CREATE TABLE featured_events(id INTEGER PRIMARY KEY,title,date_str,stops,status);
  CREATE TABLE releases(id INTEGER PRIMARY KEY,title,slug,status,band_id);
- CREATE TABLE accounts(id,display_name,status,account_type,username);
+ CREATE TABLE accounts(id,display_name,status,account_type,username,logo_url);
  CREATE TABLE identity_directory(kind,id,name,city);
  CREATE TABLE identity_requests(user_id,kind,target,state);
  CREATE TABLE user_saved_posts(user_id,post_id);

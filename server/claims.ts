@@ -31,6 +31,8 @@ export function claims(
     kind TEXT NOT NULL,target INTEGER NOT NULL, proof TEXT NOT NULL,state TEXT NOT NULL,
     reason TEXT DEFAULT '',created TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE UNIQUE INDEX IF NOT EXISTS current_identity ON identity_requests(user_id,kind,target) WHERE state IN ('pending','approved');
+  CREATE INDEX IF NOT EXISTS identity_by_target ON identity_requests(kind,target,state,user_id);
+  CREATE INDEX IF NOT EXISTS identity_by_member ON identity_requests(user_id,state,kind,target);
   CREATE TRIGGER IF NOT EXISTS revoke_identity AFTER DELETE ON listener_affiliations BEGIN
     DELETE FROM identity_requests WHERE user_id=OLD.user_id AND kind=OLD.kind AND target=OLD.target;
   END;
@@ -95,10 +97,14 @@ export function claims(
       user,
     );
   app.get("/api/admin/claims", ...admin, (req, res) => {
+    const scope = req.query.user === undefined ? null : Number(req.query.user);
+    if (scope !== null && (!Number.isSafeInteger(scope) || scope <= 0)) return res.status(400).json({error:"无效用户"});
+    res.setHeader("Cache-Control","no-store");
     res.json({
       pending: all(
         requests(true) +
-          " WHERE r.state='pending' AND u.status='active' ORDER BY r.id",
+          " WHERE r.state='pending' AND u.status='active' AND (? IS NULL OR r.user_id=?) ORDER BY r.id",
+        scope, scope,
       ),
       options: req.query.user ? directory() : [],
       bound: req.query.user ? bound(Number(req.query.user)) : [],
@@ -272,6 +278,9 @@ export function claims(
             fail("身份已解除",409);
           run(action === "hide" ? "INSERT OR IGNORE INTO hidden_affiliations VALUES(?,?,?)" :
             "DELETE FROM hidden_affiliations WHERE user_id=? AND kind=? AND target=?",u,kind,target);
+        } else if (action === "revokeManagement") {
+          if (!run("DELETE FROM identity_requests WHERE user_id=? AND kind=? AND target=? AND state='approved'",u,kind,target).changes)
+            fail("权限已变更，请刷新",409);
         } else if (action === "display") {
           run("INSERT OR IGNORE INTO listener_affiliations VALUES(?,?,?)",u,kind,target);
         } else if (action === "reject") {

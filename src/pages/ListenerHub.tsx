@@ -408,7 +408,7 @@ export function ProfileHeader({ id, mode }: { id: string; mode: string }) {
         <Link to={"/community/fans/" + id}>{p.fans} 粉丝</Link>
         {!self && (
           <button
-            className={pill + " community-follow" + (p.following ? "" : " bg-orange-400 text-black")}
+            className={"community-follow shrink-0 whitespace-nowrap rounded-full border border-white/15 px-3 py-1.5 text-[13px] hover:border-orange-300" + (p.following ? "" : " bg-orange-400 text-black")}
             disabled={pending || r.refreshing}
             aria-pressed={!!p.following}
             onClick={async () => {

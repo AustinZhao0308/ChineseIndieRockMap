@@ -1,8 +1,10 @@
+import {MentionEditor,trimmedMentions,type Mention} from "./InlineMentions";
 import { communityImageLimit } from "../lib/communityImages";
 import { viewArtwork } from "../components/ArtworkViewer";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
+  AtSign,
   Bookmark,
   Heart,
   MessageCircle,
@@ -63,11 +65,13 @@ export function Interactions({
   const [message, setMessage] = useState("");
   const [mode, setMode] = useState<ComposeMode | null>(null);
   const [text, setText] = useState("");
+  const [mentions,setMentions] = useState<Mention[]>([]);
   const [images, attach] = useState<string[]>([]);
   const atLimit = images.length >= communityImageLimit;
   const previews = useMemo(() => images.map(image => "data:image/jpeg;base64," + image), [images]);
   const [compressing, compress] = useState(false);
   const [expanded, expand] = useState(false);
+  const mentionAction=useRef<()=>void>(null);
   const picker = useRef<HTMLInputElement>(null);
   const pickOnOpen = useRef(false);
   const nonce = useRef("");
@@ -108,6 +112,7 @@ export function Interactions({
     pickOnOpen.current = shortcut === "image" && !draft.uncertain && (draft.images?.length ?? 0) < communityImageLimit;
     attach(draft.images ?? []);
     setText(draft.text);
+    setMentions(draft.mentions ?? []);
     lock(!!draft.uncertain);
     setConflict(draft.conflict ?? "");
     if (draft.uncertain && !draft.conflict)
@@ -144,7 +149,7 @@ export function Interactions({
   }, [mode]);
   function updatePhotos(next: string[]) {
     if (!mode || !actions.current) return;
-    if (!writeDraft(draftKey(mode), { text, images: next, nonce: nonce.current })) {
+    if (!writeDraft(draftKey(mode), { text, mentions, images: next, nonce: nonce.current })) {
       setMessage("草稿空间不足，请先清理其他草稿或移除图片");
       return;
     }
@@ -190,6 +195,7 @@ export function Interactions({
             appToken!,
             {
               text: text.trim(),
+              mentions: trimmedMentions(text,mentions),
               nonce: nonce.current,
               images: images.map(image => ({ image })),
               ...(reply
@@ -202,7 +208,7 @@ export function Interactions({
             (uncertain, conflict) => {
               if (!actions.current) return;
               const saved = writeDraft(draftKey(mode!), {
-                text,
+                text, mentions,
                 images,
                 nonce: nonce.current,
                 uncertain,
@@ -443,7 +449,7 @@ export function Interactions({
               </span>
               <div className="flex min-w-0 flex-1 flex-col">
                 <b className="text-sm">{user?.displayName}</b>
-                <textarea
+                <MentionEditor mentions={mentions} action={mentionAction}
                   className="mt-1 block w-full flex-1 resize-none bg-transparent text-base outline-none"
                   rows={expanded ? 8 : 3}
                   disabled={busy || locked || compressing}
@@ -458,9 +464,10 @@ export function Interactions({
                           : "写下想法，留空直接转发"
                   }
                   value={text}
-                  onChange={(e) => {
-                    setText(e.target.value);
-                    if (!writeDraftText(draftKey(mode), e.target.value, nonce.current, !!images.length))
+                  update={(next,links) => {
+                    setText(next);
+                    setMentions(links);
+                    if (!writeDraftText(draftKey(mode), next, nonce.current, !!images.length,links))
                       setMessage("草稿未能暂存，请勿关闭页面");
                   }}
                 />
@@ -502,7 +509,7 @@ export function Interactions({
                   className="mt-2 underline"
                   onClick={() => {
                     const next = crypto.randomUUID();
-                    if (!writeDraft(draftKey(mode), { nonce: next, text, images })) {
+                    if (!writeDraft(draftKey(mode), { nonce: next, text, mentions, images })) {
                       setMessage("新稿未能暂存，请勿关闭页面");
                       return;
                     }
@@ -534,12 +541,16 @@ export function Interactions({
               <button
                 type="button"
                 aria-label="添加配图"
-                disabled={busy || locked || compressing || atLimit}
-                onClick={() => picker.current?.click()}
+                disabled={busy || locked || compressing}
+                onClick={() => atLimit ? setMessage("最多添加 9 张图片") : picker.current?.click()}
                 className="inline-flex min-h-11 items-center gap-1.5 text-stone-300 disabled:opacity-60"
               >
                 <ImagePlus size={22} />
-                <span className="text-xs tabular-nums">{images.length}/{communityImageLimit}</span>
+
+              </button>
+              <button type="button" aria-label="提及" disabled={busy || locked || compressing}
+                onClick={()=>mentionAction.current?.()} className="grid size-11 place-items-center text-stone-300 disabled:opacity-60">
+                <AtSign size={21}/>
               </button>
               {compressing ? "压缩中…" : images.length > 0 && !text.trim() ? "请添加文字" : null}
               <span

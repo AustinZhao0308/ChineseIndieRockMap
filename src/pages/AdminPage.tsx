@@ -2094,9 +2094,9 @@ export default function AdminPage({ labelWorkspace = false }: { labelWorkspace?:
                           <span className="mt-0.5 block wrap-anywhere font-mono text-xs text-white/50">@{account.username}</span>
                           {account.account_type==='label' && <div className="mt-1 space-y-1 text-xs text-stone-400">
                             <span>成员管理</span>
-                            <div>{account.members?.map((m:{name:string,id:number})=>m.name+' #'+m.id).join(' · ')||'暂未绑定成员'}</div>
+                            <div className="flex flex-wrap gap-2">{account.members?.length ? account.members.map((m:{name:string,id:number})=><Link key={m.id} to={'/admin?tab=app-users&member='+m.id} className="text-orange-200 hover:underline">{m.name} #{m.id}</Link>) : '暂无管理成员'}</div>
                             {account.pendingMembers?.length > 0 && <div className="mt-1 text-xs text-orange-200">
-                              {account.status === 'active' ? '请在「用户与角色」复核' : '启用后待复核'} · {account.pendingMembers.map((m:{name:string,id:number})=>m.name+' #'+m.id).join('、')}
+                              {account.status === 'active' ? <Link to="/admin?tab=app-users&view=claims" className="underline">前往认领审核</Link> : '启用后待复核'} · {account.pendingMembers.map((m:{name:string,id:number})=>m.name+' #'+m.id).join('、')}
                             </div>}
                           </div>}
                         </th>

@@ -24,7 +24,8 @@ async function fixture(t) {
     INSERT INTO venues VALUES(7,'Live','剧场','上海');
     CREATE TABLE featured_events(id INTEGER PRIMARY KEY,title,date_str,stops,status);
     CREATE TABLE releases(id INTEGER PRIMARY KEY,title,slug,status,band_id);
-    CREATE TABLE accounts(id,display_name,status,account_type,username);
+    CREATE TABLE accounts(id,display_name,status,account_type,username,logo_url);
+    INSERT INTO accounts VALUES(1,'测试厂牌','active','label','testlabel','/uploads/label.png');
     CREATE TABLE user_saved_posts(user_id,post_id);
     CREATE TABLE identity_requests(user_id,kind,target,state);
     CREATE TABLE identity_directory(kind,id,name,city);
@@ -103,7 +104,12 @@ test('organization handover transfers deletion and inbox, not just public attrib
   assert.equal((await list(2,'item',post.id))[0].ownSignature,true);
   await act(1,'delete',post.id,true,403);
   db.exec("UPDATE users SET status='deleted' WHERE id=1");
-  assert.equal((await list(2,'item',post.id))[0].author,'测试厂牌');
+  const signed = (await list(2,'item',post.id))[0];
+  assert.equal(signed.author,'测试厂牌');
+  assert.equal(signed.avatarUrl,'/uploads/label.png');
+  assert.equal(signed.labelUsername,'testlabel');
+  assert.equal(signed.userId,null);
+  assert.equal((await list(2,'orglabel',1))[0].id,post.id);
   await act(2,'delete',post.id);
   assert.equal((await list(2,'item',post.id)).length,0);
 });
@@ -230,6 +236,9 @@ test('web drafts reopen older one-photo replies and preserve the exact new multi
   assert.equal(data.get(key),before);
   const draft=readDraft(key);
   assert.deepEqual(draft,{nonce,text:'第二次',images});
+  const mentions=[{start:0,id:2,kind:'user',name:'乙'}];
+  assert.ok(writeDraftText(key,'@乙',nonce,true,mentions));
+  assert.deepEqual(readDraft(key),{nonce,text:'@乙',images,mentions});
   assert.ok(writeDraft(key,{...draft,uncertain:true}));
   assert.equal(data.size,1);
   assert.deepEqual(readDraft(key),{...draft,uncertain:true});
@@ -461,4 +470,30 @@ test('a pending withdrawal must not silently delete a post approved in the meant
   assert.equal((await list(2,'item',pending.id)).length,1);
   await call(1,'community/action',{...withdraw,expectedState:'public'});
   assert.equal((await list(2,'item',pending.id)).length,0);
+});
+
+test('inline mentions use UTF-16 offsets, validate targets and deliver once',async t=>{
+  const {publish,call,list,db,act}=await fixture(t);
+  db.exec("ALTER TABLE bands ADD COLUMN image_url; ALTER TABLE venues ADD COLUMN image_url; INSERT INTO bands VALUES(7,'Rock','','上海','/uploads/b.png'); INSERT INTO identity_directory VALUES('band',7,'Rock','上海'),('venue',7,'剧场','上海')");
+  const text='🎸@乙和@Rock 在@剧场 @测试厂牌 @乙';
+  const mentions=['user','band','venue','label','user'].map((kind,i)=>({kind,id:[2,7,7,1,2][i],start:[...text.matchAll(/@/g)][i].index,name:['乙','Rock','剧场','测试厂牌','乙'][i]}));
+  for(const m of mentions) assert.ok((await call(1,'community/mentions?kind='+m.kind)).items.some(x=>x.name===m.name));
+  const {id}=await publish(1,{text,mentions});
+  assert.deepEqual((await list(1,'item',id))[0].mentions,mentions.map(m=>({...m,username:m.kind==='label'?'testlabel':null})));
+  const users=await call(1,'community/mentions?kind=user');
+  assert.equal(users.items.find(u=>u.id===2).roles,'厂牌');
+  db.exec("INSERT INTO hidden_affiliations VALUES(2,'label',1)");
+  assert.equal((await call(1,'community/mentions?kind=user')).items.find(u=>u.id===2).roles,null);
+  assert.equal(db.prepare("SELECT count(*) n FROM inbox WHERE recipient=2 AND item=? AND kind='mention'").get(id).n,1);
+  const pending=await publish(1,{text:text+' https://example.test',mentions,parent:id});
+  assert.equal(pending.state,'pending');
+  const delivered=()=>db.prepare("SELECT count(*) n FROM inbox WHERE recipient=2 AND item=? AND kind='mention'").get(pending.id).n;
+  assert.equal(delivered(),0);
+  await call(1,'moderation',{kind:'allow',id:pending.id});
+  assert.equal(delivered(),1);
+  await publish(1,{text,mentions:[...mentions,mentions[0]]},400);
+  await publish(1,{text,mentions:[{...mentions[0],id:3}]},400);
+  await act(3,'block',2);
+  assert.equal((await list(3,'item',id))[0].mentions.length,3);
+  await publish(3,{text,mentions},400);
 });

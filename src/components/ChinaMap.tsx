@@ -4,7 +4,7 @@ import { select } from "d3-selection";
 import { zoom as d3Zoom, zoomIdentity, zoomTransform, type ZoomTransform } from "d3-zoom";
 import "d3-transition";
 import { useReducedMotion } from "motion/react";
-import { LocateFixed } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import chinaGeoJson from "../china.json";
 import { Province } from "../data";
 
@@ -193,7 +193,7 @@ const ChinaMap: React.FC<ChinaMapProps> = ({ onProvinceClick, selectedProvinceId
       {moved && !selectedProvinceId && (
         <button type="button" onClick={() => zoomTo(zoomIdentity)}
           className="absolute top-[calc(7rem+env(safe-area-inset-top))] right-5 z-20 flex h-10 items-center gap-2 rounded-full border border-white/15 bg-[#151619]/95 px-3 text-sm text-white md:right-6 md:top-20">
-          <LocateFixed size={16} /> 复位
+          <RotateCcw size={16} /> 复位
         </button>
       )}
     </div>

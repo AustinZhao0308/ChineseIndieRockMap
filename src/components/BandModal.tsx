@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { BandFollowCaption, BandFollowIcon } from "./BandFollowIcon";
-import { AnimatePresence } from "motion/react";
+import { BandFollowButton } from "./BandFollowIcon";
+import { Check } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { Band } from "../data";
 import { useResource } from "../hooks/useResource";
@@ -26,12 +27,14 @@ export function useBandFollows(onUpdated: BandModalProps["onBandUpdated"], onReq
   const { appToken } = useSession();
   const requests = useRef(new Map<number, AbortController>());
   const [pending, setPending] = useState<ReadonlySet<number>>(new Set());
+  const [notice, setNotice] = useState<{name: string; following: boolean} | null>(null);
   const [failed, setFailed] = useState<Band | null>(null);
 
   useEffect(() => {
     const active = requests.current;
     setPending(current => current.size ? new Set<number>() : current);
     setFailed(null);
+    setNotice(null);
     return () => {
       active.forEach(controller => controller.abort());
       active.clear();
@@ -43,6 +46,12 @@ export function useBandFollows(onUpdated: BandModalProps["onBandUpdated"], onReq
     const timer = window.setTimeout(() => setFailed(null), 4000);
     return () => window.clearTimeout(timer);
   }, [failed]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const toggle = useCallback(async (band: Band) => {
     const id = band.dbId;
@@ -58,6 +67,7 @@ export function useBandFollows(onUpdated: BandModalProps["onBandUpdated"], onReq
     requests.current.set(id, controller);
     setPending(new Set(requests.current.keys()));
     setFailed(null);
+    setNotice(null);
     try {
       const response = await fetch(`/api/community/organizations/band/${id}`, {
         method: "POST",
@@ -77,9 +87,13 @@ export function useBandFollows(onUpdated: BandModalProps["onBandUpdated"], onReq
       if (typeof following !== "boolean" || !Number.isSafeInteger(fans) || fans < 0) {
         throw new Error("Invalid follow response");
       }
-      if (current()) onUpdated?.(band.id, { viewerHasCheered: following, cheerCount: fans });
+      if (current()) {
+        onUpdated?.(band.id, { viewerHasCheered: following, cheerCount: fans });
+        setFailed(null);
+        setNotice({ name: band.name_zh || band.name, following });
+      }
     } catch {
-      if (current()) setFailed(band);
+      if (current()) { setNotice(null); setFailed(band); }
     } finally {
       window.clearTimeout(timeout);
       if (requests.current.get(id) === controller) {
@@ -89,7 +103,7 @@ export function useBandFollows(onUpdated: BandModalProps["onBandUpdated"], onReq
     }
   }, [appToken, onUpdated, onRequireSignIn]);
 
-  return { pending, toggle, failed };
+  return { pending, toggle, failed, notice };
 }
 
 function StandaloneBandModal(props: BandModalProps) {
@@ -105,6 +119,7 @@ export default function BandModal(props: BandModalProps) {
 }
 
 function BandDetails({ band, onClose, onNext, follows }: BandModalProps) {
+  const reduce = useReducedMotion();
   const { search } = useLocation();
   const embedded = new URLSearchParams(search).get("embed") === "ios";
   const hub = useResource<BandPageData>(!embedded && band?.dbId != null ? `/api/band-hubs/${band.dbId}` : null);
@@ -124,28 +139,26 @@ function BandDetails({ band, onClose, onNext, follows }: BandModalProps) {
             title="乐队介绍"
             contactHint="仅供演出邀约及商务合作"
             action={band.dbId != null && (
-              <button
-                type="button"
-                onClick={() => follows.toggle(band)}
-                disabled={follows.pending.has(band.dbId)}
-                aria-busy={follows.pending.has(band.dbId)}
-                aria-pressed={following}
-                aria-label={`${following ? "取消关注" : "关注"}「${title}」`}
-                className={`cat-press mb-1 inline-flex h-11 shrink-0 items-center gap-2 rounded-full border px-4 text-sm font-medium transition-colors disabled:opacity-60 ${
-                  following
-                    ? 'border-[#ffb400]/60 bg-[#ffb400] text-black'
-                    : 'border-white/25 bg-black/35 text-white hover:border-[#ffb400]/70 hover:text-[#ffd470]'
-                }`}
-              >
-                <BandFollowIcon key={band.dbId} size={16} selected={following} pending={follows.pending.has(band.dbId)} />
-                <BandFollowCaption selected={following} count={band.cheerCount} />
-              </button>
+              <BandFollowButton key={band.dbId} title={title} selected={following}
+                pending={follows.pending.has(band.dbId)} count={band.cheerCount}
+                embedded={embedded} toggle={() => follows.toggle(band)} />
             )}
             works={!embedded && band.dbId != null && (
               <Suspense fallback={<p role="status" className="text-sm text-gray-400">正在加载作品…</p>}>
                 <BandWorks bandId={band.dbId} state={hub} />
               </Suspense>
             )} />
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {follows.notice && (
+          <motion.div role="status" initial={{ opacity: 0, y: reduce ? 0 : 6 }} animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }} transition={{ duration: 0.16 }}
+            className="pointer-events-none fixed inset-x-0 bottom-[max(5rem,env(safe-area-inset-bottom))] z-[90] mx-auto flex w-fit max-w-[85vw] items-center gap-2 rounded-full border border-white/15 bg-stone-900/95 px-4 py-2.5 text-sm text-white shadow-xl">
+            <Check aria-hidden size={16} className="shrink-0 text-amber-300" />
+            <span className="shrink-0">{follows.notice.following ? "已关注" : "已取消关注"}</span>
+            <span className="truncate text-stone-300">{follows.notice.name}</span>
+          </motion.div>
         )}
       </AnimatePresence>
       {follows.failed && (

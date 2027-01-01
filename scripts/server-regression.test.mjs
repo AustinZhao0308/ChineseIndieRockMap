@@ -1041,6 +1041,36 @@ test('member activity and single-use, revocable admin recovery', async () => {
   await reset(d.code);
 });
 
+test('admin directory keeps visibility, management and pending review scope independent', async () => {
+  const create = db.prepare('INSERT INTO users(display_name) VALUES (?)');
+  const userId = create.run('身份管理测试').lastInsertRowid;
+  const other = create.run('其他申请人').lastInsertRowid;
+  const org = db.prepare("SELECT kind,id target,name FROM identity_directory WHERE kind='band' LIMIT 1").get();
+  const change = action => request('/admin/claims', {method:'POST', token:admin, body:{userId, action, ...org}});
+  const detail = () => request('/admin/claims?user='+userId, {token:admin});
+  const filter = role => request('/admin/app-users?q=%23'+userId+'&filter='+role, {token:admin});
+  await change('display');
+  await change('hide');
+  await change('bind');
+  assert.equal((await filter('manager')).total, 1);
+  const result = await request('/admin/app-users?q='+encodeURIComponent(org.name), {token:admin});
+  assert.ok(result.users.some(u => u.id === userId && u.identities[0].name === org.name));
+  await change('revokeManagement');
+  assert.equal((await filter('manager')).total, 0);
+  const {bound} = await detail();
+  assert.equal(bound.length, 1);
+  assert.equal(bound[0].hidden, 1);
+  assert.equal(bound[0].managed, 0);
+  await change('unbind');
+  assert.equal((await detail()).bound.length, 0);
+  assert.equal((await filter('unbound')).total, 1);
+  for (const id of [userId, other]) {
+    db.prepare("INSERT INTO identity_requests(user_id,kind,target,proof,state) VALUES(?,?,?,'测试','pending')").run(id,org.kind,org.target);
+  }
+  assert.deepEqual((await detail()).pending.map(r => r.userId), [userId]);
+  await request('/admin/claims?user=invalid', {token:admin,status:400});
+});
+
 test('batch grants cover several bands, labels and venues atomically',async()=>{
   const userId=db.prepare("INSERT INTO users(display_name) VALUES ('多重身份')").run().lastInsertRowid;
   const items=['band','venue','label'].flatMap(kind=>db.prepare('SELECT kind,id target FROM identity_directory WHERE kind=? LIMIT 2').all(kind));

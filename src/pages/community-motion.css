@@ -148,3 +148,49 @@
   65% { transform: scale(1.2); }
 }
 @keyframes publication-out { to { opacity: 0; transform: translateY(5px); } }
+
+.article-copy {
+  font-size: clamp(1.0625rem, 1.25vw, 1.125rem);
+  line-height: 1.95;
+  color: #e7e4df;
+}
+.article-copy .rich-content :is(h2, h3) {
+  margin: 2.2em 0 .6em;
+  font-family: inherit;
+  font-size: 1.18em;
+  font-weight: 720;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+.article-copy .rich-content > :first-child { margin-top: 0; }
+.article-copy .rich-content a {
+  color: #ffac7f;
+  text-decoration-color: #ffac7f66;
+  text-underline-offset: .23em;
+}
+.article-copy .rich-content a:hover { text-decoration-color: currentColor; }
+
+/* Keep the text inset while the rules span the profile column. */
+[data-profile-feed] {
+  --profile-gutter: 1rem;
+}
+@media (min-width: 40rem) {
+  [data-profile-feed] { --profile-gutter: 1.5rem; }
+}
+[data-profile-feed] > header > .community-tabs {
+  border-color: transparent;
+}
+[data-profile-feed] > header > .community-tabs::before {
+  content: "";
+  position: absolute;
+  inset-inline: calc(-1 * var(--profile-gutter));
+  bottom: -1px;
+  height: 1px;
+  background: rgb(255 255 255 / 18%);
+  pointer-events: none;
+}
+[data-profile-feed] > article {
+  margin-inline: calc(-1 * var(--profile-gutter));
+  padding-inline: var(--profile-gutter);
+  border-bottom-color: rgb(255 255 255 / 9%);
+}

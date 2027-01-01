@@ -1,3 +1,4 @@
+import {MentionBody,type Mention} from "./InlineMentions";
 import { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Interactions, type Publication } from "./CommunityInteractions";
@@ -58,6 +59,7 @@ export type Item = {
   replyName?: string;
   parent?: number;
   parentPreview?: string;
+  mentions?: Mention[];
   mention?: { id: number; name: string };
   hadMention?: number;
   event?: number;
@@ -67,6 +69,8 @@ export type Item = {
   recordSlug?: string;
   orgKind?: string;
   orgId?: number;
+  labelUsername?: string;
+  articlePublishedAt?: string;
   author: string;
   avatarUrl?: string | null;
   topic: string;
@@ -89,6 +93,33 @@ export type Item = {
   created: string;
 };
 type Feed = { items: Item[]; topics: string[]; next: number | null };
+function ArticleByline({ i, author, href, avatarUrl }: {
+  i: Item; author: string; href: string | null; avatarUrl?: string | null;
+}) {
+  // Older label articles may lack a slug. Only the article byline needs the fallback request.
+  const { value: label } = useResource<Org>(
+    i.orgKind === "label" && i.orgId && !i.labelUsername
+      ? "/api/community/organizations/label/" + i.orgId : null
+  );
+  if (label?.username) href = "/labels/" + encodeURIComponent(label.username);
+  const published = i.articlePublishedAt || i.created;
+  const date = new Date(published.includes("T") ? published : published.replace(" ", "T") + "Z");
+  const byline = <>
+    <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-300/10 text-orange-200">
+      <Avatar name={author} url={avatarUrl} />
+    </span>
+    <span className="min-w-0">
+      <span className="flex items-center gap-1 text-sm font-semibold">{author}{href && <ChevronRight size={14} />}</span>
+      <span className="mt-1 block text-xs text-stone-400">
+        {i.orgKind && typeName(i.orgKind) + " · "}
+        {isNaN(date.getTime()) ? published : date.toLocaleDateString("zh-CN", { dateStyle: "long", timeZone: "Asia/Shanghai" })}
+      </span>
+    </span>
+  </>;
+  return href ? <Link className="flex items-center gap-3 hover:text-orange-200" aria-label={author + "的主页"} to={href}>{byline}</Link>
+    : <div className="flex items-center gap-3">{byline}</div>;
+}
+
 function Body({ id }: { id: number }) {
   const { appToken } = useSession();
   const { value, error } = useResource<{
@@ -102,7 +133,7 @@ function Body({ id }: { id: number }) {
   if (!value) return <p>{error || "正在加载文章…"}</p>;
   const { body, externalURL } = value.post;
   return (
-    <div className="mt-6 leading-8">
+    <div className="article-copy mt-7 mb-8">
       {/<[a-z]/i.test(body) ? (
         <div
           className="rich-content [&_img]:cursor-zoom-in"
@@ -176,7 +207,11 @@ function Entry({
     !adminToken && user?.id && user.id === i.userId
       ? user.displayName || i.author
       : i.author;
-  const href = i.orgKind
+  const reading = detail && !!i.article;
+  const username = i.labelUsername;
+  const href = i.orgKind === "label" && username
+    ? "/labels/" + encodeURIComponent(username)
+    : i.orgKind
     ? "/community/org" + i.orgKind + "/" + i.orgId
     : i.userId
       ? "/community/profile/" + i.userId
@@ -195,7 +230,8 @@ function Entry({
         comment ? "mt-0.5 text-[15px] leading-[1.55]" :
         detail ? "mt-2.5 text-[17px] leading-[1.65]" : "mt-1.5 leading-7"
       )}>
-        {i.text || i.summary}
+        {i.mentions?.length ? <MentionBody text={i.text} mentions={i.mentions}
+          post={detail || comment || i.state ? undefined : "/community/item/"+(i.parent ?? i.id)+(i.parent?"?focus="+i.id:"")} /> : i.text || i.summary}
       </p>
     </>
   );
@@ -214,6 +250,14 @@ function Entry({
           <Pin size={14} className="rotate-45" />已置顶
         </div>
       )}
+      {reading ? (
+        <header className="col-span-2 pb-5 pt-1 sm:pt-4">
+          <h2 className="text-[1.7rem] font-extrabold leading-[1.3] tracking-tight text-balance sm:text-4xl">{i.title}</h2>
+          <div className="mt-5 flex items-center gap-3">
+            <ArticleByline i={i} author={author} href={href} avatarUrl={avatarUrl} />
+          </div>
+        </header>
+      ) : <>
       <span className={"grid place-items-center rounded-full bg-orange-300/10 text-orange-200 " +
         (comment ? "row-span-2 size-8 text-sm" : detail ? "size-11" : "row-span-2 size-10")}>
         {href ? (
@@ -253,6 +297,7 @@ function Entry({
           </div>}
         </div>
       </div>
+      </>}
       <div className={detail ? "col-span-2 min-w-0" : "col-start-2 min-w-0"}>
         {!comment && i.parent && i.parentPreview && (
           <Link
@@ -277,7 +322,7 @@ function Entry({
             @{i.mention.name}
           </Link>
         )}
-        {detail || comment || i.state ? (
+        {reading ? null : detail || comment || i.state || i.mentions?.length ? (
           content
         ) : (
           <Link
@@ -294,7 +339,7 @@ function Entry({
         )}
         {i.cover && (
           <img
-            className="mt-3 max-h-96 rounded-xl object-contain"
+            className={reading ? "mx-auto max-h-[70vh] w-full cursor-zoom-in rounded-xl object-contain" : "mt-3 max-h-96 rounded-xl object-contain"}
             src={i.cover}
             loading={detail ? "eager" : "lazy"}
             decoding="async"
@@ -306,6 +351,9 @@ function Entry({
             onClick={() => viewArtwork(i.cover!)}
             alt="文章封面"
           />
+        )}
+        {reading && i.summary && i.summary !== i.title && (
+          <p className="mt-6 border-l-[3px] border-orange-500 pl-4 text-base leading-[1.85] text-stone-300">{i.summary}</p>
         )}
         {detail && i.article && <Body id={i.article} />}
         {!i.state && i.images.length > 0 && (
@@ -567,6 +615,7 @@ export default function Community() {
   // tab. Otherwise the entire header jumps sideways during every switch.
   const sideColumn = !detail && !special && mode !== "mine";
   const sideTopics = sideColumn && mode !== "topics" && !!feed.value?.topics.length;
+  const profile = ["profile", "authored", "originals", "shares", "replies"].includes(mode);
   const download = import.meta.env.VITE_CATBEER_APP_URL;
   return (
     <main className={"min-h-dvh bg-[#0e0c0b] text-white " + (detail
@@ -591,7 +640,7 @@ export default function Community() {
               <HubBar />
             </div>
           </header>}
-          <div className={"sm:rounded-2xl sm:border sm:border-white/10 sm:bg-[#171412] sm:px-6" + (detail ? " sm:pb-6" : "")}>
+          <div data-profile-feed={profile || undefined} className={"sm:rounded-2xl sm:border sm:border-white/10 sm:bg-[#171412] sm:px-6" + (detail ? " sm:pb-6" : "")}>
             {feedTab ? (
               <CommunityTabs label="社区内容" tabs={tabs} active={mode}
                 render={(key, label, selected) => (
@@ -633,9 +682,7 @@ export default function Community() {
               </Link>
             )}
 
-            {["profile", "authored", "originals", "shares", "replies"].includes(
-              mode,
-            ) && <ProfileHeader key={value} id={value} mode={mode} />}
+            {profile && <ProfileHeader key={value} id={value} mode={mode} />}
             {/^org(band|venue|label)$/.test(mode) && (
               <OrgHeader key={mode + value} kind={mode.slice(3)} id={value} />
             )}
@@ -807,7 +854,7 @@ export function OrgHeader({
   }
   const follow = appToken ? (
     <button
-      className="community-follow shrink-0 rounded-full border border-orange-300/40 px-5 py-2 text-sm text-orange-200"
+      className="community-follow shrink-0 whitespace-nowrap rounded-full border border-orange-300/40 px-3 py-1.5 text-[13px] text-orange-200"
       aria-pressed={!!o.following}
       disabled={busy || refreshing}
       onClick={toggle}
@@ -976,7 +1023,7 @@ export function OrganizationSections({
       <div className="my-4 max-w-md text-sm">
         <CommunityTabs label="主页内容" active={section} tabs={[
           ["", "资料与演出"],
-          ["org" + kind, "官方动态"],
+          ["org" + kind, kind === "label" ? "厂牌发布" : "官方动态"],
           ...(kind === "band" ? [["band", "乐迷讨论"]] : []),
         ]} render={(mode, label, selected) => (
           <button

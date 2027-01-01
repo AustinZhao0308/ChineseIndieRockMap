@@ -9,6 +9,8 @@ export function Avatar({ url, name }: { url?: string | null; name: string }) {
   return url && failed !== url ? (
     <img
       src={url}
+      loading="lazy"
+      decoding="async"
       alt=""
       onError={() => setFailed(url)}
       className="size-full rounded-full object-cover"

@@ -141,6 +141,9 @@ test("SMS login, expiry, invalid code budget and IP limit", async (t) => {
     old.id,
   );
   await call("verify", { phone: "13000000002", id: old.id, code }, null, 400);
+  // Undo the simulated expiry before counting today's sends. Near midnight
+  // the five-minute rewind otherwise moves this challenge into yesterday.
+  db.prepare("UPDATE sms_challenges SET created=created+301000 WHERE id=?").run(old.id);
   const signup = await call("send", { phone: "13000000003" });
   assert.equal(
     (await call("verify", { phone: "13000000003", id: signup.id, code })).id,

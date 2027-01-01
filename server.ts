@@ -1799,9 +1799,35 @@ setInterval(() => {
 
 const adminAppUsersPageSize = 50;
 const listAdminAppUsers = db.prepare(`
+  WITH page AS MATERIALIZED (
+    SELECT users.id, count(*) OVER() AS total
+  FROM users
+  WHERE users.status = 'active'
+    AND CASE @filter
+      WHEN 'admin' THEN EXISTS(SELECT 1 FROM platform_owners WHERE user_id=users.id) OR EXISTS(SELECT 1 FROM active_platform_roles WHERE user_id=users.id)
+      WHEN 'writer' THEN EXISTS(SELECT 1 FROM writers WHERE user_id=users.id)
+      WHEN 'manager' THEN EXISTS(SELECT 1 FROM community_managers m WHERE m.user_id=users.id)
+      WHEN 'unbound' THEN NOT EXISTS(SELECT 1 FROM listener_affiliations f JOIN identity_directory d ON d.kind=f.kind AND d.id=f.target WHERE f.user_id=users.id)
+      ELSE 1 END
+    AND CASE WHEN @exact>0 THEN users.id=@exact ELSE (
+      @query = '' OR instr(lower(users.display_name), lower(@query)) > 0 OR CAST(users.id AS TEXT)=@query
+      OR EXISTS(SELECT 1 FROM password_credentials WHERE user_id=users.id AND instr(username_normalized,lower(@query))>0)
+      OR EXISTS(SELECT 1 FROM listener_affiliations f JOIN identity_directory d ON d.kind=f.kind AND d.id=f.target
+        WHERE f.user_id=users.id AND instr(lower(d.name), lower(@query))>0)
+    ) END
+  ORDER BY users.created_at DESC, users.id DESC
+  LIMIT @limit OFFSET @offset
+  )
   SELECT
     users.id,
     users.display_name AS nickname,
+    page.total,
+    (SELECT '/api/avatars/'||version FROM user_avatars WHERE user_id=users.id) AS avatarUrl,
+    (SELECT json_group_array(json_object('kind',d.kind,'name',d.name,'managed',r.id IS NOT NULL,'hidden',h.target IS NOT NULL))
+      FROM listener_affiliations f JOIN identity_directory d ON d.kind=f.kind AND d.id=f.target
+      LEFT JOIN identity_requests r ON r.user_id=f.user_id AND r.kind=f.kind AND r.target=f.target AND r.state='approved'
+      LEFT JOIN hidden_affiliations h ON h.user_id=f.user_id AND h.kind=f.kind AND h.target=f.target
+      WHERE f.user_id=users.id) identities,
     (SELECT count(*) FROM community_actions f JOIN users u ON u.id=f.target AND u.status='active'
       WHERE f.user_id=users.id AND f.kind='follow') followedPeople,
     (SELECT count(*) ${followedOrganizations} WHERE f.user_id=users.id) followedOrgs,
@@ -1817,10 +1843,8 @@ const listAdminAppUsers = db.prepare(`
     strftime('%Y-%m-%dT%H:%M:%SZ', users.created_at) AS registeredAt,
     EXISTS(SELECT 1 FROM password_credentials WHERE user_id = users.id) AS hasPassword,
     EXISTS(SELECT 1 FROM auth_identities WHERE user_id = users.id AND provider = 'apple') AS hasApple
-  FROM users
-  WHERE users.status = 'active' AND (@query = '' OR instr(lower(users.display_name), lower(@query)) > 0 OR CAST(users.id AS TEXT)=@query OR EXISTS(SELECT 1 FROM password_credentials WHERE user_id=users.id AND instr(username_normalized,lower(@query))>0))
+  FROM page JOIN users ON users.id=page.id
   ORDER BY users.created_at DESC, users.id DESC
-  LIMIT @limit OFFSET @offset
 `);
 
 app.get('/api/admin/app-users', authenticateToken, requireAdmin, (req, res) => {
@@ -1831,9 +1855,12 @@ app.get('/api/admin/app-users', authenticateToken, requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'Invalid page.' });
   }
 
-  const rows = listAdminAppUsers.all({ query, limit: adminAppUsersPageSize + 1, offset }) as {
+  const filter = typeof req.query.filter === 'string' ? req.query.filter : '';
+  const exact = /^#[1-9]\d{0,14}$/.test(query) ? Number(query.slice(1)) : 0;
+  const rows = listAdminAppUsers.all({ query, filter, exact, limit: adminAppUsersPageSize + 1, offset }) as {
     id: number;
     nickname: string;
+    total: number; identities: string;
     isPlatformAdmin: number;
     registeredAt: string | null;
     hasPassword: number;
@@ -1841,7 +1868,9 @@ app.get('/api/admin/app-users', authenticateToken, requireAdmin, (req, res) => {
   }[];
   res.setHeader('Cache-Control', 'no-store');
   res.json({
-    users: rows.slice(0, adminAppUsersPageSize).map(user => ({
+    total: rows[0]?.total ?? 0,
+    users: rows.slice(0, adminAppUsersPageSize).map(({total,identities,...user}) => ({
+      identities: JSON.parse(identities),
       ...user,
       activity:metric.activity(user.id),
       isPlatformAdmin:Boolean(user.isPlatformAdmin),
